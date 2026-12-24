@@ -1,0 +1,12 @@
+{
+  "title": "Vintage electric kettle",
+  "minutes": 45,
+  "views": [
+    { "name": "front", "yaw": 0, "pitch": 0, "reference": "refs/front.png" },
+    { "name": "left", "yaw": 90, "pitch": 0, "reference": "refs/left.png" },
+    { "name": "back", "yaw": 180, "pitch": 0, "reference": "refs/back.png" },
+    { "name": "right", "yaw": 270, "pitch": 0, "reference": "refs/right.png" },
+    { "name": "top", "yaw": 0, "pitch": 90, "reference": "refs/top.png" },
+    { "name": "three-quarter", "yaw": 35, "pitch": 25, "reference": "refs/three-quarter.png" }
+  ]
+}
