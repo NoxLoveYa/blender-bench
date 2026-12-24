@@ -57,14 +57,16 @@ one experiment, which runs a `Runner` to its end. It returns when the worker has
 - A review that is asked for is written with a reason ("Not started yet"), so no runner takes it up; admission removes
   the reason. `review` looks at the stop before it writes it. One that is refused later is removed; one that stayed, as
   while another program holds it or after its starter died, is removed by the next start, so that no `continue` pays
-  for it. When its state cannot be read, the error of `review` says that it is unknown.
+  for it. Until then, with no starter or worker at the benchmark, a read of the experiment leaves it out: it is no work
+  left. The error of `review` says that it is unknown when its state cannot be read, or when it could not be removed and
+  its worker may still take the request.
 - A session is started only after a look at `stop` under `stop.lock` (`Work::launch`), which `stop` holds to write it.
 - The answer is a `start-*` note that the starter makes empty. The worker claims it before it changes anything, by
   renaming it to `*.claim`, then fills it and renames it to `*.answer`. After 60 s the starter deletes a note that is
   not claimed: the one who comes first wins (both under `stop.lock`). A claimed one it waits for as long as the worker
   lives. An answer that is there and cannot be read for 5 s more is given up: then it is unknown whether it started. A
   worker works only once its answer is there (`ready` of `runner::start`), so "did not start" means that nothing is
-  spent. It also ends without work when its starter is gone, or a later `stop` is there.
+  spent. It also ends without work when its starter is gone, a later `stop` is there, or its review was removed.
 - `leave_out` starts nothing: with `starting` and `lock` held it writes the run `left-out`, then removes what its
   session left but the logs.
 
@@ -232,8 +234,8 @@ A build whose session did not end (a stop, a crash, power loss, a usage limit, a
 that session (`runner/session.rs`):
 
 - `session.txt` holds the session's id and the seconds used before the last part, each on its own line. A note that is
-  anything else, a time that is not a number from 0 on, or `none` (below) with another time than 0 is damaged, which is
-  treated as a missing one (below). Claude Code is given the id
+  anything else, an id that is not a whole UUID (Codex's is empty until it said it), a time that is not a number from 0
+  on, or `none` (below) with another time than 0 is damaged, which is treated as a missing one (below). Claude Code is given the id
   (`--session-id`), written there before the program starts. Codex makes its own and says it in `thread.started`,
   before its first request, so the log holds it. Before anything else of a try is on disk, the note says `none`,
   nothing is owed; the id takes its place right before the program is launched.
@@ -258,7 +260,8 @@ that session (`runner/session.rs`):
   it: only `Store::build_again`
   (`bbench again`) removes what it left and builds it anew. It does the same for a cut run that is not `lost`, whose
   resumes may fail for ever. It first writes `none`, which gives the old session up, and removes only after that: what
-  cannot be removed then is only said, and the new build removes the old files before it launches, or waits.
+  cannot be removed then is only said, and the new build removes the old files before it launches, or waits. A `lost`
+  run whose note says `none` is one whose `again` could not be saved: the next start builds it.
 - `Store::leave_out` (`bbench leave-out`) ends such a run without paying again, for good: it is `left-out`, which
   counts as ended and is in no ranking and no average. A version with all its runs left out has no place.
 - When a build ended, is left out or is built again, the program's transcript of that one session is deleted: the

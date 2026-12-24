@@ -215,7 +215,7 @@ pub fn build(work: &Work, run: &Run) {
             // An `again` that was cut short leaves its work folder, which only this note leads to.
             clear_work(&run.dir);
             if let Err(reason) =
-                session::clear(&run.dir).and_then(|()| session::note_nothing_spent(&run.dir))
+                session::note_nothing_spent(&run.dir).and_then(|()| session::clear(&run.dir))
             {
                 work.halt(provider);
                 return waits(&reason);

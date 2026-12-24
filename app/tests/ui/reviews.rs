@@ -1,5 +1,6 @@
 //! Who reviews, what a review says, and that it shows by itself.
 
+use std::fs;
 use std::sync::Arc;
 
 use bench::{Review, Reviewer};
@@ -195,6 +196,33 @@ fn an_unknown_cost_never_looks_free() {
         .collect();
     assert_eq!(costs, ["$2.03", "$1.71", "-"]);
     assert!(ranking.get_cost_unknown());
+}
+
+#[test]
+fn a_refused_review_left_on_disk_is_no_work_to_continue() {
+    let bench = Bench::new("left-over");
+    bench.add("a", "Do the skills help?", "", 100, false);
+    for run in ["opus-1", "opus-2"] {
+        bench.write_outcome("a", run, r#"{"state":"done","seconds":60}"#);
+    }
+    bench.write_review(
+        "a",
+        r#"{"reviewer":{"model":"claude-fable-5-2","effort":"high"},"state":"waiting","reason":"Not started yet","sessions":0,"passes":0,"scores":[]}"#,
+    );
+    // A starter is still at it.
+    let starting = fs::File::create(bench.root.join("experiments/a/starting")).unwrap();
+    starting.lock().unwrap();
+    let opened = open_with(bench.clone(), 1280, 800);
+    opened.app.open_at("a", Screen::Ranking);
+    opened.settle();
+    assert!(opened.window.global::<Benchmark>().get_unfinished());
+
+    // It gives up, and no file changes: seen at the latest with the next look at those at rest.
+    drop(starting);
+    for _ in 0..10 {
+        a_second_later(&opened);
+    }
+    assert!(!opened.window.global::<Benchmark>().get_unfinished());
 }
 
 #[test]

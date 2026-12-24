@@ -405,7 +405,7 @@ conclude. If a note names a result by a letter, `pass-<n>.json` in the review's 
 | A review says "None of its 6 sessions is left" (also one that an older version started and did not finish) | `continue` does nothing for it. Tell the owner; ask for a new `review` only when they want one. |
 | A review `waiting`, "An answer that is paid for cannot be read" | Another program holds its log. `continue` later; no new session is bought for it. |
 | `review` fails: "No review of ... was started" | `continue` pays for nothing of it. Ask again if the review is still wanted. |
-| `review` fails: "It is unknown whether review-... is asked for" | Look with `show` before you ask again: one that waits with "Not started yet" was not started. |
+| `review` fails: "It is unknown whether review-... is asked for" | Look with `show` before you ask again: one that is not listed was not started. |
 | `start` or `continue` fails: "it was stopped while it started" | Someone ran `stop` after it was called. `continue` only if it should run after all. |
 | "the background process ..." from `start` | The benchmark exists: `continue <id>`. `worker.log` in its `dir` may say why. |
 | "The folder with the cases and versions was not found" | Set `BLENDER_BENCH_ROOT` to the blender-bench checkout. |

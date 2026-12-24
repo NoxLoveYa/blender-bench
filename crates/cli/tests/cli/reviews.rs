@@ -39,6 +39,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_review_that_was_not_admitted_is_never_paid_for,
     ),
     (
+        "a_late_worker_of_a_review_that_is_gone_does_nothing",
+        a_late_worker_of_a_review_that_is_gone_does_nothing,
+    ),
+    (
         "a_finished_answer_is_used_without_a_new_session",
         a_finished_answer_is_used_without_a_new_session,
     ),
@@ -209,9 +213,51 @@ fn a_review_that_was_not_admitted_is_never_paid_for() {
         review["reason"] = "Not started yet".into();
         (review["passes"], review["sessions"]) = (0.into(), 0.into());
     });
-    bench.ok(&["continue", &id]);
+    // While a starter is at it, it is work. After that it is none.
+    let starting = bench.root.join("experiments").join(&id).join("starting");
+    let starting = fs::File::create(starting).unwrap();
+    starting.lock().unwrap();
+    assert_eq!(bench.run(&["wait", &id]).0, 3);
+    drop(starting);
     assert_eq!(bench.run(&["wait", &id]).0, 0);
     assert_eq!(review_states(&bench, &id), ["done"]);
+    bench.ok(&["continue", &id]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert!(!left.exists());
+    assert_eq!(sessions(&bench), 3);
+}
+
+fn a_late_worker_of_a_review_that_is_gone_does_nothing() {
+    let bench = Bench::new("late-gone");
+    let id = reviewed(&bench);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    // One that waits, which the request of another review would set aside.
+    let other = review_folder(&bench, &id, "review-2");
+    fs::create_dir(&other).unwrap();
+    let first = review_folder(&bench, &id, "review-1").join("review.json");
+    fs::copy(first, other.join("review.json")).unwrap();
+    rewrite(&other, |review| {
+        review["state"] = "waiting".into();
+        (review["passes"], review["sessions"]) = (0.into(), 0.into());
+    });
+    let before = fs::read(other.join("review.json")).unwrap();
+
+    // As the worker of `review-3` comes once its starter could not take back the note, only the review.
+    let folder = bench.root.join("experiments").join(&id);
+    let note = format!("start-{}-{}", std::process::id(), nanos());
+    fs::write(folder.join(&note), "").unwrap();
+    let mut worker = Command::new(env!("CARGO_BIN_EXE_bbench"));
+    worker.arg("--bench-reviewer").arg(&bench.root);
+    worker.args([&id, &note, "review-3"]);
+    bench.set_up(&mut worker);
+    let mut worker = worker.spawn().unwrap();
+    let answer = folder.join(format!("{note}.answer"));
+    wait_until("answer", || answer.is_file());
+    worker.wait().unwrap();
+
+    let said = fs::read_to_string(answer).unwrap();
+    assert!(said.contains("not there"), "{said}");
+    assert_eq!(fs::read(other.join("review.json")).unwrap(), before);
     assert_eq!(sessions(&bench), 3);
 }
 

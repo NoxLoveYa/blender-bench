@@ -355,6 +355,8 @@ pub fn experiment(store: &Store, id: &str) -> Result<Experiment> {
         })
         .collect::<Result<Vec<_>>>()?;
     let scored: Vec<String> = reviews::scored(&runs).map(|r| r.id.clone()).collect();
+    let mut reviews = reviews::read(&folder, Some(&scored))?;
+    reviews::drop_refused(&folder, &mut reviews);
     Ok(Experiment {
         id: id.into(),
         title: file.title,
@@ -365,7 +367,7 @@ pub fn experiment(store: &Store, id: &str) -> Result<Experiment> {
         versions,
         runs,
         case_dir,
-        reviews: reviews::read(&folder, Some(&scored))?,
+        reviews,
         human_first: file.human_first,
         judgement: judgement::read(&folder)?,
     })

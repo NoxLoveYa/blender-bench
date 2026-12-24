@@ -71,12 +71,16 @@ impl Source for Disk {
         self.store()?.experiment_ids()
     }
 
-    /// Each outcome, review and judgement is written as a new file, so its time and size tell.
+    /// Each outcome, review and judgement is written as a new file, so its time and size tell. A refused review also
+    /// goes with no file changed, once nothing is at the benchmark.
     fn mark(&self, id: &str) -> u64 {
         let Ok(folder) = self.experiments_dir().map(|all| all.join(id)) else {
             return 0;
         };
         let mut hash = DefaultHasher::new();
+        self.store()
+            .is_ok_and(|store| store.is_starting_or_running(id))
+            .hash(&mut hash);
         let mut add = |file: PathBuf| {
             let of = |m: Metadata| (m.modified().ok(), m.len());
             let file_mark = fs::metadata(&file).ok().map(of);

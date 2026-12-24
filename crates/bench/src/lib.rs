@@ -186,6 +186,11 @@ impl Store {
         worker::is_running(self, id)
     }
 
+    /// As `is_running`, and also while a request for it is under way.
+    pub fn is_starting_or_running(&self, id: &str) -> bool {
+        worker::is_starting_or_at_work(&self.experiment_dir(id))
+    }
+
     /// Whether `stop` ended the last work on it.
     pub fn was_stopped(&self, id: &str) -> bool {
         worker::was_stopped(self, id)

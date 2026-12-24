@@ -225,13 +225,22 @@ pub fn start(
         with_session(&experiment, run)?;
     }
     admit()?;
+    // After it: a starter that gave up may have taken the review away, and then there is nothing to do here.
+    if let Start::Review(review) = why
+        && reviews::find(&folder, review)?.is_none()
+    {
+        return Err(format!("{review} is not there: its request was taken back"));
+    }
     let asked = match why {
         Start::Review(review) => Some(review),
         _ => None,
     };
     reviews::remove_unadmitted(&folder, &mut experiment.reviews, asked);
     for run in &mut experiment.runs {
-        recover::recover(&experiment.versions, run)?;
+        // A lost one that is asked for again is `forget_session`'s, which takes it only as lost.
+        if !(run.outcome.lost && matches!(why, Start::Again(id) if id == run.id)) {
+            recover::recover(&experiment.versions, run)?;
+        }
     }
     // Before the reviews, so that a refused one wakes none.
     if let Start::Again(run) = why {

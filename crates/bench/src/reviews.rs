@@ -208,8 +208,16 @@ fn publish(experiment: &Path, reviewer: &Reviewer, by: &str, reason: &str) -> Re
     Ok(id)
 }
 
-fn find(experiment: &Path, id: &str) -> Result<Option<Review>> {
-    Ok(read(experiment, None)?.into_iter().find(|r| r.id == id))
+/// Reads this review alone, so that another one that does not read is no doubt about it.
+pub fn find(experiment: &Path, id: &str) -> Result<Option<Review>> {
+    let folder = folder(experiment, id);
+    let file = folder.join("review.json");
+    if number(&folder).is_none() || !file.try_exists().map_err(at(&file))? {
+        return Ok(None);
+    }
+    let mut review = read_one(&folder, &file, None)?;
+    review.id = id.into();
+    Ok(Some(review))
 }
 
 /// Whether the review of `ask` is still held back.
@@ -234,9 +242,10 @@ fn remove(experiment: &Path, id: &str) {
     }
 }
 
-/// Takes back the review of a request that gave an error. True: nothing of it has begun and nothing pays for it later.
-/// False: it was admitted and stays. An error: which of the two cannot be known. Called with the starting lock held.
-pub fn withdraw(experiment: &Path, id: &str) -> Result<bool> {
+/// Takes back the review of a request that gave an error. None: it was admitted and stays. Else nothing of it has begun,
+/// and whether it is gone: one that stays is done only by a worker that still takes up this request. An error: which
+/// of these cannot be known. Called with the starting lock held.
+pub fn withdraw(experiment: &Path, id: &str) -> Result<Option<bool>> {
     // Once admitted it may be at a worker, which holds this lock and alone writes it then. Taken before the read.
     let lock = File::options()
         .write(true)
@@ -245,25 +254,32 @@ pub fn withdraw(experiment: &Path, id: &str) -> Result<bool> {
         .open(experiment.join(worker::LOCK));
     let is_free = lock.as_ref().is_ok_and(|file| file.try_lock().is_ok());
     let Some(mut review) = find(experiment, id)? else {
-        return Ok(true);
+        return Ok(Some(true));
     };
     if review.state != ReviewState::Waiting
         || review.sessions > 0
         || !(review.reason == ASKED || is_free)
     {
-        return Ok(false);
+        return Ok(None);
     }
     // An admitted one that no worker has is marked first: what cannot be removed now is then never done.
     if review.reason != ASKED {
         review.reason = ASKED.into();
         if let Err(e) = save(experiment, &review) {
             eprintln!("{e}");
-            return Ok(false);
+            return Ok(None);
         }
     }
-    // Quietly, as `bbench` prints its error alone: one that stays is never done, and the next start removes it.
-    let _ = fs::remove_dir_all(folder(experiment, id));
-    Ok(true)
+    // Quietly, as `bbench` prints its error alone: the next start removes one that stays.
+    Ok(Some(fs::remove_dir_all(folder(experiment, id)).is_ok()))
+}
+
+/// Drops those that were refused and could not be removed yet: with nothing at the benchmark, one that still says
+/// `ASKED` is no work left. Called after the read, as a request writes its review only with its lock held.
+pub fn drop_refused(experiment: &Path, reviews: &mut Vec<Review>) {
+    if reviews.iter().any(|r| r.reason == ASKED) && !worker::is_starting_or_at_work(experiment) {
+        reviews.retain(|r| r.reason != ASKED);
+    }
 }
 
 /// Removes the reviews that were never admitted, as a starter that died leaves them, but not `asked`, which is about
@@ -290,7 +306,30 @@ pub fn ask(store: &Store, id: &str, reviewer: &Reviewer, by: &str) -> Result<Str
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
     use super::*;
+
+    #[test]
+    fn a_review_is_taken_back_beside_a_damaged_one_and_said_to_stay_when_held() {
+        let experiment = std::env::temp_dir().join(format!("bench-back-{}", std::process::id()));
+        for _ in 0..2 {
+            publish(&experiment, &Reviewer::default(), "x", ASKED).unwrap();
+        }
+        let record = |id| folder(&experiment, id).join("review.json");
+        fs::write(record("review-2"), "{").unwrap();
+        // Read but not removed, as a scanner can hold it.
+        let held = File::options()
+            .read(true)
+            .share_mode(1)
+            .open(record("review-1"))
+            .unwrap();
+        assert_eq!(withdraw(&experiment, "review-1"), Ok(Some(false)));
+        drop(held);
+        assert_eq!(withdraw(&experiment, "review-1"), Ok(Some(true)));
+        assert!(!folder(&experiment, "review-1").exists());
+        fs::remove_dir_all(&experiment).unwrap();
+    }
 
     #[test]
     fn a_folder_written_another_way_is_no_second_review_of_one_number() {

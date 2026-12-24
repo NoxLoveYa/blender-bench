@@ -49,7 +49,9 @@ pub fn recover(versions: &[Version], run: &mut Run) -> Result<()> {
         match run.outcome.state {
             State::Photographing => run.outcome.state = State::Built,
             // Only `Store::build_again` takes it up, and until then it says why.
-            State::Waiting if run.outcome.lost => return Ok(()),
+            State::Waiting if run.outcome.lost && !session::given_up(&run.dir) => return Ok(()),
+            // That was asked for, and only its note could be written.
+            State::Waiting if run.outcome.lost => run.outcome = Outcome::default(),
             // What cannot be read now is for the build to say, which waits and looks again.
             State::Waiting
                 if matches!(
@@ -255,6 +257,30 @@ mod tests {
                 "{n}: {}",
                 run.outcome.reason
             );
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_lost_run_is_taken_up_only_once_its_session_was_given_up() {
+        let session = "11111111-2222-4333-8444-555555555555\n0\n";
+        for (n, note) in [None, Some("damaged"), Some(session), Some("none\n0\n")]
+            .into_iter()
+            .enumerate()
+        {
+            let (dir, versions, mut run) = building(&format!("given-up-{n}"), 0.0);
+            run.outcome = Outcome {
+                lost: true,
+                reason: "why".into(),
+                ..Outcome::default()
+            };
+            write_json(&dir.join("outcome.json"), &run.outcome).unwrap();
+            if let Some(note) = note {
+                fs::write(dir.join("session.txt"), note).unwrap();
+            }
+            recover(&versions, &mut run).unwrap();
+            let saved: Outcome = crate::files::read_json(&dir.join("outcome.json")).unwrap();
+            assert_eq!(saved.lost, note != Some("none\n0\n"), "{note:?}");
             fs::remove_dir_all(&dir).unwrap();
         }
     }

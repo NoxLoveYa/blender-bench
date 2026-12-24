@@ -55,12 +55,18 @@ fn note_text(run: &Path) -> Result<Option<String>> {
     }
 }
 
-/// None for a damaged one. A damaged time must not pass for none, which would give the session its whole time again,
-/// nor anything but what `write_note` writes for the word that nothing is owed.
+/// None for a damaged one: anything but what `write_note` writes. A damaged time must not pass for none, which would
+/// give the session its whole time again.
 fn parse(text: &str) -> Option<Note> {
     let text = text.replace("\r\n", "\n");
     let (id, used) = text.strip_suffix('\n')?.split_once('\n')?;
-    if id.contains(NOTHING) && (id, used) != (NOTHING, "0") {
+    let written = match id {
+        NOTHING => used == "0",
+        // Codex, before it has said its id.
+        "" => true,
+        _ => agent::is_session_id(id),
+    };
+    if !written {
         return None;
     }
     let used = used.parse::<f64>().ok()?;
@@ -88,6 +94,12 @@ pub fn may_owe(run: &Path) -> bool {
         Ok(text) => parse(&String::from_utf8_lossy(&text)).is_none_or(|note| !note.spent_nothing()),
         Err(e) => e.kind() != io::ErrorKind::NotFound,
     }
+}
+
+/// Whether the note says that nothing is owed; one that does not read says nothing. Of a lost run only
+/// `Store::build_again` writes that.
+pub fn given_up(run: &Path) -> bool {
+    note(run).is_ok_and(|note| note.is_some_and(|note| note.spent_nothing()))
 }
 
 pub fn write_note(run: &Path, id: &str, used: f64) -> Result<()> {
@@ -191,9 +203,9 @@ pub fn put_aside(run: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Removes what earlier tries left, the note last: while any of the rest is there, it tells what that is.
+/// Removes what earlier tries left, but the note: it says that nothing of this is owed.
 pub fn clear(run: &Path) -> Result<()> {
-    for path in traces(run)?.into_iter().chain([run.join(NOTE)]) {
+    for path in traces(run)? {
         let gone = if path.is_dir() {
             fs::remove_dir_all(&path)
         } else {
@@ -459,6 +471,10 @@ mod tests {
         }
         for note in ["none\n120\n", "none\n0\nextra\n", "none\n0", "none \n0\n"] {
             assert!(!free(note), "{note:?}");
+        }
+        for text in ["garbage\n0\n", "11111111\n12\n"] {
+            fs::write(run.join(NOTE), text).unwrap();
+            assert!(note(&run).is_err(), "{text:?}");
         }
         // Nor is a time that was cut short taken for the whole one.
         for text in [format!("{ID}\n12"), format!("{ID}\n12\nextra\n")] {

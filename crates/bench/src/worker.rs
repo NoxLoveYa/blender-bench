@@ -79,6 +79,12 @@ pub fn is_running(store: &Store, id: &str) -> bool {
     check_id(id).is_ok() && held(&store.experiment_dir(id).join(LOCK))
 }
 
+/// Whether a request is under way for the benchmark in this folder, or a runner works on it.
+pub fn is_starting_or_at_work(folder: &Path) -> bool {
+    // In this order: a starter lets go of its lock only once the worker has the other.
+    held(&folder.join(STARTING)) || held(&folder.join(LOCK))
+}
+
 fn nanos(time: SystemTime) -> u128 {
     time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())
 }
@@ -184,11 +190,31 @@ fn lock_starting(folder: &Path) -> Result<File> {
     lock(&file).map_err(at(&file))
 }
 
+/// Why a start gave an error.
+#[derive(Debug, PartialEq)]
+struct NoStart {
+    why: String,
+    /// Nothing says that it did not start: a worker that is only slow may still take the request.
+    unresolved: bool,
+}
+
+impl From<String> for NoStart {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            unresolved: false,
+        }
+    }
+}
+
 pub fn start(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<()> {
     // Says what is wrong with an experiment that is not there or damaged.
     store.experiment(id)?;
     let _starting = lock_starting(&store.experiment_dir(id))?;
-    begin(store, id, why, asked)
+    begin(store, id, why, asked).map_err(|e| match e.unresolved {
+        true => format!("it is unknown whether it started: {}", e.why),
+        false => e.why,
+    })
 }
 
 /// `Store::review`.
@@ -202,22 +228,37 @@ pub fn review(
     store.experiment(id)?;
     let folder = store.experiment_dir(id);
     let _starting = lock_starting(&folder)?;
-    let refused = |e: String| format!("No review of \"{id}\" was started: {e}. Ask for it again.");
     // Before anything is written.
-    check_stop(&folder, asked, false).map_err(refused)?;
+    check_stop(&folder, asked, false).map_err(|e| refused(id, &e))?;
     let review = reviews::ask(store, id, reviewer, by)?;
     if let Err(e) = begin(store, id, Start::Review(&review), asked) {
-        return Err(match reviews::withdraw(&folder, &review) {
-            Ok(true) => refused(e),
-            Ok(false) => format!(
-                "{review} of \"{id}\" is asked for, but its start gave an error: {e}. Continuing the benchmark tries again."
-            ),
-            Err(why) => format!(
-                "It is unknown whether {review} of \"{id}\" is asked for: its start gave an error: {e}. Its state cannot be read: {why}. Look at the benchmark before you ask again."
-            ),
-        });
+        let withdrawn = reviews::withdraw(&folder, &review);
+        return Err(review_error(id, &review, e, withdrawn));
     }
     Ok(review)
+}
+
+fn refused(id: &str, why: &str) -> String {
+    format!("No review of \"{id}\" was started: {why}. Ask for it again.")
+}
+
+/// What to say of a review whose start gave an error, by what `reviews::withdraw` found.
+fn review_error(id: &str, review: &str, error: NoStart, withdrawn: Result<Option<bool>>) -> String {
+    let NoStart { why: e, unresolved } = error;
+    let unknown = |more: String| {
+        format!(
+            "It is unknown whether {review} of \"{id}\" is asked for: its start gave an error: {e}.{more} Look at the benchmark before you ask again."
+        )
+    };
+    match withdrawn {
+        // One that stays is done only by a worker that still takes up the request.
+        Ok(Some(gone)) if gone || !unresolved => refused(id, &e),
+        Ok(Some(_)) => unknown(String::new()),
+        Ok(None) => format!(
+            "{review} of \"{id}\" is asked for, but its start gave an error: {e}. Continuing the benchmark tries again."
+        ),
+        Err(why) => unknown(format!(" Its state cannot be read: {why}.")),
+    }
 }
 
 /// Holds back every start, so that the caller can change the benchmark, once the process of a worker that ends is
@@ -236,7 +277,12 @@ pub fn hold_starts(store: &Store, id: &str) -> Result<File> {
 }
 
 /// Called with `STARTING` held. Nothing that the request asks for is changed while a stop may still win over it.
-fn begin(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<()> {
+fn begin(
+    store: &Store,
+    id: &str,
+    why: Start,
+    asked: SystemTime,
+) -> std::result::Result<(), NoStart> {
     let folder = store.experiment_dir(id);
     // What an older stop ends may still be there. The stop stays until that is gone, for it and for who waits in
     // `stop`.
@@ -245,7 +291,7 @@ fn begin(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<()> {
         && (is_running(store, id) || held(&folder.join(ALIVE)))
     {
         if Instant::now() >= end {
-            return Err("what was stopped did not end within 2 minutes".into());
+            return Err(String::from("what was stopped did not end within 2 minutes").into());
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -256,7 +302,7 @@ fn begin(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<()> {
         if at_work() {
             match why {
                 Start::Continue => return Ok(()),
-                Start::Again(_) => return Err(runner::changing(id, RUNNING)),
+                Start::Again(_) => return Err(runner::changing(id, RUNNING).into()),
                 Start::Review(review) => reviews::admit(&folder, review)?,
             }
             // Looked at again: one that ends does not look for reviews once more.
@@ -265,7 +311,7 @@ fn begin(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<()> {
             }
         }
         if matches!(why, Start::Continue) && only_spent_left(&store.experiment(id)?) {
-            return check_stop(&folder, asked, true);
+            return Ok(check_stop(&folder, asked, true)?);
         }
         launch(store, id, why, asked)?;
         match why {
@@ -277,7 +323,12 @@ fn begin(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<()> {
 }
 
 /// Starts a worker and waits until it has the benchmark.
-fn launch(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<()> {
+fn launch(
+    store: &Store,
+    id: &str,
+    why: Start,
+    asked: SystemTime,
+) -> std::result::Result<(), NoStart> {
     let folder = store.experiment_dir(id);
     let exe = env::current_exe().map_err(|e| format!("where is this program: {e}"))?;
     // The worker reads from it the process id of its starter and when the start was asked for.
@@ -318,7 +369,12 @@ fn claim(folder: &Path, note: &Path) -> Result<()> {
 }
 
 /// Waits for the answer of the worker: empty when it has the benchmark, else why not.
-fn answer_of(pid: u32, note: &Path, log: &Path, patience: Duration) -> Result<()> {
+fn answer_of(
+    pid: u32,
+    note: &Path,
+    log: &Path,
+    patience: Duration,
+) -> std::result::Result<(), NoStart> {
     let answered = answered(note);
     let claim = claimed(note);
     let folder = note.parent().unwrap_or(note);
@@ -332,23 +388,25 @@ fn answer_of(pid: u32, note: &Path, log: &Path, patience: Duration) -> Result<()
                 return if answer.is_empty() {
                     Ok(())
                 } else {
-                    Err(answer)
+                    Err(answer.into())
                 };
             }
             Err(e) => e,
         };
         let said = || fs::read_to_string(log).unwrap_or_default();
         // Once the note is taken back the worker cannot claim it, so it changes nothing. When it is not there, the
-        // worker has claimed it or has answered this very moment, which the next round sees.
+        // worker has claimed it or has answered this very moment, which the next round sees. One that is gone does
+        // neither any more.
         if (gone || Instant::now() >= end)
             && !claim.exists()
-            && (take_back() || !note.exists() && !claim.exists() && !answered.exists())
+            && (take_back() || !answered.exists() && (gone || !note.exists() && !claim.exists()))
         {
             return Err(if gone {
                 format!("the background process ended at once. {}", said().trim())
             } else {
                 format!("the background process {pid} did not answer within 60 seconds")
-            });
+            }
+            .into());
         }
         // One that claimed the request may be changing things: it is waited for as long as it lives.
         let taken = claim.exists();
@@ -357,14 +415,18 @@ fn answer_of(pid: u32, note: &Path, log: &Path, patience: Duration) -> Result<()
                 "the background process ended while it prepared the work, which may be half done; continuing the \
                  benchmark goes on with it. {}",
                 said().trim()
-            ));
+            )
+            .into());
         }
         // Not for ever, while the caller holds back every other start. It may well be at work.
         if !taken && Instant::now() >= end + UNREADABLE {
-            return Err(format!(
-                "it is unknown whether it started: the answer of the background process {pid} cannot be read: {}",
-                at(&answered)(unread)
-            ));
+            return Err(NoStart {
+                why: format!(
+                    "the answer of the background process {pid} cannot be read: {}",
+                    at(&answered)(unread)
+                ),
+                unresolved: true,
+            });
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -403,13 +465,11 @@ pub fn stop(store: &Store, id: &str) -> Result<()> {
     if !folder.is_dir() {
         return Err(format!("there is no benchmark \"{id}\""));
     }
-    // In this order: a starter lets go of its lock only once the worker has the other.
-    let starting_or_at_work = || held(&folder.join(STARTING)) || held(&folder.join(LOCK));
     {
         let _guard = lock_stop(&folder)?;
         let before = read_stop(&folder).ok().flatten();
         let ended = before.is_some_and(|stop| stop.ended)
-            || starting_or_at_work()
+            || is_starting_or_at_work(&folder)
             || held(&folder.join(ALIVE));
         // Read under the lock: of two stops, the one that writes last must not carry the older time.
         let at = SystemTime::now();
@@ -417,7 +477,7 @@ pub fn stop(store: &Store, id: &str) -> Result<()> {
     }
     let end = Instant::now() + ENDING;
     loop {
-        if !starting_or_at_work() && !held(&folder.join(ALIVE)) {
+        if !is_starting_or_at_work(&folder) && !held(&folder.join(ALIVE)) {
             return Ok(());
         }
         // Only a start asked for after this stop takes it away, once what was there before is gone.
@@ -567,6 +627,8 @@ fn alive(pid: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
     use super::*;
 
     #[test]
@@ -616,6 +678,39 @@ mod tests {
     }
 
     #[test]
+    fn a_review_that_may_still_start_is_not_called_refused() {
+        let said = |unresolved, withdrawn| {
+            let why = "why".to_string();
+            review_error("x", "review-1", NoStart { why, unresolved }, withdrawn)
+        };
+        assert!(said(true, Ok(Some(false))).starts_with("It is unknown whether review-1"));
+        for (unresolved, gone) in [(true, true), (false, false), (false, true)] {
+            let said = said(unresolved, Ok(Some(gone)));
+            assert!(said.starts_with("No review"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_worker_that_is_gone_started_nothing_even_with_its_note_held() {
+        let folder = env::temp_dir().join(format!("bench-gone-{}", process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let note = folder.join("start-1-1");
+        // Shared with no one, so that it cannot be taken back.
+        let held = File::options()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(&note)
+            .unwrap();
+        // No process has the id 0.
+        let said = answer_of(0, &note, &folder.join(LOG), Duration::ZERO).unwrap_err();
+        drop(held);
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(!said.unresolved, "{}", said.why);
+    }
+
+    #[test]
     fn an_answer_that_never_reads_is_not_waited_for_for_ever() {
         let folder = env::temp_dir().join(format!("bench-answer-{}", process::id()));
         let note = folder.join("start-1-1");
@@ -623,9 +718,6 @@ mod tests {
         fs::create_dir_all(answered(&note)).unwrap();
         let said = answer_of(process::id(), &note, &folder.join(LOG), Duration::ZERO);
         fs::remove_dir_all(&folder).unwrap();
-        assert!(
-            said.unwrap_err()
-                .starts_with("it is unknown whether it started")
-        );
+        assert!(said.unwrap_err().unresolved);
     }
 }

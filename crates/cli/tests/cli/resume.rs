@@ -20,6 +20,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_session_that_cannot_be_gone_on_with_is_not_paid_again_until_asked,
     ),
     (
+        "an_again_that_could_not_be_saved_is_built_once_by_continue",
+        an_again_that_could_not_be_saved_is_built_once_by_continue,
+    ),
+    (
         "a_session_of_another_folder_is_neither_gone_on_with_nor_removed",
         a_session_of_another_folder_is_neither_gone_on_with_nor_removed,
     ),
@@ -400,6 +404,51 @@ fn a_session_that_cannot_be_gone_on_with_is_not_paid_again_until_asked() {
     waits(&bench, &id);
     assert_eq!(runs(&bench, &id)[0]["lost"], true);
     assert_eq!(calls(&bench, "-p").len(), 2);
+}
+
+fn an_again_that_could_not_be_saved_is_built_once_by_continue() {
+    let bench = Bench::new("again-unsaved");
+    let new = bench::NewExperiment {
+        title: String::new(),
+        case: "box".into(),
+        versions: vec!["a".into()],
+        repeats: 2,
+        parallel: 1,
+        by: "test".into(),
+        review: None,
+        human_first: false,
+    };
+    let store = bench::Store::open(&bench.root).unwrap();
+    let id = store.create(&new).unwrap();
+    // A second build that was cut with nothing to say which session it was.
+    let run = bench.root.join("experiments").join(&id).join("runs/a-2");
+    let log = r#"{"type":"assistant","message":{"model":"claude-a"}}"#;
+    fs::write(run.join("log.jsonl"), log).unwrap();
+    fs::write(run.join("outcome.json"), r#"{"state":"building"}"#).unwrap();
+    bench.hold();
+    bench.ok(&["continue", &id]);
+    building(&bench, 1);
+    bench.ok(&["stop", &id]);
+
+    // Read but not replaced: of the `again` only the note gets to disk. A stop comes before its turn.
+    let unsaved = fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(run.join("outcome.json"))
+        .unwrap();
+    bench.ok(&["again", &id, "--run", "a-2"]);
+    building(&bench, 2);
+    bench.ok(&["stop", &id]);
+    drop(unsaved);
+    assert_eq!(runs(&bench, &id)[1]["lost"], true);
+
+    bench.release();
+    bench.ok(&["continue", &id]);
+    finishes(&bench, &id);
+    // One new session for each build, and none twice.
+    let builds = calls(&bench, "-p");
+    let new = |call: &&Value| after(call, "--session-id").is_some();
+    assert_eq!(builds.iter().filter(new).count(), 2);
 }
 
 fn a_session_of_another_folder_is_neither_gone_on_with_nor_removed() {
