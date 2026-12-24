@@ -7,6 +7,7 @@ use slint::{ComponentHandle as _, ModelRc};
 
 use super::models;
 use crate::App;
+use crate::source::Source;
 use crate::ui::{MenuRow, NewVersion};
 use crate::words::{self, EFFORTS};
 
@@ -179,17 +180,15 @@ fn save(app: &App) {
         return;
     }
     let taken = app.data(|d| d.versions.iter().map(|v| v.id.clone()).collect::<Vec<_>>());
-    let id = free_id(&title, &taken);
     let version = Version {
-        id: id.clone(),
         title,
         ..chosen(app.version())
     };
     new.set_open(false);
     app.work(
-        move |source| source.save_version(&version),
-        |app, saved| match saved {
-            Ok(()) => app.read_choices(Some(id)),
+        move |source| add(source, version, taken),
+        |app, added| match added {
+            Ok(id) => app.read_choices(Some(id)),
             // As it was filled in.
             Err(trouble) => {
                 app.window().global::<NewVersion>().set_open(true);
@@ -197,6 +196,28 @@ fn save(app: &App) {
             }
         },
     );
+}
+
+/// Under the first free id, which it gives. Another window may take one between the choice and the write.
+fn add(source: &dyn Source, mut version: Version, mut taken: Vec<String>) -> bench::Result<String> {
+    loop {
+        version.id = free_id(&version.title, &taken);
+        let Err(trouble) = source.add_version(&version) else {
+            return Ok(version.id);
+        };
+        let Ok(now) = source.versions() else {
+            return Err(trouble);
+        };
+        taken = now.into_iter().map(|v| v.id).collect();
+        if !is_taken(&version.id, &taken) {
+            return Err(trouble);
+        }
+    }
+}
+
+/// As Windows compares file names.
+fn is_taken(id: &str, taken: &[String]) -> bool {
+    taken.iter().any(|t| t.eq_ignore_ascii_case(id))
 }
 
 /// A plain file name from the title that no other version has.
@@ -211,7 +232,7 @@ fn free_id(title: &str, taken: &[String]) -> String {
     }
     let id = id.trim_end_matches('-');
     let id = if id.is_empty() { "version" } else { id };
-    let is_free = |id: &String| !taken.contains(id);
+    let is_free = |id: &String| !is_taken(id, taken);
     let numbered = (2..).map(|n| format!("{id}-{n}"));
     std::iter::once(id.to_owned())
         .chain(numbered)

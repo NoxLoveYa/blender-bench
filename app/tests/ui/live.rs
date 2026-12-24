@@ -4,7 +4,9 @@ use std::cell::RefCell;
 use std::fs;
 use std::rc::Rc;
 
-use blender_bench::ui::{Benchmark, CardMenu, Home, Question, Screen};
+use bench::{Skills, Version};
+use blender_bench::source::Source as _;
+use blender_bench::ui::{Benchmark, CardMenu, Home, NewVersion, Question, Screen};
 use blender_bench::{App, Args};
 use nuk::testing;
 use slint::platform::Key;
@@ -157,4 +159,37 @@ fn a_quit_leaves_benchmarks_running_unless_told_to_stop_them() {
         opened.settle();
         assert_eq!(bench.stopped.lock().unwrap().len(), stopped, "{answer:?}");
     }
+}
+
+#[test]
+fn two_windows_that_make_a_version_with_one_title_keep_both() {
+    let bench = Bench::new("versions-two");
+    let opened = open_with(bench.clone(), 1280, 800);
+    let new = opened.window.global::<NewVersion>();
+    opened.app.go(Screen::New);
+    opened.settle();
+    new.invoke_asked();
+    opened.settle();
+    new.set_title("Mine".into());
+    new.invoke_title_edited("Mine".into());
+    new.invoke_skills_picked(0);
+    // The other window was quicker, after this one read the versions. Windows takes "mine" for the same file.
+    let theirs = Version {
+        id: "Mine".into(),
+        title: "Mine".into(),
+        model: "claude-opus-5-6".into(),
+        effort: "low".into(),
+        skills: Skills::None,
+    };
+    bench.add_version(&theirs).unwrap();
+    new.invoke_saved();
+    opened.settle();
+    let versions = bench.versions().unwrap();
+    let mut all: Vec<_> = versions
+        .iter()
+        .map(|v| (v.id.as_str(), v.effort.as_str()))
+        .collect();
+    all.sort_unstable();
+    assert_eq!(all, [("Mine", "low"), ("mine-2", "high")]);
+    assert!(!new.get_open());
 }

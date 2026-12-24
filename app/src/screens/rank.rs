@@ -464,10 +464,16 @@ fn show_dispute(app: &App) {
 }
 
 fn ask_to_submit(app: &App) {
-    let left = read(app, |_, page| {
-        page.mine.labels.len() - page.mine.order.iter().map(Vec::len).sum::<usize>()
-    });
-    let text = words::submit(left.unwrap_or(0));
+    // Not while there are two orders: the stored one would be submitted.
+    let Some((seen, left)) = read(app, |_, page| {
+        let order = &page.mine.order;
+        let left = page.mine.labels.len() - order.iter().map(Vec::len).sum::<usize>();
+        (!page.disputed.contains(&Field::Order)).then(|| (order.clone(), left))
+    })
+    .flatten() else {
+        return;
+    };
+    let text = words::submit(left);
     let ask = Ask {
         title: "Submit the ranking?",
         text: &text,
@@ -476,7 +482,7 @@ fn ask_to_submit(app: &App) {
         ..Ask::default()
     };
     app.ask(&ask, |app, _| {
-        keep::submit(app, |app| {
+        keep::submit(app, seen, |app| {
             {
                 let mut now = app.rank().now.borrow_mut();
                 now.undo.clear();

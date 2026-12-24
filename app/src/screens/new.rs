@@ -211,9 +211,12 @@ pub fn draw(app: &App) {
     new.set_longest(match builds {
         0 => "Choose one version or more.".into(),
         _ => {
-            let longest = words::minutes(longest_minutes(builds, form.parallel, minutes));
+            // The PC runs no more than its limit, whatever is chosen.
+            let limit = app.data(|data| data.limit);
+            let at_once = limit.map_or(form.parallel, |limit| form.parallel.min(limit));
+            let longest = words::minutes(longest_minutes(builds, at_once, minutes));
             format!(
-                "At most {longest}, when every build takes its whole {}.",
+                "At most {longest} of building, when every build takes its whole {}. Pictures, reviews and waiting for other benchmarks come on top.",
                 words::minutes(minutes)
             )
             .into()

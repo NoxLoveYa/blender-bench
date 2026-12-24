@@ -610,9 +610,18 @@ impl Source for Demo {
         Ok(self.state().versions.clone())
     }
 
-    fn save_version(&self, version: &Version) -> Result<()> {
-        self.state().versions.push(version.clone());
+    fn add_version(&self, version: &Version) -> Result<()> {
+        let mut state = self.state();
+        let id = &version.id;
+        if state.versions.iter().any(|v| v.id.eq_ignore_ascii_case(id)) {
+            return Err(format!("the version {id} is there already"));
+        }
+        state.versions.push(version.clone());
         Ok(())
+    }
+
+    fn limit(&self) -> u32 {
+        bench::DEFAULT_LIMIT
     }
 
     fn commits(&self) -> Result<Vec<SkillCommit>> {

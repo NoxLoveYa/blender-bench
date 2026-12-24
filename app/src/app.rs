@@ -47,6 +47,8 @@ const LOST: &str =
 pub struct Data {
     pub cases: Vec<Case>,
     pub versions: Vec<Version>,
+    /// Of jobs at once on this PC; `None` until it is read.
+    pub limit: Option<u32>,
     /// Newest first.
     pub experiments: Vec<Arc<Experiment>>,
     /// The ids of those at work.
@@ -735,13 +737,14 @@ impl App {
         self.open_folder(self.cases_dir());
     }
 
-    /// Reads the cases and versions for the screen of a new benchmark, and checks this version there.
+    /// Reads the cases, versions and limit for the screen of a new benchmark, and checks this version there.
     pub fn read_choices(&self, check: Option<String>) {
         self.work(
-            |source| (source.cases(), source.versions()),
-            move |app, (cases, versions)| {
+            |source| (source.cases(), source.versions(), source.limit()),
+            move |app, (cases, versions, limit)| {
                 {
                     let mut data = app.0.data.borrow_mut();
+                    data.limit = Some(limit);
                     for trouble in [
                         cases.map(|c| data.cases = c),
                         versions.map(|v| data.versions = v),

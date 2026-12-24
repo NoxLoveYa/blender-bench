@@ -366,6 +366,66 @@ fn of_two_windows_none_loses_a_word() {
 }
 
 #[test]
+fn of_two_orders_none_is_submitted_before_one_is_chosen() {
+    let bench = Bench::new("rank-two-orders");
+    bench.add_blind("a");
+    let opened = open_with(bench.clone(), 1280, 800);
+    let rank = opened.window.global::<Rank>();
+    let question = opened.window.global::<Question>();
+    opened.app.open("a");
+    opened.settle();
+    let labels = bench.judge("a").unwrap().labels;
+    let saved = || bench.judge("a").unwrap();
+    let submit = || {
+        question.invoke_answered(Answer::Main);
+        opened.settle();
+    };
+    rank.invoke_placed(0);
+    rank.invoke_submitted();
+    // The other window saves its order while the confirmation is open, and the save of this one is still under way.
+    let mut theirs = saved();
+    theirs.order = vec![vec![labels[1].clone()]];
+    bench.save_judgement("a", &theirs).unwrap();
+    testing::advance(1000);
+    submit();
+    assert_eq!(rank.get_their_order(), "1st B");
+    assert!(saved().ranked.is_none());
+    // Nor is it asked again.
+    rank.invoke_submitted();
+    assert!(!question.get_open());
+
+    rank.invoke_order_settled(Keep::Mine);
+    rank.invoke_submitted();
+    submit();
+    assert!(saved().ranked.is_some());
+    assert_eq!(saved().order, [[labels[0].clone()]]);
+}
+
+#[test]
+fn texts_of_two_benchmarks_that_could_not_be_saved_both_come_back() {
+    let bench = Bench::new("rank-lost-two");
+    bench.add_blind("a");
+    bench.add_blind("b");
+    let opened = open_with(bench.clone(), 1280, 800);
+    let rank = opened.window.global::<Rank>();
+    let written = [("a", "Too thin"), ("b", "Too thick")];
+    *bench.refuses.lock().unwrap() = "The disk is full.";
+    for (id, text) in written {
+        opened.app.open(id);
+        opened.settle();
+        rank.invoke_typed(Note::Worse, 0, text.into());
+        opened.app.go(Screen::Home);
+        opened.settle();
+    }
+    *bench.refuses.lock().unwrap() = "";
+    for (id, text) in written {
+        opened.app.open(id);
+        opened.settle();
+        assert_eq!(rank.get_tiles().row_data(0).unwrap().worse.text, text);
+    }
+}
+
+#[test]
 fn a_new_benchmark_waits_for_the_ranking_when_asked_to() {
     let (demo, opened) = demo();
     let new = opened.window.global::<New>();

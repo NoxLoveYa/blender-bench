@@ -757,11 +757,17 @@ export component RankScreen inherits StageScreen {
                     }
                 }
 
+                // Why the order cannot be submitted.
+                if Rank.loaded && Rank.editable && Rank.their-order != "": Label {
+                    cross-axis-self-alignment: center;
+                    text: "Choose an order first";
+                }
+
                 if Rank.loaded && Rank.editable: Button {
                     text: Tokens.narrow ? "Submit" : "Submit the ranking";
                     kind: ButtonKind.main;
-                    enabled: Rank.has-order;
-                    tip: Rank.has-order ? "" : "Choose your favourite first";
+                    enabled: Rank.has-order && Rank.their-order == "";
+                    tip: Rank.their-order != "" ? "Choose an order first" : Rank.has-order ? "" : "Choose your favourite first";
                     clicked => { Rank.submitted(); }
                 }
 

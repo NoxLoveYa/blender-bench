@@ -200,7 +200,8 @@ only reads (`notes`).
   them reads `Data::revealed`, which is empty then, and `HiddenScreen` stands in its place.
 - Notes save themselves 0.8 s after the last key and when the screen is left (`rank/keep.rs`). When another window
   saved first, `rank/merge.rs` joins both; a text that both changed waits for the owner's choice, and nothing is
-  written over before.
+  written over before. While the order waits for that choice, or is not the one the owner said yes to, it cannot be
+  submitted. Texts that could not be saved are kept for each benchmark until its ranking is opened again.
 - `figures::human_ranking` counts the wins of each version's results over those of the others. The rules are in
   `docs/AGENT-GUIDE.md`, "notes". It is never mixed with `figures::ranking`.
 
