@@ -298,7 +298,8 @@ the ended builds those are.
 A `left-out` run is not among them and in no average; a version with no other run is not ranked.
 
 `warning` is a sentence when the reviewer's model is one of the compared models and the versions do not all use the same
-model: it may favour its own work. Else `null`.
+model: it may favour its own work. A version whose every build is `left-out` is not compared, so it does not count here.
+Else `null`.
 
 ### Exit codes
 

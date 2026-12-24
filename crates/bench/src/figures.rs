@@ -42,6 +42,15 @@ fn counts(experiment: &Experiment, version: &str) -> bool {
     runs.any(|r| r.version == version && r.outcome.state != State::LeftOut)
 }
 
+/// The versions that are compared: not one whose every build was left out.
+pub fn compared(experiment: &Experiment) -> Vec<Version> {
+    let versions = experiment.versions.iter();
+    versions
+        .filter(|v| counts(experiment, &v.id))
+        .cloned()
+        .collect()
+}
+
 /// The quality of one version, and the variance of that mean from how far its runs and the passes are apart.
 fn quality_of(experiment: &Experiment, review: &Review, version: &str) -> (f64, f64) {
     let (mut qualities, mut passes) = (Vec::new(), Vec::new());
@@ -212,6 +221,7 @@ pub fn human_ranking(experiment: &Experiment, judgement: &Judgement) -> Vec<Huma
 }
 
 /// Whether the reviewer may favour its own work: its model is one of the compared ones, and they are not all the same.
+/// Of a benchmark that is there, `versions` are those `compared`.
 pub fn may_favour_own(versions: &[Version], reviewer: &Reviewer) -> bool {
     // `claude-x[1m]` is the same model as `claude-x`.
     let plain = |model: &str| model.split('[').next().unwrap_or_default().to_string();
@@ -635,6 +645,27 @@ mod tests {
         }
         assert!(ranking(&experiment, &review, 1.0).is_empty());
         assert!(human_ranking(&experiment, &judgement).is_empty());
+    }
+
+    #[test]
+    fn a_reviewer_favours_no_version_that_is_left_out() {
+        let runs = [("a", 100.0, None), ("b", 100.0, None), ("b", 100.0, None)];
+        let (mut experiment, _) = reviewed(&runs);
+        experiment.versions[1].model = "claude-sonnet-5-6".into();
+        let reviewer = |model: &str| Reviewer {
+            model: model.into(),
+            ..Reviewer::default()
+        };
+        let warned = |experiment: &Experiment| {
+            ["claude-opus-5-6", "claude-sonnet-5-6"]
+                .map(|model| may_favour_own(&compared(experiment), &reviewer(model)))
+        };
+        // One of two builds left out: its version still counts.
+        experiment.runs[1].outcome.state = State::LeftOut;
+        assert_eq!(warned(&experiment), [true, true]);
+        // Neither Opus, which is alone now, nor Sonnet, which is out.
+        experiment.runs[2].outcome.state = State::LeftOut;
+        assert_eq!(warned(&experiment), [false, false]);
     }
 
     fn won(version: &str, wins: f64, place: u32) -> (String, f64, u32) {

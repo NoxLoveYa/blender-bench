@@ -13,6 +13,7 @@ use super::order::Order;
 use crate::App;
 use crate::source::Source;
 use crate::ui::Keep as Choice;
+use crate::words;
 
 /// After the last key.
 const PAUSE: Duration = Duration::from_millis(800);
@@ -243,7 +244,9 @@ fn read(app: &App, id: String, then: impl FnOnce(&App) + Send + 'static) {
                     }
                     then(app);
                 }
-                Err(trouble) => super::failed(app, &trouble),
+                Err(trouble) => {
+                    super::failed(app, &app.told(&id, trouble, words::NOT_READ));
+                }
             }
         },
     );
@@ -375,6 +378,8 @@ fn answered(app: &App, act: Act, answer: Answer, then: impl FnOnce(&App) + Send 
             }
         }
         Answer::Failed(trouble) => {
+            let id = state.page(|p| p.id.clone()).unwrap_or_default();
+            let trouble = app.told(&id, trouble, words::NOT_WRITTEN);
             // Said once, unless the owner asked for more than a save.
             if state.said.replace(Said::Failed) != Said::Failed || act != Act::Save {
                 app.kit().error(&format!("Not saved: {trouble}"));
@@ -432,6 +437,7 @@ pub fn leave(app: &App) {
             state.open.set(state.open.get() - 1);
             if let Err(failed) = failed {
                 let (page, trouble) = *failed;
+                let trouble = app.told(&page.id, trouble, words::NOT_WRITTEN);
                 state.lost.borrow_mut().insert(page.id.clone(), page);
                 app.kit().error(&format!(
                     "Your notes were not saved: {trouble} Open the ranking again to save them."

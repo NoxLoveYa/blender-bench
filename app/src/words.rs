@@ -130,14 +130,24 @@ pub fn benchmarks(all: usize, running: usize, damaged: usize) -> String {
 }
 
 /// What is wrong with a damaged one: "experiment.json cannot be read: EOF while parsing a value at line 1 column 0."
+/// It does not say of which build or version the file is, as nobody knows whether that is hidden.
 pub fn damage(damaged: &Damaged) -> String {
     let folder = damaged.folder.display().to_string();
     let error = damaged.error.strip_prefix(&folder);
     let error = error.map(|e| e.trim_start_matches(['\\', '/']));
     match error.and_then(|e| e.split_once(": ")) {
         // The name of the file stays as it is.
-        Some((file, why)) => format!("{file} cannot be read: {}.", why.trim_end_matches('.')),
-        None => sentence(&damaged.error),
+        Some((file, why)) => {
+            let parts: Vec<_> = file.split(['\\', '/']).collect();
+            let file = match parts.as_slice() {
+                ["runs", _, file] => format!("{file} of a build"),
+                ["versions", _, file] => format!("{file} of a version"),
+                _ => file.into(),
+            };
+            format!("{file} cannot be read: {}.", why.trim_end_matches('.'))
+        }
+        // The engine quotes the name.
+        None => "The name of its folder or one in experiment.json cannot be used.".into(),
     }
 }
 
@@ -148,6 +158,28 @@ pub fn not_open(damaged: Option<&Damaged>) -> String {
         None => "This benchmark is not there any more.".into(),
     }
 }
+
+// ---- What went wrong while names are hidden: what the engine says may tell them ----
+
+macro_rules! failed {
+    ($what:literal) => {
+        concat!(
+            $what,
+            " Something else may have changed it first. Look at how it stands now, then try again."
+        )
+    };
+}
+
+pub const NOT_CONTINUED: &str = failed!("The benchmark did not go on.");
+pub const NOT_BUILT_AGAIN: &str = failed!("The build was not built again.");
+pub const NOT_LEFT_OUT: &str = failed!("The build was not left out.");
+pub const NOT_STOPPED: &str = failed!("The benchmark was not stopped.");
+pub const NOT_REVIEWED: &str = failed!("The review did not start.");
+pub const NOT_READ: &str =
+    "Another program may hold one of its files. Go back and open the ranking again.";
+/// After "Not saved: ".
+pub const NOT_WRITTEN: &str =
+    "the files of this benchmark cannot be changed now. Check that the disk is not full.";
 
 /// The reason of a run that waits because the whole PC builds enough already.
 const FREE_PLACE: &str = "Waits for a free place";
@@ -354,11 +386,19 @@ pub fn build_again(experiment: &Experiment, run: &Run) -> String {
             ),
         ),
     };
-    let rest = if reviews::can_continue(experiment) {
+    let is_lost = reviews::is_lost(&run.outcome);
+    // Without this one, which Continue would go on with if it were not lost.
+    let done = reviews::ended(Counts::of(experiment)) + reviews::lost(experiment);
+    let rest = if done + usize::from(!is_lost) < experiment.runs.len() {
         " The other builds that are left go on too."
     } else {
         ""
     };
+    if !is_lost {
+        return format!(
+            "{which} was cut off, and Continue may still go on where it was. Built again, it loses what it has, starts from the beginning and takes {takes}.{rest}"
+        );
+    }
     format!(
         "{which} was cut off and cannot go on where it was. It starts from the beginning and takes {takes}.{rest}"
     )
@@ -388,8 +428,13 @@ pub fn leave_out(experiment: &Experiment, run: &Run) -> String {
                 .into(),
         ),
     };
+    let was_cut = if reviews::is_lost(&run.outcome) {
+        "was cut off and cannot go on where it was. Left out, it does not count"
+    } else {
+        "was cut off, and Continue may still go on where it was. Left out, it loses what it has and does not count"
+    };
     format!(
-        "{which} was cut off and cannot go on where it was. Left out, it does not count: not as failed, and not in times, costs or places. {then} You cannot undo this."
+        "{which} {was_cut}: not as failed, and not in times, costs or places. {then} You cannot undo this."
     )
 }
 
@@ -797,7 +842,13 @@ pub fn pending_review(review: &Review, running: bool, is_built: bool) -> (String
         if reviews::is_new(review) {
             return (
                 format!("The review by {model} has not started"),
-                "Every build has ended. Continue starts it.".into(),
+                if review.reason == reviews::ASKED {
+                    // It goes away when it is refused: Continue is not for it.
+                    "It was asked for just now, and starts by itself."
+                } else {
+                    "Every build has ended. Continue starts it."
+                }
+                .into(),
             );
         }
         let reason = review.reason.trim_end_matches('.');
@@ -904,7 +955,7 @@ fn count(number: u32, one: &str, more: &str) -> String {
 pub fn details(experiment: &Experiment, run: &Run, running: bool) -> String {
     let of = &run.outcome;
     if of.state == State::LeftOut {
-        return "Left out. It was cut off, could not go on where it was and was not built again. It does not count: not as failed, and not in times, costs or places.".into();
+        return "Left out. It was cut off and not built again. It does not count: not as failed, and not in times, costs or places.".into();
     }
     let mut lines = vec![if reviews::is_lost(of) && !of.reason.is_empty() {
         sentence(&of.reason)
@@ -1095,6 +1146,61 @@ mod tests {
         let text = leave_out(&one, &one.runs[0]);
         assert!(!text.contains("Opus") && !text.contains("Run"), "{text}");
         assert!(text.contains("cannot undo"), "{text}");
+    }
+
+    #[test]
+    fn giving_up_a_build_that_could_go_on_says_so_and_names_nothing_that_is_blind() {
+        let mut one = running("Wooden crate", "");
+        one.versions.push(Version {
+            id: "a".into(),
+            title: "Opus".into(),
+            model: "claude-opus-5-6".into(),
+            effort: "high".into(),
+            skills: Skills::None,
+        });
+        let texts =
+            |one: &Experiment| [build_again(one, &one.runs[0]), leave_out(one, &one.runs[0])];
+        for text in texts(&one) {
+            assert!(
+                text.starts_with("Run 1 of Opus was cut off, and Continue may"),
+                "{text}"
+            );
+            assert!(!text.contains("cannot go on"), "{text}");
+            // It is the only one that is left.
+            assert!(!text.contains("other builds"), "{text}");
+        }
+        one.runs.push(one.runs[0].clone());
+        assert!(texts(&one)[0].contains("other builds that are left go on too"));
+        one.human_first = true;
+        for text in texts(&one) {
+            assert!(!text.contains("Opus") && !text.contains("Run"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_does_not_tell_of_which_build_it_is() {
+        let of = |file: &str| {
+            damage(&Damaged {
+                id: "e".into(),
+                folder: "x/e".into(),
+                error: format!("x/e{file}: EOF"),
+            })
+        };
+        assert_eq!(
+            of("\\runs\\opus-1\\outcome.json"),
+            "outcome.json of a build cannot be read: EOF."
+        );
+        assert_eq!(
+            of("/versions/opus/version.json"),
+            "version.json of a version cannot be read: EOF."
+        );
+        assert_eq!(of("/judgement.json"), "judgement.json cannot be read: EOF.");
+        let unusable = damage(&Damaged {
+            id: "e".into(),
+            folder: "x/e".into(),
+            error: "\"opus\" is not a run id".into(),
+        });
+        assert!(!unusable.contains("opus"), "{unusable}");
     }
 
     #[test]

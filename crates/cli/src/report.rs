@@ -172,7 +172,7 @@ fn review(review: &Review, experiment: &Experiment, running: bool) -> Value {
         ),
         (
             "warning",
-            json!(warning(&experiment.versions, &review.reviewer)),
+            json!(warning(&figures::compared(experiment), &review.reviewer)),
         ),
         (
             "dir",

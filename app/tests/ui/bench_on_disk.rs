@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use bench::{Case, Experiment, Judgement, NewExperiment, Result, Reviewer, SkillCommit, Version};
+use bench::{
+    Case, Experiment, Judgement, NewExperiment, Result, Reviewer, Run, SkillCommit, Version,
+};
 use blender_bench::source::{Disk, Source};
 use image::RgbaImage;
 use nuk::testing;
@@ -24,7 +26,7 @@ pub struct Bench {
     pub left_out: Mutex<Vec<(String, String)>>,
     /// The experiments that were read.
     pub read: Mutex<Vec<String>>,
-    /// Why nothing can be saved now; "" when it can.
+    /// Why nothing can be saved, started, stopped or given up now; "" when it can.
     pub refuses: Mutex<&'static str>,
 }
 
@@ -89,6 +91,13 @@ impl Bench {
         fs::write(&file, json).unwrap();
         for run in ["opus-1", "opus-2"] {
             self.write_outcome(id, run, r#"{"state":"done","seconds":60}"#);
+        }
+    }
+
+    fn allowed(&self) -> Result<()> {
+        match *self.refuses.lock().unwrap() {
+            "" => Ok(()),
+            why => Err(why.into()),
         }
     }
 
@@ -158,15 +167,21 @@ impl Source for Bench {
         self.disk.create(new)
     }
     fn start(&self, id: &str, _asked: SystemTime) -> Result<()> {
+        self.allowed()?;
         self.running.lock().unwrap().push(id.into());
         Ok(())
     }
+    fn may_give_up(&self, run: &Run) -> bool {
+        self.disk.may_give_up(run)
+    }
     fn build_again(&self, id: &str, run: &str, asked: SystemTime) -> Result<()> {
+        self.allowed()?;
         let again = (id.into(), run.into());
         self.built_again.lock().unwrap().push(again);
         self.start(id, asked)
     }
     fn leave_out(&self, id: &str, run: &str) -> Result<()> {
+        self.allowed()?;
         let out = (id.into(), run.into());
         self.left_out.lock().unwrap().push(out);
         self.write_outcome(id, run, r#"{"state":"left-out"}"#);
@@ -180,10 +195,8 @@ impl Source for Bench {
         self.disk.judge(id)
     }
     fn save_judgement(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
-        match *self.refuses.lock().unwrap() {
-            "" => self.disk.save_judgement(id, judgement),
-            why => Err(why.into()),
-        }
+        self.allowed()?;
+        self.disk.save_judgement(id, judgement)
     }
     fn submit_ranking(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
         self.disk.submit_ranking(id, judgement)
@@ -192,6 +205,7 @@ impl Source for Bench {
         self.disk.skip_ranking(id)
     }
     fn stop(&self, id: &str) -> Result<()> {
+        self.allowed()?;
         self.running.lock().unwrap().retain(|r| r != id);
         self.stopped.lock().unwrap().push(id.into());
         Ok(())

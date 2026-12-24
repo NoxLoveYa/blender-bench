@@ -420,12 +420,17 @@ impl App {
         let before = opened();
         {
             let mut data = self.0.data.borrow_mut();
+            // The list leaves out which build it is of: that may be hidden.
+            for damaged in news.damaged.iter().filter(|d| !data.damaged.contains(d)) {
+                eprintln!("{}: {}", damaged.id, damaged.error);
+            }
             data.experiments = news.experiments;
             data.damaged = news.damaged;
             data.running = news.running;
         }
         home.set_loaded(true);
         self.0.cache.borrow_mut().forget_missing();
+        runs::refreshed(self);
         let now = opened();
         let is_same = match (&before, &now) {
             (Some(a), Some(b)) => Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1,
@@ -467,6 +472,9 @@ impl App {
                 self.kit()
                     .toast(&format!("\"{title}\" is not there any more.{notes}"));
             }
+        } else {
+            // The list has it still.
+            self.draw();
         }
     }
 
@@ -689,7 +697,9 @@ impl App {
 
     /// `asked` is the moment of the click, not the one at which a thread gets to it: a stop that came between wins.
     pub fn start(&self, id: String, asked: SystemTime) {
-        self.change(id, move |source, id| source.start(id, asked));
+        self.change(id, words::NOT_CONTINUED, move |source, id| {
+            source.start(id, asked)
+        });
     }
 
     /// The one that stands for all while nothing tells them apart.
@@ -701,31 +711,34 @@ impl App {
         })
     }
 
-    /// This lost run of the open benchmark.
+    /// This run of the open benchmark, which is lost or was cut.
     pub fn ask_to_build_again(&self, run: String) {
-        self.ask_about_lost(
+        self.ask_to_give_up(
             run,
             ["Build it again?", "Build again"],
             words::build_again,
+            words::NOT_BUILT_AGAIN,
             |source, id, run, asked| source.build_again(id, run, asked),
         );
     }
 
-    /// The other way out of a lost run.
+    /// The other way out of such a run.
     pub fn ask_to_leave_out(&self, run: String) {
-        self.ask_about_lost(
+        self.ask_to_give_up(
             run,
             ["Leave it out?", "Leave it out"],
             words::leave_out,
+            words::NOT_LEFT_OUT,
             |source, id, run, _| source.leave_out(id, run),
         );
     }
 
-    fn ask_about_lost(
+    fn ask_to_give_up(
         &self,
         run: String,
         [title, main]: [&str; 2],
         text: fn(&Experiment, &Run) -> String,
+        failed: &'static str,
         act: fn(&dyn Source, &str, &str, SystemTime) -> bench::Result<()>,
     ) {
         let Some((id, text)) = self.data(|d| {
@@ -744,12 +757,12 @@ impl App {
         };
         self.ask(&ask, move |app, _| {
             let asked = SystemTime::now();
-            app.change(id, move |source, id| act(source, id, &run, asked));
+            app.change(id, failed, move |source, id| act(source, id, &run, asked));
         });
     }
 
     fn stop(&self, id: String) {
-        self.change(id, |source, id| source.stop(id));
+        self.change(id, words::NOT_STOPPED, |source, id| source.stop(id));
     }
 
     /// Of the open benchmark, and shows how it goes.
@@ -759,24 +772,36 @@ impl App {
         };
         let asked = SystemTime::now();
         self.go(Screen::Ranking);
-        self.change(id, move |source, id| {
+        self.change(id, words::NOT_REVIEWED, move |source, id| {
             source.review(id, &reviewer, asked).map(drop)
         });
     }
 
-    /// Its button rests until the window shows what came of it.
+    /// What went wrong with this benchmark. The engine names runs and versions, so while those are hidden, or may be,
+    /// `anonymous` is told and only `stderr` has the rest.
+    pub fn told(&self, id: &str, trouble: String, anonymous: &str) -> String {
+        if self.data(|d| d.experiment(id).is_some_and(|e| !e.hides_names())) {
+            return trouble;
+        }
+        eprintln!("{id}: {trouble}");
+        anonymous.into()
+    }
+
+    /// Its button rests until the window shows what came of it. `failed`: what is told of a failure while the names
+    /// are hidden.
     fn change(
         &self,
         id: String,
+        failed: &'static str,
         change: impl FnOnce(&dyn Source, &str) -> bench::Result<()> + Send + 'static,
     ) {
         self.0.data.borrow_mut().changing.push(id.clone());
         self.draw_buttons();
         self.work(
             move |source| (change(source, &id), id),
-            |app, (changed, id)| {
+            move |app, (changed, id)| {
                 if let Err(trouble) = changed {
-                    app.kit().error(&trouble);
+                    app.kit().error(&app.told(&id, trouble, failed));
                 }
                 app.look_after(
                     |_| id,
@@ -789,9 +814,10 @@ impl App {
         );
     }
 
-    /// Of the open benchmark, and those on the rows of the list.
+    /// Of the open benchmark and of open details, and those on the rows of the list.
     fn draw_buttons(&self) {
         self.draw_benchmark();
+        runs::redraw_details(self);
         if self.screen() == Screen::Home {
             home::draw(self);
         }
@@ -847,6 +873,11 @@ impl App {
                 }
             },
         );
+    }
+
+    /// Reads the disk: for what opens, not for each redraw.
+    pub fn may_give_up(&self, run: &Run) -> bool {
+        self.0.source.may_give_up(run)
     }
 
     pub fn cases_dir(&self) -> PathBuf {
@@ -972,19 +1003,16 @@ impl App {
         let running = self.data(|d| d.running.clone());
         self.work(
             move |source| {
-                let stopped = running.iter().map(|id| source.stop(id));
+                let failed = |id: String| Some((source.stop(&id).err()?, id));
                 // Each of them, also after one that did not stop.
-                stopped
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .collect::<bench::Result<()>>()
+                running.into_iter().filter_map(failed).collect::<Vec<_>>()
             },
-            |app, stopped| match stopped {
-                Ok(()) => end(),
-                Err(trouble) => {
-                    app.kit().error(&trouble);
-                    app.refresh();
-                }
+            |app, failed| {
+                let Some((trouble, id)) = failed.into_iter().next() else {
+                    return end();
+                };
+                app.kit().error(&app.told(&id, trouble, words::NOT_STOPPED));
+                app.refresh();
             },
         );
     }

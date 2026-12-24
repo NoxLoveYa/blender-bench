@@ -384,3 +384,66 @@ fn two_windows_that_make_a_version_with_one_title_keep_both() {
     assert_eq!(all, [("Mine", "low"), ("mine-2", "high")]);
     assert!(!new.get_open());
 }
+
+#[test]
+fn a_cut_build_that_could_go_on_is_given_up_only_from_its_menu_and_its_details() {
+    use blender_bench::ui::{Answer, Details, RowMenu};
+    let bench = Bench::new("cut");
+    bench.add("a", "Stopped", "", 100, false);
+    // The engine's note of a session that has run for a minute. The other build only waits.
+    bench.write_outcome("a", "opus-1", r#"{"state":"waiting","started":1}"#);
+    let note = bench.root.join("experiments/a/runs/opus-1/session.txt");
+    fs::write(note, "11111111-2222-4333-8444-555555555555\n60\n").unwrap();
+    bench.write_outcome("a", "opus-2", r#"{"state":"waiting"}"#);
+    let opened = open_with(bench.clone(), 1280, 800);
+    let window = &opened.window;
+    let question = window.global::<Question>();
+    let runs = window.global::<Runs>();
+    let details = window.global::<Details>();
+    let menu = window.global::<RowMenu>();
+    opened.app.open_at("a", Screen::Runs);
+    opened.settle();
+    let in_menu = |row: i32| {
+        menu.invoke_opening("runs".into(), row);
+        let rows = menu.get_rows();
+        ["Leave it out", "Build again"].map(|text| rows.iter().position(|r| r.text == text))
+    };
+    let in_details = |row: i32| {
+        runs.invoke_clicked(row);
+        opened.settle();
+        details.get_again()
+    };
+    assert_eq!(in_menu(2), [None; 2]);
+    assert!(!in_details(2));
+    assert!(in_menu(1).iter().all(Option::is_some));
+    assert!(in_details(1));
+    // Its row stays as it was, with Continue over it.
+    assert!(runs.get_rows().iter().all(|r| !r.again));
+    assert!(window.global::<Benchmark>().get_unfinished());
+
+    // Not while anything works on the benchmark, and the open details follow.
+    bench.set_running("a", true);
+    a_second_later(&opened);
+    opened.app.refresh();
+    opened.settle();
+    assert!(!details.get_again());
+    assert_eq!(in_menu(1), [None; 2]);
+    bench.set_running("a", false);
+    a_second_later(&opened);
+    assert!(details.get_again());
+
+    details.invoke_again_asked();
+    let text = question.get_text();
+    assert!(text.contains("Continue may still go on"), "{text}");
+    question.invoke_answered(Answer::Cancel);
+    opened.settle();
+    assert!(bench.built_again.lock().unwrap().is_empty());
+    let [leave_out, _] = in_menu(1);
+    menu.invoke_picked(leave_out.unwrap() as i32);
+    let text = question.get_text();
+    assert!(text.contains("Continue may still go on"), "{text}");
+    question.invoke_answered(Answer::Main);
+    opened.settle();
+    let asked = [("a".to_owned(), "opus-1".to_owned())];
+    assert_eq!(*bench.left_out.lock().unwrap(), asked);
+}

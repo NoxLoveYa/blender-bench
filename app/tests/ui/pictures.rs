@@ -4,7 +4,7 @@ use std::env;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use blender_bench::source::Demo;
+use blender_bench::source::{Demo, Source as _};
 use blender_bench::ui::{
     Answer, Benchmark, Compare, Details, Home, New, NewReview, NewVersion, Question, Ranking, Runs,
     Screen,
@@ -432,4 +432,52 @@ fn a_review() {
     opened.settle();
     opened.window.global::<New>().invoke_reviewer_picked(10);
     save(&opened, "new-no-review-dark");
+}
+
+/// A build that was cut and could go on: what its menu, its details and the two questions say.
+#[test]
+fn a_build_that_was_cut() {
+    let demo = Arc::new(Demo::new(NOW));
+    let opened = open_with(demo.clone(), 1280, 800);
+    let window = &opened.window;
+    let question = window.global::<Question>();
+    let details = window.global::<Details>();
+    let answer_no = || {
+        question.invoke_answered(Answer::Cancel);
+        opened.settle();
+    };
+    // Stopped by another window, so that its cut builds are those of a blind one.
+    demo.stop("10-stool").unwrap();
+    opened.app.refresh();
+    opened.settle();
+    for (theme, of) in [(nuk::Theme::Dark, "dark"), (nuk::Theme::Light, "light")] {
+        opened.app.kit().set_theme(theme);
+        for (width, height) in [(1280, 800), (900, 600)] {
+            resize(width, height);
+            let save = |name: &str| save(&opened, &format!("cut-{name}-{width}-{of}"));
+            opened.app.open_at("2-crate", Screen::Runs);
+            opened.settle();
+            testing::right_click((400.0, 398.0));
+            save("menu");
+            testing::press(slint::platform::Key::Escape);
+            opened.settle();
+            window.global::<Runs>().invoke_clicked(3);
+            save("details");
+            details.invoke_again_asked();
+            save("ask-again");
+            answer_no();
+            opened.app.ask_to_leave_out("haiku-skills-3".into());
+            save("ask-leave");
+            answer_no();
+
+            opened.app.open_at("10-stool", Screen::Runs);
+            save("blind");
+            opened.app.ask_to_build_again("opus-skills-2".into());
+            save("blind-ask-again");
+            answer_no();
+            opened.app.ask_to_leave_out("opus-skills-2".into());
+            save("blind-ask-leave");
+            answer_no();
+        }
+    }
 }

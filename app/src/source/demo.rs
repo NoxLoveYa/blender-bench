@@ -155,6 +155,14 @@ fn lost() -> Outcome {
     }
 }
 
+/// Its session was cut off, and Continue goes on with it. Only such a run waits with a start.
+fn cut(started: u64) -> Outcome {
+    Outcome {
+        started: Some(started),
+        ..waiting("Stopped")
+    }
+}
+
 fn left_out() -> Outcome {
     Outcome {
         state: State::LeftOut,
@@ -303,7 +311,10 @@ impl Demo {
                 vec![
                     done(421.0, 0.12, 1432),
                     done(388.0, 0.11, 1290),
-                    waiting(LIMIT),
+                    Outcome {
+                        started: Some(now - 91_000),
+                        ..waiting(LIMIT)
+                    },
                 ],
                 vec![done(618.0, 0.73, 2210), waiting(LIMIT), waiting(LIMIT)],
             ],
@@ -850,7 +861,10 @@ impl Source for Demo {
                 .iter_mut()
                 .filter(|r| r.outcome.state == State::Waiting && !r.outcome.lost);
             for (i, run) in waiting.enumerate() {
-                run.outcome = Outcome::default();
+                run.outcome = Outcome {
+                    started: run.outcome.started,
+                    ..Outcome::default()
+                };
                 if i < experiment.parallel as usize {
                     run.outcome = Outcome {
                         state: State::Building,
@@ -862,6 +876,11 @@ impl Source for Demo {
         }
         state.running.push(id.into());
         Ok(())
+    }
+
+    fn may_give_up(&self, run: &Run) -> bool {
+        let of = &run.outcome;
+        of.state == State::Waiting && (of.lost || of.started.is_some())
     }
 
     fn build_again(&self, id: &str, run: &str, asked: SystemTime) -> Result<()> {
@@ -881,8 +900,8 @@ impl Source for Demo {
         let mut experiments = state.experiments.iter_mut();
         let experiment = experiments.find(|e| e.id == id).ok_or("It is not there.")?;
         let mut runs = experiment.runs.iter_mut();
-        let lost = runs.find(|r| r.id == run && r.outcome.lost);
-        lost.ok_or("It can go on, or has ended.")?.outcome = left_out();
+        let given_up = runs.find(|r| r.id == run && self.may_give_up(r));
+        given_up.ok_or("It holds no session.")?.outcome = left_out();
         Ok(())
     }
 
@@ -947,7 +966,7 @@ impl Source for Demo {
             .filter(|e| e.id == id)
             .flat_map(|e| &mut e.runs);
         for run in runs.filter(|r| r.outcome.state == State::Building) {
-            run.outcome = Outcome::default();
+            run.outcome = cut(run.outcome.started.unwrap_or_default());
         }
         Ok(())
     }

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 
 use bench::Version;
-use bench::figures::may_favour_own;
+use bench::figures::{compared, may_favour_own};
 use slint::{ComponentHandle as _, ModelRc};
 
 use super::models;
@@ -57,8 +57,8 @@ fn change(app: &App, change: impl FnOnce(&mut Reviewing)) {
 
 fn draw(app: &App) {
     let choice = app.data(|data| {
-        let versions = data.opened().map_or(&[][..], |e| &e.versions);
-        choice(&app.review().0.borrow(), versions, false)
+        let versions = data.opened().map(compared).unwrap_or_default();
+        choice(&app.review().0.borrow(), &versions, false)
     });
     app.window().global::<NewReview>().set_choice(choice);
 }
