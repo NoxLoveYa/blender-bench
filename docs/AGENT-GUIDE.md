@@ -228,7 +228,7 @@ Read the notes only when the owner asks you to.
 | `ranking <id> [--review <review id>] [--quality 0-100]` | ranks by the newest review that is done, or the one given; quality is 75 % of the score unless said | `id`, `review`, `reviewer`, `quality_share`, `warning`, `ranking[]` (below) |
 | `notes <id>` | the owner's ranking and notes, when the owner asks for them | above |
 | `compare <id> --view <name>\|--turn <degrees> [--runs "a,b"] --out <file.png>` | reference and results of one angle in one picture | as above, `turn` instead of `view` |
-| `open [<id>] [--screen runs\|compare\|ranking]` | shows the window to the owner | `exe`, `arguments`, `pid` |
+| `open [<id>] [--screen runs\|compare\|ranking\|rank]` | shows the window to the owner; `rank` is the screen where they rank and write notes | `exe`, `arguments`, `pid` |
 | `limit [1-8]` | jobs at once on this PC | `limit`, `in_use`, `default`, `most` |
 | `guide`, `--help` | this text, the command list | text |
 

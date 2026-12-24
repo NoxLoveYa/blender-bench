@@ -53,10 +53,11 @@ worker answers in a `start-*` note.
 The main app has the tray icon and one instance. `--window` is a window in a process of its own; without `--benchmark` it
 shows the list, without `--screen` the results, or the runs while there are none. `--demo` goes with any of them.
 
-Windows only read the store and call `start` and `stop`. Closing or quitting never ends a benchmark, unless the user picks
-"Stop them and quit". Each visible window looks at the store once a second (`app/src/watch.rs`), at benchmarks at rest
+Windows read the store, call `start` and `stop`, and write the owner's ranking and notes. Closing or quitting never
+ends a benchmark, unless the user picks "Stop them and quit". Each visible window looks at the store once a second (`app/src/watch.rs`), at benchmarks at rest
 every tenth time, and reads only what changed. The theme is shared through `%LOCALAPPDATA%\blender-bench\theme.txt`
-(the demo: `blender-bench-demo`), and so is the last chosen reviewer, `reviewer.txt`.
+(the demo: `blender-bench-demo`), and so are the last choices: the reviewer (`reviewer.txt`), when the owner ranks
+(`ranking.txt`) and how much quality counts (`quality.txt`).
 
 The icon is `app/assets/icon.svg`, with drawings of its own for 16 to 48 px (`icon-<size>.svg`). After a change to one, run
 `python tools/icon.py` and commit the `icon.ico` (exe and tray: `app/build.rs`) and PNGs (window: `main.slint`) it makes.
@@ -150,6 +151,11 @@ only reads (`notes`).
   pictures come early, until the owner ranked or skipped; both need all pictures. The window and `bbench` then hide who
   is who, and the review's scores. No process waits for the owner: it is only this state. When every build failed,
   nothing is hidden.
+- The screen is `app/src/screens/rank.rs` (`--screen rank`). While names are hidden, every screen that would tell
+  them reads `Data::revealed`, which is empty then, and `HiddenScreen` stands in its place.
+- Notes save themselves 0.8 s after the last key and when the screen is left (`rank/keep.rs`). When another window
+  saved first, `rank/merge.rs` joins both; a text that both changed waits for the owner's choice, and nothing is
+  written over before.
 - `figures::human_ranking` counts the wins of each version's results over those of the others. The rules are in
   `docs/AGENT-GUIDE.md`, "notes". It is never mixed with `figures::ranking`.
 
