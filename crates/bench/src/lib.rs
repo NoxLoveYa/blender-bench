@@ -1,6 +1,7 @@
 //! Runs a Blender case with several versions of a model and its skills, and keeps what came out. No UI.
 
 mod claude;
+pub mod figures;
 mod files;
 mod freeze;
 mod model;
@@ -62,6 +63,28 @@ impl Store {
     pub fn create(&self, new: &NewExperiment) -> Result<String> {
         freeze::create(self, new)
     }
+
+    /// Does every run that is left, in a background process of its own: it goes on when the caller ends. Also how a
+    /// benchmark continues after a stop or a crash. Returns once that process has the benchmark, or says why it has not.
+    pub fn start(&self, _id: &str) -> Result<()> {
+        todo!()
+    }
+
+    /// Stops a benchmark, whoever started it, and waits until its processes are gone. None at work is no error.
+    pub fn stop(&self, _id: &str) -> Result<()> {
+        todo!()
+    }
+
+    /// Whether any process works on it now. Quick: a look at its lock.
+    pub fn is_running(&self, _id: &str) -> bool {
+        todo!()
+    }
+}
+
+/// Every program that calls `Store::start` calls this first in `main`. `Store::start` starts the same exe again as the
+/// background process; there this does the work and returns true, and `main` ends.
+pub fn is_worker() -> bool {
+    false
 }
 
 /// The commits of the skills repo, newest first, for the picker of a version.

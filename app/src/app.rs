@@ -11,13 +11,13 @@ use bench::{Case, Experiment, Version};
 use nuk::Kit;
 use slint::{ComponentHandle as _, Timer, TimerMode};
 
-use crate::figures::Counts;
 use crate::jobs::{Done, Jobs};
 use crate::pictures::{Cache, Loaded, Shown, Want};
 use crate::screens::{averages, compare, home, menu, new, runs, version};
 use crate::source::{Changed, Source};
 use crate::ui::{Benchmark, Home, MainWindow, Nav, Question, Screen, Shell};
 use crate::words;
+use bench::figures::Counts;
 
 /// What the main button of a question does.
 type Answer = Box<dyn FnOnce(&App)>;

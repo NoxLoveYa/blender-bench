@@ -14,6 +14,8 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub struct ExperimentFile {
     pub title: String,
     pub created: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
     pub parallel: u32,
     pub case: String,
     pub versions: Vec<String>,
@@ -189,6 +191,7 @@ pub fn experiment(store: &Store, id: &str) -> Result<Experiment> {
         id: id.into(),
         title: file.title,
         created: file.created,
+        by: file.by,
         parallel: file.parallel,
         case,
         versions,

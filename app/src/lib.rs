@@ -2,7 +2,6 @@
 
 mod app;
 mod art;
-mod figures;
 mod jobs;
 mod pictures;
 mod screens;

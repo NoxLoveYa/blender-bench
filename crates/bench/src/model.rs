@@ -68,6 +68,8 @@ pub struct NewExperiment {
     pub repeats: u32,
     /// Builds at the same time.
     pub parallel: u32,
+    /// Who asks for it, such as the name of an agent. Empty: the user, in the window.
+    pub by: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +78,8 @@ pub struct Experiment {
     pub title: String,
     /// Unix seconds.
     pub created: u64,
+    /// Who asked for it; empty for the user.
+    pub by: String,
     pub parallel: u32,
     /// Both as they were at the start.
     pub case: Case,

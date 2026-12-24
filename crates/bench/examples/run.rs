@@ -17,6 +17,7 @@ fn main() -> Result<()> {
         versions: versions.to_vec(),
         repeats: repeats.parse().map_err(|_| "repeats is a number")?,
         parallel: 2,
+        by: String::new(),
     })?;
     println!("experiments/{id}");
 

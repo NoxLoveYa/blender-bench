@@ -1,6 +1,6 @@
 //! What is counted: how far a benchmark is, how long one can take, and the averages of a version.
 
-use bench::{Experiment, Run, State};
+use crate::{Experiment, Run, State};
 
 /// Every version is built `repeats` times, `parallel` builds at once, and each may use its whole time.
 pub fn longest_minutes(builds: u32, parallel: u32, minutes: u32) -> u32 {
@@ -98,7 +98,7 @@ pub fn averages(experiment: &Experiment, version: &str) -> Averages {
 
 #[cfg(test)]
 mod tests {
-    use bench::{Case, Checks, Outcome};
+    use crate::{Case, Checks, Outcome};
 
     use super::*;
 
@@ -141,6 +141,7 @@ mod tests {
             id: "e".into(),
             title: "e".into(),
             created: 0,
+            by: String::new(),
             parallel: 1,
             case: Case {
                 id: "c".into(),

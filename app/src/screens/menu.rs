@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use slint::{ComponentHandle as _, ModelRc};
 
 use crate::App;
-use crate::figures::Counts;
 use crate::screens::{compare, runs};
 use crate::ui::{CardMenu, Icons, MenuRow, RowMenu, Screen};
+use bench::figures::Counts;
 
 #[derive(Clone)]
 enum Act {

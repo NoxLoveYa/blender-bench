@@ -8,10 +8,10 @@ use slint::{ComponentHandle as _, ModelRc, VecModel};
 
 use super::{first_reference, update};
 use crate::App;
-use crate::figures::longest_minutes;
 use crate::pictures::Want;
 use crate::ui::{CaseItem, New, Screen, VersionItem};
 use crate::words;
+use bench::figures::longest_minutes;
 
 #[derive(Default)]
 pub struct State {
@@ -245,6 +245,7 @@ fn start(app: &App) {
             versions,
             repeats: form.repeats,
             parallel: form.parallel,
+            by: String::new(),
         }
     };
     app.form().starting.set(true);

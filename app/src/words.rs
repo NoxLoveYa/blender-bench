@@ -2,7 +2,7 @@
 
 use bench::{Experiment, Outcome, Skills, State, Version, View};
 
-use crate::figures::Counts;
+use bench::figures::Counts;
 
 /// Name and id, as the picker of a version offers them.
 pub const MODELS: [(&str, &str); 4] = [

@@ -180,6 +180,7 @@ fn fill(
         &ExperimentFile {
             title: title.clone(),
             created,
+            by: new.by.clone(),
             parallel: new.parallel,
             case: case.id.clone(),
             versions: new.versions.clone(),
@@ -328,6 +329,7 @@ mod tests {
             versions: vec!["bare".into()],
             repeats: 6,
             parallel: 1,
+            by: String::new(),
         };
         assert!(store.create(&new).is_err());
         new.repeats = 2;

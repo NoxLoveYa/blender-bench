@@ -9,10 +9,10 @@ use slint::{ComponentHandle as _, ModelRc, VecModel};
 use super::{first_shot, update};
 use crate::App;
 use crate::app::Data;
-use crate::figures::Counts;
 use crate::pictures::Want;
 use crate::ui::{Home, HomeRow, Icons};
 use crate::words;
+use bench::figures::Counts;
 
 /// So many versions have a picture on a row.
 const PICTURES: usize = 3;
