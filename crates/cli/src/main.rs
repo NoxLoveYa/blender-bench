@@ -23,19 +23,20 @@ const HELP: &str = "bbench: benchmarks of Blender skills and models. Prints JSON
               --skills none|working-copy|<commit>
   commits [--limit <n>]
   plan  --case <id> --versions <a,b> --builds <1-5> [--parallel <1-4>] [--title <text>]
-        [--reviewer <model>[:<effort>]]
+        [--reviewer <model>[:<effort>]] [--human first|later]
   start --case <id> --versions <a,b> --builds <1-5> [--parallel <1-4>] [--title <text>]
-        [--reviewer <model>[:<effort>]] --by <name>
+        [--reviewer <model>[:<effort>]] [--human first|later] --by <name>
   list
   show <id>
-  wait <id> [--minutes <n>]      exit 0 finished, 3 stands still, 4 time is up
+  wait <id> [--minutes <n>]      exit 0 finished, 3 stands still, 4 time is up, 5 waits for the owner
   stop <id>
   continue <id>
   reviewers
   review <id> [--reviewer <model>[:<effort>]] --by <name>
   ranking <id> [--review <review id>] [--quality <0-100>]
+  notes <id>                     the owner's ranking and notes: read them when the owner asks
   compare <id> (--view <name> | --turn <degrees>) [--runs <a,b>] --out <file.png>
-  open [<id>] [--screen runs|compare|averages]
+  open [<id>] [--screen runs|compare|ranking]
   limit [1-8]                    jobs at once on this PC
   guide                          the full guide
 
@@ -69,7 +70,7 @@ fn run(mut argv: Vec<String>) -> Result<Output> {
         "version add" => &["title", "model", "effort", "skills"],
         "commits" => &["limit"],
         "plan" | "start" => &[
-            "case", "versions", "builds", "parallel", "title", "by", "reviewer",
+            "case", "versions", "builds", "parallel", "title", "by", "reviewer", "human",
         ],
         "review" => &["reviewer", "by"],
         "ranking" => &["review", "quality"],
@@ -95,6 +96,7 @@ fn run(mut argv: Vec<String>) -> Result<Output> {
         "reviewers" => commands::review::reviewers(args),
         "review" => commands::review::review(args),
         "ranking" => commands::review::ranking(args),
+        "notes" => commands::notes::notes(args),
         "compare" => commands::compare::compare(args),
         "open" => commands::open::open(args),
         "limit" => commands::setup::limit(args),

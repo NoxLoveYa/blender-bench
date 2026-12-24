@@ -3,8 +3,9 @@
 blender-bench gives one Blender modelling task (a **case**) to several **versions** (a Claude model, an effort and a
 state of the Blender skills), builds each 1 to 5 times, renders every result with the same cameras and keeps times,
 costs and pictures. One such run is a **benchmark**. A **review** by a Claude model that does not know who made what
-scores the results, and a **ranking** orders the versions by quality and time. `bbench` does all that the window does,
-without a window.
+scores the results, and a **ranking** orders the versions by quality and time. The owner can also rank the results
+themselves and write notes ("The owner's ranking"). `bbench` does all that the window does, without a window, except
+writing that ranking and those notes.
 
 ```powershell
 $bb = 'C:\bs\bs-projects\blender-bench\bin\bbench.exe'     # PowerShell: & $bb list
@@ -69,7 +70,7 @@ with a stand-in for Claude, so its times and costs mean nothing. Paths are short
 
 ```json
 { "case": "try-crate", "builds": 4, "builds_per_version": 2, "parallel": 2,
-  "minutes_per_build": 10, "longest_minutes": 20, "places": 3, "versions": [ ... ] }
+  "minutes_per_build": 10, "longest_minutes": 20, "places": 3, "human_first": false, "versions": [ ... ] }
 ```
 
 ```powershell
@@ -149,6 +150,63 @@ all pictures are there.)
 Read it as: `try-working` looks better (77.5 against 70) but takes longer, and with quality at 75 % of the score the two
 are too close to call. `--quality 100` ranks by quality alone.
 
+## The owner's ranking
+
+The owner ranks the results in the window, where they are letters (A, B, ...), and writes what is better and worse
+about each result, each version and the whole. Only the owner writes it; `bbench` only reads it. It stands beside the
+model's `ranking` and is never mixed into it.
+
+`start --human` picks one of two modes:
+
+- `later` (the default): nothing waits. The owner ranks and writes notes whenever they like, or never. Use it unless
+  the owner wants to judge first.
+- `first`: the benchmark waits for the owner's blind ranking, so that neither the names nor the reviewer's scores sway
+  them. Use it when the owner says they want to rank before they know who made what. Do not tell them which result is
+  whose, also not while it builds.
+
+Waiting is only a state on disk: no process runs and no place is taken. Builds, pictures and a review asked for go on
+as usual.
+
+`human`, in `list`, `show` and every summary: `waiting` (names are hidden: the owner has yet to rank), `none`, `draft` (notes or an order, not
+submitted), `ranked`, `skipped` (they chose to see the names without ranking).
+
+While `human` is `waiting` (from the start with `--human first`, until the owner has ranked or skipped):
+
+- Once the builds, the pictures and a review asked for are done, `wait` returns at once with `result` `waits-for-owner` and exit code 5. Tell the owner that the results wait for
+  their ranking in the window (`open <id>` shows it), and **end your turn**. Do not wait in a loop.
+- `ranking` and `notes` refuse. `show` gives no review scores.
+- `show` and `compare` still name runs and versions, for your own work, and say so in `note`. **Never tell the owner
+  which result or version is whose, or which is better**, and do not show them files or pictures that say it.
+
+### `notes <id>`
+
+Read the notes only when the owner asks you to.
+
+```json
+{ "id": "...", "title": "Do the new skills make a better crate?", "human": "ranked",
+  "ranked": 1798103000, "blind": true, "skipped": null,
+  "ranking": [ { "place": 1, "version": "try-working", "title": "Sonnet 5.6, skills as they are now", "wins": 100.0 },
+               { "place": 2, "version": "try-committed", "title": "Opus 5.6, committed skills", "wins": 0.0 } ],
+  "order": [ [ "try-working-1" ] ],
+  "letters": [ { "letter": "A", "run": "try-working-1", "version": "try-working" },
+               { "letter": "B", "run": "try-committed-1", "version": "try-committed" } ],
+  "overall": "B has no grain, A does.",
+  "versions": [ { "version": "try-working", "title": "Sonnet 5.6, skills as they are now",
+                  "better": "Clean joins.", "worse": "" } ],
+  "runs": [ { "run": "try-committed-1", "letter": "B", "version": "try-committed",
+              "title": "Opus 5.6, committed skills", "better": "", "worse": "The lid stands proud of the box." } ] }
+```
+
+- `order`: run ids, the best first, one list for each place (two in a list are a tie). Runs left out share the place
+  below the last one named.
+- `ranking[]`: `wins` is 0 to 100, the share of comparisons that the version's results won against results of other
+  versions; a tie counts half, and a failed run loses to every result that has pictures. Equal wins share a `place`.
+- `letters[]`: what the owner saw under which letter; their notes may use the letters.
+- `overall`, `versions[]` and `runs[]` hold the notes; only those with text are listed. `title` is the version's.
+- `blind`: the ranking was made while the names were hidden.
+- An order that is not submitted is never shown: `order` and `ranking` are empty then. Saved notes are shown after a
+  ranking or a skip, and in `later` mode also without one.
+
 ## Commands
 
 | Command | Does | Prints |
@@ -159,17 +217,18 @@ are too close to call. `--quality 100` ranks by quality alone.
 | `version add <id> --title --model --effort --skills none\|working-copy\|<commit>` | a new version; never over one | `version` as above |
 | `commits [--limit n]` | commits of the skills repo, newest first (20) | `repo`, `commits[]`: `hash`, `date`, `subject` |
 | `plan` + options of `start` | checks and counts, starts nothing (`--by` not needed) | the fields of `start` without `id`, `dir` |
-| `start --case --versions "a,b" --builds 1-5 [--parallel 1-4] [--title] [--reviewer <model>[:<effort>]] --by <name>` | makes the benchmark and starts it (`--parallel` is 2; no review without `--reviewer`) | `id`, `dir`, `case`, `versions[]`, `builds_per_version`, `parallel`, `builds`, `minutes_per_build`, `longest_minutes`, `places`, `reviewer`, `review_sessions` (3 or 0), `warning` |
+| `start --case --versions "a,b" --builds 1-5 [--parallel 1-4] [--title] [--reviewer <model>[:<effort>]] [--human first\|later] --by <name>` | makes the benchmark and starts it (`--parallel` is 2; no review without `--reviewer`; `--human` is `later`) | `id`, `dir`, `case`, `versions[]`, `builds_per_version`, `parallel`, `builds`, `minutes_per_build`, `longest_minutes`, `places`, `human_first`, `reviewer`, `review_sessions` (3 or 0), `warning` |
 | `list` | all benchmarks, newest first | `root`, `experiments[]` (summary), `damaged[]`: `id`, `error` |
 | `show <id>` | everything of one | see below |
-| `wait <id> [--minutes n]` | waits until finished (reviews too), standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]`, `reviews[]` |
+| `wait <id> [--minutes n]` | waits until finished (reviews too), only the owner is awaited, standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]`, `reviews[]` |
 | `stop <id>` | stops it, returns when its processes are gone | summary |
 | `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash | summary |
 | `reviewers` | the reviewers to offer | `reviewers[]`: `model`, `title`, `effort`, `default`; `review_sessions` |
 | `review <id> [--reviewer <model>[:<effort>]] --by <name>` | asks for a review of a finished benchmark, returns at once (default: Fable 5.2, effort `high`; any full Claude model id works) | `id`, `review`, `reviewer`, `review_sessions`, `warning` |
 | `ranking <id> [--review <review id>] [--quality 0-100]` | ranks by the newest review that is done, or the one given; quality is 75 % of the score unless said | `id`, `review`, `reviewer`, `quality_share`, `warning`, `ranking[]` (below) |
+| `notes <id>` | the owner's ranking and notes, when the owner asks for them | above |
 | `compare <id> --view <name>\|--turn <degrees> [--runs "a,b"] --out <file.png>` | reference and results of one angle in one picture | as above, `turn` instead of `view` |
-| `open [<id>] [--screen runs\|compare\|averages]` | shows the window to the owner | `exe`, `arguments`, `pid` |
+| `open [<id>] [--screen runs\|compare\|ranking]` | shows the window to the owner | `exe`, `arguments`, `pid` |
 | `limit [1-8]` | jobs at once on this PC | `limit`, `in_use`, `default`, `most` |
 | `guide`, `--help` | this text, the command list | text |
 
@@ -177,12 +236,14 @@ The id of a run is `<version>-<n>`, such as `try-working-2`.
 
 **Summary** (`list`, `stop`, `continue`, `wait`, and in `show`): `id`, `title`, `by`, `created` (Unix seconds),
 `case_id`, `version_ids`, `status`, `reason`, `running` (a process works on it now), `counts` (`all`, `waiting`,
-`building`, `built`, `photographing`, `done`, `failed`), `dir`.
+`building`, `built`, `photographing`, `done`, `failed`), `human`, `dir`.
 
-`status`: `running`, `finished` (every run is `done` or `failed`, and every review asked for is done), `stopped`
-(someone ran `stop`), `stands-still` (no process and not finished; `reason` says why).
+`status`: `running`, `finished` (every run is `done` or `failed`, and every review asked for is done),
+`waits-for-owner` (the same, but with `--human first` and the owner has not ranked or skipped), `stopped` (someone ran
+`stop`), `stands-still` (no process and not finished; `reason` says why).
 
-**`show`** adds `parallel`, `case` (the frozen one), `versions[]` with `averages` (`done`, `failed`, `seconds`
+**`show`** adds `parallel`, `human_first`, `has_notes` (the owner wrote some), `note` (only while `human` is
+`waiting`), `case` (the frozen one), `versions[]` with `averages` (`done`, `failed`, `seconds`
 {`average`, `fastest`, `slowest`}, `cost_usd`, `triangles`; `null` before there is a value) and `runs[]`: `id`,
 `version`, `number`, `state`, `reason`, `started`, `elapsed_seconds` (while building), `seconds`, `model_seconds`,
 `cost_usd`, `turns`, `checks`, `outside`, `dir`, `model_blend`, `model_glb`, `pictures` (`null` until `done`).
@@ -191,7 +252,7 @@ A run's `state`: `waiting` → `building` → `built` → `photographing` → `d
 
 **`reviews[]`** (in `wait` and `show`, newest last): `id`, `reviewer` {`model`, `effort`}, `state` (`waiting` →
 `reviewing` → `done`), `reason`, `passes` (done, of 3). `show` adds `by`, `started`, `seconds`, `cost_usd`, `warning`,
-`dir` and `scores[]`, empty until the review is done: `run`, `shape`, `joins`, `materials`, `details`, `quality`,
+`dir` and `scores[]`, empty until the review is done and while `human` is `waiting`: `run`, `shape`, `joins`, `materials`, `details`, `quality`,
 `spread`, `notes[]` (one of each pass). Failed runs have no score.
 
 **`ranking[]`**, best first: `place` (from 1; equal scores share one), `version`, `score`, `close`, `quality`, `speed`,
@@ -208,6 +269,7 @@ model: it may favour its own work. Else `null`.
 | 1 | error, on stderr |
 | 3 | `wait` only: `result` is `stands-still` (also after a `stop`); read `reason` |
 | 4 | `wait` only: `result` is `time-up`; it still runs: call `wait` again |
+| 5 | `wait` only: `result` is `waits-for-owner`: tell the owner and end your turn |
 
 Your shell tool may end a command after 2 to 10 minutes. Keep `--minutes` below that and call `wait` again. A killed
 `wait` harms nothing.

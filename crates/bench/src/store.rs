@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::files::{at, entries, read_json, write_json, write_new_json};
 use crate::freeze::{check_case, commit_files, skills_repo};
 use crate::{
-    Case, Damaged, Experiment, NewCase, Outcome, Result, Run, Skills, Store, Version, View, reviews,
+    Case, Damaged, Experiment, NewCase, Outcome, Result, Run, Skills, Store, Version, View,
+    judgement, reviews,
 };
 
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -22,6 +23,8 @@ pub struct ExperimentFile {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
     pub parallel: u32,
+    #[serde(default)]
+    pub human_first: bool,
     pub case: String,
     pub versions: Vec<String>,
     /// Run ids in the order they are built.
@@ -329,6 +332,8 @@ pub fn experiment(store: &Store, id: &str) -> Result<Experiment> {
         runs,
         case_dir,
         reviews: reviews::read(&folder)?,
+        human_first: file.human_first,
+        judgement: judgement::read(&folder)?,
     })
 }
 
@@ -402,6 +407,8 @@ mod tests {
         let read = experiment(&store, "old").unwrap().reviews;
         std::fs::remove_dir_all(&root).unwrap();
         assert!(old.reviews.is_empty());
+        // As written before there was an owner's ranking.
+        assert!(!old.human_first && old.judgement.is_none() && !old.hides_names());
         assert_eq!(
             (added[0].as_str(), next.as_str()),
             ("review-1", "review-12")

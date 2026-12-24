@@ -5,6 +5,8 @@ mod detach;
 pub mod figures;
 mod files;
 mod freeze;
+mod judgement;
+mod letters;
 mod model;
 mod outside;
 mod places;
@@ -18,6 +20,7 @@ mod worker;
 
 pub use detach::{ascii, launch};
 pub use freeze::skills_repo;
+pub use letters::letter;
 pub use model::*;
 pub use places::{DEFAULT_LIMIT, MOST_PLACES, jobs_at_work, limit, set_limit};
 pub use reviews::{PASSES, reviewers};
@@ -106,6 +109,30 @@ impl Store {
     /// benchmark continues after a stop or a crash. Returns once that process has the benchmark, or says why it has not.
     pub fn start(&self, id: &str) -> Result<()> {
         worker::start(self, id)
+    }
+
+    /// The owner's ranking and notes: the stored one, or a new one that holds only the letters of the results, drawn
+    /// now and kept. All pictures must be there.
+    pub fn judge(&self, id: &str) -> Result<Judgement> {
+        judgement::judge(self, id)
+    }
+
+    /// Writes the order and the notes as they are, for drafts and later notes, and gives what is stored now: take
+    /// its `changed` for the next call. `ranked`, `blind` and `skipped` stay as stored, and after `ranked` the order
+    /// and the letters cannot change. Refused when another save came after the one that `judgement` was read from.
+    pub fn save_judgement(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
+        judgement::save(self, id, judgement)
+    }
+
+    /// `save_judgement` that also submits the ranking: it needs at least a favourite in `order`. Once per benchmark.
+    pub fn submit_ranking(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
+        judgement::submit(self, id, judgement)
+    }
+
+    /// The owner sees the names without ranking, and can still rank later, not blind. It writes nothing but
+    /// `skipped`: save what is typed first.
+    pub fn skip_ranking(&self, id: &str) -> Result<Judgement> {
+        judgement::skip(self, id)
     }
 
     /// Asks for a blind review of a finished benchmark and starts the background process if none runs; gives the id

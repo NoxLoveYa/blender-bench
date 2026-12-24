@@ -271,6 +271,7 @@ fn start(app: &App) {
             parallel: form.parallel,
             by: String::new(),
             review: (!form.review.off).then(|| form.review.reviewer.clone()),
+            human_first: false,
         }
     };
     app.form().starting.set(true);

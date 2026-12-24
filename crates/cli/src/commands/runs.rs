@@ -26,6 +26,11 @@ fn planned(store: &Store, args: &Args) -> Result<(NewExperiment, Value)> {
         parallel: args.number("parallel")?.unwrap_or(2),
         by: args.get("by")?.unwrap_or_default().trim().into(),
         review: args.get("reviewer")?.map(review::reviewer),
+        human_first: match args.get("human")? {
+            None | Some("later") => false,
+            Some("first") => true,
+            Some(_) => return Err("--human is first or later".into()),
+        },
     };
     if !(1..=4).contains(&new.parallel) {
         return Err("--parallel is 1 to 4".into());
@@ -42,6 +47,7 @@ fn planned(store: &Store, args: &Args) -> Result<(NewExperiment, Value)> {
         "minutes_per_build": case.minutes,
         "longest_minutes": figures::longest_minutes(builds, new.parallel.min(places), case.minutes),
         "places": places,
+        "human_first": new.human_first,
         "reviewer": new.review.as_ref().map(report::reviewer),
         "review_sessions": new.review.as_ref().map_or(0, |_| bench::PASSES),
         "warning": new.review.as_ref().and_then(|r| report::warning(&versions, r)),
@@ -111,6 +117,8 @@ pub fn wait(args: Args) -> Result<Output> {
                 failures = 0;
                 let result = match status.name {
                     "finished" => Some(("finished", 0)),
+                    // Not waited for: a person may take days.
+                    "waits-for-owner" => Some(("waits-for-owner", 5)),
                     "running" => late.then_some(("time-up", 4)),
                     _ => Some(("stands-still", 3)),
                 };

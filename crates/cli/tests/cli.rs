@@ -31,7 +31,11 @@ fn main() {
 }
 
 fn run_tests(filter: Option<&String>) {
-    let tests: [(&str, fn()); 6] = [
+    let tests: [(&str, fn()); 7] = [
+        (
+            "the_owner_ranks_blind_and_agents_read_it_after",
+            the_owner_ranks_blind_and_agents_read_it_after,
+        ),
         (
             "a_review_is_blind_and_goes_on_after_a_halt",
             a_review_is_blind_and_goes_on_after_a_halt,
@@ -466,6 +470,11 @@ fn bad_arguments_are_errors_and_change_nothing() {
         with("a", "a,a"),
         with("1", "6"),
         with("--by", "--bye"),
+        start
+            .iter()
+            .chain(&["--human", "never"])
+            .map(|a| a.to_string())
+            .collect(),
         vec!["show".into(), "nothing".into()],
         vec!["stop".into()],
         vec!["limit".into(), "9".into()],
@@ -979,5 +988,113 @@ fn a_review_is_blind_and_goes_on_after_a_halt() {
     assert_eq!(
         bench.ok(&["show", &id])["reviews"][0]["scores"],
         review["scores"]
+    );
+}
+
+/// The test writes the ranking and notes through the store, as the owner's window does.
+fn the_owner_ranks_blind_and_agents_read_it_after() {
+    let bench = Bench::new("owner");
+    let store = bench::Store::open(&bench.root).unwrap();
+    let asked = [
+        "start",
+        "--by",
+        "test",
+        "--case",
+        "box",
+        "--versions",
+        "a,b",
+        "--builds",
+        "1",
+    ];
+    let blind = ["--human", "first", "--reviewer", "claude-fable-5-2"];
+    let started = bench.ok(&[&asked[..], &blind].concat());
+    assert_eq!(started["human_first"], true, "{started}");
+    let id = started["id"].as_str().unwrap().to_string();
+
+    // Built, photographed and reviewed: only the owner is awaited, and no process is left.
+    let (code, said) = bench.run(&["wait", &id]);
+    assert_eq!(
+        (code, &said["result"]),
+        (5, &"waits-for-owner".into()),
+        "{said}"
+    );
+    assert_eq!(said["status"], "waits-for-owner");
+    assert_eq!(said["human"], "waiting");
+    assert_eq!(said["running"], false);
+    assert_eq!(said["reviews"][0]["state"], "done");
+    assert_eq!(bench.ok(&["list"])["experiments"][0]["human"], "waiting");
+
+    // Nothing says who is ahead.
+    let shown = bench.ok(&["show", &id]);
+    assert_eq!(shown["reviews"][0]["scores"], serde_json::json!([]));
+    assert!(shown["note"].is_string(), "{shown}");
+    for command in ["ranking", "notes"] {
+        let (code, said) = bench.run(&[command, &id]);
+        assert_eq!(code, 1, "{said}");
+        assert!(
+            said["error"].as_str().unwrap().contains("blind ranking"),
+            "{said}"
+        );
+    }
+
+    // A draft is saved as the owner types: still hidden.
+    let mut judgement = store.judge(&id).unwrap();
+    judgement.order = vec![vec!["b-1".into()]];
+    judgement.overall = "The lid decides".into();
+    judgement.runs = vec![bench::RunNote {
+        run: "a-1".into(),
+        better: String::new(),
+        worse: "No lid".into(),
+    }];
+    judgement.versions = vec![bench::VersionNote {
+        version: "b".into(),
+        better: "Clean joins".into(),
+        worse: String::new(),
+    }];
+    let judgement = store.save_judgement(&id, &judgement).unwrap();
+    assert_eq!(bench.run(&["notes", &id]).0, 1);
+
+    store.submit_ranking(&id, &judgement).unwrap();
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    bench.ok(&["ranking", &id]);
+    let shown = bench.ok(&["show", &id]);
+    assert_eq!(
+        (&shown["human"], &shown["has_notes"], &shown["note"]),
+        (&"ranked".into(), &true.into(), &Value::Null),
+        "{shown}"
+    );
+    assert_eq!(shown["reviews"][0]["scores"].as_array().unwrap().len(), 2);
+    // `show` says that there are notes, not what is in them.
+    assert!(!shown.to_string().contains("No lid"), "{shown}");
+    let notes = bench.ok(&["notes", &id]);
+    assert_eq!(notes["blind"], true, "{notes}");
+    assert_eq!(
+        notes["ranking"][0],
+        serde_json::json!({ "place": 1, "version": "b", "title": "b", "wins": 100.0 })
+    );
+    assert_eq!(notes["order"], serde_json::json!([["b-1"]]));
+    assert_eq!(notes["overall"], "The lid decides");
+    assert_eq!(notes["runs"][0]["worse"], "No lid");
+    assert_eq!(notes["runs"][0]["version"], "a");
+    assert_eq!(notes["versions"][0]["better"], "Clean joins");
+    assert_eq!(notes["letters"].as_array().unwrap().len(), 2);
+
+    // `later`, the default: notes are read without a ranking, a drafted order is not.
+    let id = bench.start("a,b", "1");
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert_eq!(bench.ok(&["show", &id])["human"], "none");
+    let mut judgement = store.judge(&id).unwrap();
+    judgement.order = vec![vec!["a-1".into()]];
+    judgement.overall = "Later".into();
+    store.save_judgement(&id, &judgement).unwrap();
+    let notes = bench.ok(&["notes", &id]);
+    assert_eq!(
+        (&notes["human"], &notes["overall"]),
+        (&"draft".into(), &"Later".into()),
+        "{notes}"
+    );
+    assert_eq!(
+        (&notes["order"], &notes["ranking"]),
+        (&serde_json::json!([]), &serde_json::json!([]))
     );
 }

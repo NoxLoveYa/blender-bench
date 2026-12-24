@@ -21,6 +21,15 @@ the versions by quality and time.
 - If `warning` is set, tell the user: the reviewer may favour its own model.
 - Never stop or continue a benchmark that you did not start (`by` in `list`).
 
+## The owner's own ranking
+
+The owner can rank the results blind and write notes, in the window.
+
+- `start ... --human first` when the owner wants to rank before they know who made what; else leave it out.
+- `wait` exit 5 (`waits-for-owner`): tell the owner that the results wait for their ranking, and end your turn.
+- While `human` is `waiting`, never tell the owner which result or version is whose, or which is better.
+- `notes <id>` reads their ranking and notes. Only when the owner asks for it.
+
 ## A normal run
 
 `cases` and `versions` list what can be chosen. Then, in PowerShell:
@@ -37,8 +46,8 @@ $bb = 'C:\bs\bs-projects\blender-bench\bin\bbench.exe'
 ```
 
 `plan` and `start` take `--reviewer <model>` to have it reviewed by itself; `reviewers` lists them.
-`wait` exits 0 when finished, 3 when it stands still (`reason` says why; `continue <id>` goes on) and 4 after 5
-minutes (`--minutes n`). The benchmark runs in the background and survives your command and your session.
+`wait` exits 0 when finished, 3 when it stands still (`reason` says why; `continue <id>` goes on), 4 after 5
+minutes (`--minutes n`) and 5 when only the owner is awaited. The benchmark runs in the background and survives your command and your session.
 
 ## The rest
 
