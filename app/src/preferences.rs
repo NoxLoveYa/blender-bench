@@ -1,5 +1,5 @@
-//! What all windows share, each in a small file: the theme, of which a change in one window reaches the others, and the
-//! reviewer that was chosen last.
+//! What all windows share, each in a small file: the theme, of which a change in one window reaches the others, and
+//! what was chosen last.
 
 use std::cell::RefCell;
 use std::fs;
@@ -99,6 +99,31 @@ impl LastReviewer {
     }
 }
 
+/// Another choice made last, as one word: read and written as the reviewer.
+#[derive(Default)]
+pub struct Last {
+    file: RefCell<Option<PathBuf>>,
+    here: RefCell<String>,
+}
+
+impl Last {
+    /// "" before the first choice.
+    pub fn get(&self) -> String {
+        let file = self.file.borrow();
+        let text = file.as_ref().and_then(|f| fs::read_to_string(f).ok());
+        if let Some(text) = text {
+            self.here.replace(text.trim().to_owned());
+        }
+        self.here.borrow().clone()
+    }
+
+    pub fn set(&self, text: &str) -> std::io::Result<()> {
+        self.here.replace(text.to_owned());
+        let file = self.file.borrow();
+        file.as_ref().map_or(Ok(()), |file| write(file, text))
+    }
+}
+
 /// `None` for a file of another version of the app, which may offer others.
 fn parse(text: &str) -> Option<Reviewing> {
     let mut words = text.split_whitespace();
@@ -118,6 +143,8 @@ fn parse(text: &str) -> Option<Reviewing> {
 pub fn connect(app: &App, window: &MainWindow, folder: Option<PathBuf>) {
     let file = |name: &str| folder.as_ref().map(|f| f.join(name));
     app.last_reviewer().file.replace(file("reviewer.txt"));
+    app.last_first().file.replace(file("ranking.txt"));
+    app.last_quality().file.replace(file("quality.txt"));
     let theme = Rc::new(Theme {
         kit: app.kit().clone(),
         window: window.as_weak(),

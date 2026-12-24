@@ -7,7 +7,7 @@ use slint::{ComponentHandle as _, ModelRc};
 
 use crate::App;
 use crate::reviews;
-use crate::screens::{compare, runs};
+use crate::screens::{compare, rank, runs};
 use crate::ui::{CardMenu, Icons, MenuRow, RowMenu, Screen};
 
 #[derive(Clone)]
@@ -84,24 +84,37 @@ fn of_experiment(app: &App, icons: &Icons, index: usize) -> Vec<(MenuRow, Act)> 
             return Vec::new();
         };
         let id = || experiment.id.clone();
-        let mut rows = vec![
-            (
-                row("Compare", icons.get_layers()),
-                Act::Open(id(), Screen::Compare),
-            ),
-            (
-                row("Runs", icons.get_presets()),
-                Act::Open(id(), Screen::Runs),
-            ),
-            (
-                row("Ranking", icons.get_sliders()),
-                Act::Open(id(), Screen::Ranking),
-            ),
-            (
-                row("Open in a new window", icons.get_restore()),
-                Act::Window(id()),
-            ),
-        ];
+        let hidden = experiment.hides_names();
+        let mut rows = Vec::new();
+        if !hidden {
+            rows.extend([
+                (
+                    row("Compare", icons.get_layers()),
+                    Act::Open(id(), Screen::Compare),
+                ),
+                (
+                    row("Runs", icons.get_presets()),
+                    Act::Open(id(), Screen::Runs),
+                ),
+                (
+                    row("Ranking", icons.get_sliders()),
+                    Act::Open(id(), Screen::Ranking),
+                ),
+            ]);
+        }
+        let own = match rank::way(experiment) {
+            "" => "",
+            _ if hidden => "Rank the results",
+            way => way,
+        };
+        if !own.is_empty() {
+            rows.push((row(own, icons.get_edit()), Act::Open(id(), Screen::Rank)));
+        }
+        rows.push((
+            row("Open in a new window", icons.get_restore()),
+            Act::Window(id()),
+        ));
+        let places = rows.len();
         if data.is_running(&experiment.id) {
             rows.push((
                 MenuRow {
@@ -119,8 +132,9 @@ fn of_experiment(app: &App, icons: &Icons, index: usize) -> Vec<(MenuRow, Act)> 
                 Act::Start(id()),
             ));
         }
-        if let Some(folder) = experiment.case_dir.parent() {
-            let gap = rows.len() == 4;
+        // The names of the folders in it tell who made which result.
+        if let Some(folder) = experiment.case_dir.parent().filter(|_| !hidden) {
+            let gap = rows.len() == places;
             let open = MenuRow {
                 gap,
                 ..row("Open its folder", icons.get_link_out())
@@ -138,7 +152,8 @@ fn of_opened(app: &App, icons: &Icons) -> Vec<(MenuRow, Act)> {
         ..row("Open in a new window", icons.get_restore())
     };
     let mut rows = vec![(window, Act::ThisWindow)];
-    let folder = app.data(|d| Some(d.opened()?.case_dir.parent()?.to_path_buf()));
+    // Hidden, the names of the folders in it would tell who made which result.
+    let folder = app.data(|d| Some(d.revealed()?.case_dir.parent()?.to_path_buf()));
     if let Some(folder) = folder {
         rows.push((
             row("Open its folder", icons.get_link_out()),

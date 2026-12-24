@@ -6,12 +6,12 @@ use std::rc::Rc;
 use bench::{Experiment, PASSES, State as RunState};
 use slint::{ComponentHandle as _, Model as _, ModelRc, VecModel};
 
-use super::{first_shot, update_by};
+use super::{first_reference, first_shot, rank, ranking, update_by};
 use crate::App;
 use crate::app::Data;
 use crate::pictures::Want;
 use crate::reviews;
-use crate::ui::{CardMenu, Home, HomeRow, Icons};
+use crate::ui::{CardMenu, Home, HomeRow, Icons, Screen};
 use crate::words;
 use bench::figures::Counts;
 
@@ -36,6 +36,13 @@ pub fn connect(app: &App) {
         }
     });
     let this = app.clone();
+    home.on_ranked(move |i| {
+        let id = this.data(|d| d.experiments.get(i as usize).map(|e| e.id.clone()));
+        if let Some(id) = id {
+            this.open_at(&id, Screen::Rank);
+        }
+    });
+    let this = app.clone();
     home.on_retried(move || this.refresh());
     let this = app.clone();
     home.on_sized(move |width, height| {
@@ -49,6 +56,16 @@ pub fn connect(app: &App) {
 /// One finished result of each of the first versions; `None` for a version without one.
 fn wants(app: &App, experiment: &Experiment) -> Vec<Option<Want>> {
     let (width, height) = app.home().size.get();
+    if experiment.hides_names() {
+        // Its results in this order would tell who made them: what they are to look like stands for all.
+        let reference = first_reference(&experiment.case);
+        return vec![reference.map(|path| Want {
+            path: experiment.case_dir.join(path),
+            width,
+            height,
+            padded: false,
+        })];
+    }
     let of_version = |id: &str| {
         let mut runs = experiment.runs.iter().filter(|r| r.version == id);
         let run = runs.find(|r| r.outcome.state == RunState::Done)?;
@@ -116,8 +133,12 @@ pub fn draw(app: &App) {
 fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRow {
     let counts = Counts::of(experiment);
     let running = data.is_running(&experiment.id);
-    let pending = reviews::pending(experiment).filter(|_| counts.is_finished());
-    let (state, icon) = if running && pending.is_some() {
+    let hidden = experiment.hides_names();
+    let ready = hidden && rank::is_ready(experiment);
+    let pending = reviews::pending(experiment).filter(|_| counts.is_finished() && !ready);
+    let (state, icon) = if ready {
+        ("Ready for your ranking", icons.get_eye_off())
+    } else if running && pending.is_some() {
         ("Reviewing", icons.get_eye())
     } else if running {
         ("Running", icons.get_play())
@@ -145,6 +166,7 @@ fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRo
         versions: words::list(experiment.versions.iter().map(|v| v.title.as_str())).into(),
         state: state.into(),
         icon,
+        ready,
         progress: match pending.filter(|_| running) {
             Some(review) => words::pass(review),
             None => words::progress(counts),
@@ -154,12 +176,13 @@ fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRo
             Some(review) => review.passes as f32 / PASSES as f32,
             None => counts.share(),
         },
-        outcome: if running {
+        outcome: if running || hidden {
             String::new()
         } else {
             let unfinished = || pending.map(|_| "Its review is not finished".into());
             reviews::outcome(experiment)
                 .or_else(unfinished)
+                .or_else(|| ranking::own_outcome(experiment))
                 .unwrap_or_default()
         }
         .into(),

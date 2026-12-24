@@ -5,8 +5,13 @@ import { Benchmark, Nav, NewReview, RowMenu, Screen } from "../state.slint";
 export component BenchmarkHead inherits Head {
     // The screen itself asks for a first review, with the main button.
     in property <bool> invited;
+    // The screen itself has the way to the user's own ranking.
+    in property <bool> shows-own;
 
-    public function focus-tabs() { tabs.focus-chosen(); }
+    // The tabs; a hidden benchmark has none.
+    in-out property <int> asked;
+    public function focus-tabs() { root.asked += 1; }
+    public function focus-back() { root.back-focused = true; }
 
     back: true;
     back-tip: "Back to the benchmarks";
@@ -26,14 +31,23 @@ export component BenchmarkHead inherits Head {
         clicked => { Benchmark.continued(); }
     }
 
-    if !Benchmark.running && !Benchmark.unfinished && !root.invited: Button {
+    if !Benchmark.hidden && Benchmark.own != "" && !root.shows-own: Button {
+        text: Benchmark.own;
+        enabled: !Benchmark.changing;
+        clicked => { Nav.go(Screen.rank); }
+    }
+
+    if !Benchmark.running && !Benchmark.unfinished && !root.invited && !Benchmark.hidden: Button {
         text: Benchmark.reviewed ? "Review again" : "Review";
         kind: Benchmark.reviewed ? ButtonKind.plain : ButtonKind.main;
         enabled: !Benchmark.changing;
         clicked => { NewReview.asked(); }
     }
 
-    tabs := Segments {
+    if !Benchmark.hidden: tabs := Segments {
+        property <int> asked: root.asked;
+        init => { if (self.asked > 0) { self.focus-chosen(); } }
+        changed asked => { self.focus-chosen(); }
         name: "Show";
         choices: [{ text: "Compare" }, { text: "Runs" }, { text: "Ranking" }];
         current: Nav.screen == Screen.compare ? 0 : Nav.screen == Screen.runs ? 1 : 2;

@@ -100,7 +100,21 @@ component Row inherits HorizontalLayout {
             }
         }
 
-        if root.item.outcome == "": Progress { value: root.item.share; }
+        if root.item.ready: Rectangle {
+            height: 32px;
+
+            Button {
+                x: 0px;
+                width: self.preferred-width;
+                text: "Rank the results";
+                small: true;
+                kind: ButtonKind.main;
+                tab-stop: root.index == max(0, Home.current);
+                clicked => { Home.ranked(root.index); }
+            }
+        }
+
+        if root.item.outcome == "" && !root.item.ready: Progress { value: root.item.share; }
 
         if root.item.outcome != "": Words {
             min-width: 0px;
@@ -109,7 +123,7 @@ component Row inherits HorizontalLayout {
             accessible-role: none;
         }
 
-        Label {
+        if !root.item.ready: Label {
             text: root.item.progress;
             accessible-role: none;
         }

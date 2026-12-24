@@ -7,7 +7,7 @@ use std::rc::Rc;
 use bench::{Experiment, Run, State as RunState};
 use slint::{ComponentHandle as _, ModelRc, VecModel};
 
-use super::{first_shot, ranking, update};
+use super::{first_shot, rank, ranking, update};
 use crate::App;
 use crate::pictures::Want;
 use crate::reviews;
@@ -62,6 +62,18 @@ pub fn connect(app: &App) {
         });
         if let Some(run) = run {
             show_run(&this, &run);
+        }
+    });
+    let this = app.clone();
+    details.on_own_asked(move || {
+        let folder = this.runs().folder.borrow().clone();
+        let run = this.data(|d| {
+            let run = d.revealed()?.runs.iter().find(|r| r.dir == folder)?;
+            Some(run.id.clone())
+        });
+        if let Some(run) = run {
+            this.window().global::<Details>().set_open(false);
+            rank::open_run(&this, run);
         }
     });
     let this = app.clone();
@@ -300,6 +312,12 @@ fn write_details(app: &App, run: Run) {
             let notes: Vec<_> = score.notes.iter().map(|n| n.as_str().into()).collect();
             details.set_notes(ModelRc::from(notes.as_slice()));
         }
+
+        let own = rank::of_run(experiment, &run);
+        details.set_own_action(own.action.into());
+        details.set_own_line(own.line.into());
+        details.set_own_better(own.better.into());
+        details.set_own_worse(own.worse.into());
     });
     details.set_text(words::details(&run.outcome).into());
     details.set_outside(run.outcome.outside.join("\n").into());

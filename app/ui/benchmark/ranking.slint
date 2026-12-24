@@ -1,7 +1,7 @@
 import {
     Button, ButtonKind, Control, Curve, H2, H3, Icon, Icons, Label, MenuButton, PageBody, PageScreen, Progress, Slider, Soft, Tokens, Words
 } from "@nuk/nuk.slint";
-import { Benchmark, NewReview, RankRow, Ranking, ReviewNow } from "../state.slint";
+import { Benchmark, Nav, NewReview, OwnRanking, RankRow, Ranking, ReviewNow, Screen } from "../state.slint";
 import { Hint } from "../reviewer.slint";
 import { Shot } from "../shot.slint";
 import { BenchmarkHead } from "head.slint";
@@ -14,6 +14,7 @@ global Cols {
     out property <length> picture: Tokens.narrow ? 88px : 112px;
     out property <length> score: 56px;
     out property <length> quality: 60px;
+    out property <length> own: 48px;
     out property <length> time: Tokens.narrow ? 100px : 176px;
     out property <length> cost: 52px;
     out property <length> triangles: 66px;
@@ -47,7 +48,7 @@ component Names inherits HorizontalLayout {
     padding-right: Cols.pad;
     spacing: Cols.gap;
 
-    if Ranking.ranked: Rectangle { width: Cols.place; }
+    if Ranking.placed: Rectangle { width: Cols.place; }
 
     Label {
         horizontal-stretch: 1;
@@ -57,6 +58,8 @@ component Names inherits HorizontalLayout {
     if Ranking.ranked: Label { width: Cols.score; horizontal-alignment: right; text: "Score"; }
 
     if Ranking.ranked: Label { width: Cols.quality; horizontal-alignment: right; text: "Quality"; }
+
+    if Ranking.own.there: Label { width: Cols.own; horizontal-alignment: right; text: Ranking.ranked ? "Yours" : "Wins"; }
 
     Label { width: Cols.time; horizontal-alignment: right; text: "Average time"; }
 
@@ -106,11 +109,12 @@ component Row inherits Control {
     in property <RankRow> it;
     in property <int> index;
 
-    property <bool> filled: root.it.leads || !Ranking.ranked;
+    property <bool> filled: root.it.leads || !Ranking.placed;
 
     accessible-role: button;
     name: (root.it.place != "" ? "Place " + root.it.place + (root.it.close ? ", too close to call" : "") + ". " : "")
         + root.it.name + ". " + (root.it.score != "" ? "Score " + root.it.score + ", quality " + root.it.quality + ". " : "")
+        + (Ranking.own.there ? "Yours " + root.it.own + ", wins " + root.it.wins + ". " : "")
         + "Average time " + root.it.time + ", cost " + root.it.cost + ". " + root.it.builds;
     height: Cols.row;
     border-radius: Tokens.radius-sheet;
@@ -123,7 +127,7 @@ component Row inherits Control {
         padding-right: Cols.pad;
         spacing: Cols.gap;
 
-        if Ranking.ranked: H2 {
+        if Ranking.placed: H2 {
             width: Cols.place;
             text: root.it.place;
             color: root.it.leads ? Tokens.ink : Tokens.soft;
@@ -186,6 +190,12 @@ component Row inherits Control {
             width: Cols.quality;
             text: root.it.quality;
             line: root.it.failed;
+        }
+
+        if Ranking.own.there: Cell {
+            width: Cols.own;
+            text: Ranking.ranked ? root.it.own : root.it.wins;
+            line: Ranking.ranked ? root.it.wins : "";
         }
 
         Cell {
@@ -282,6 +292,55 @@ component Now inherits Rectangle {
                 kind: root.now.invites ? ButtonKind.main : ButtonKind.plain;
                 enabled: !Benchmark.changing;
                 clicked => { NewReview.asked(); }
+            }
+        }
+    }
+}
+
+// What the user came to, apart from the review.
+component Own inherits Rectangle {
+    in property <OwnRanking> own;
+
+    border-radius: Tokens.radius-sheet;
+    background: Tokens.sheet;
+
+    HorizontalLayout {
+        padding: 20px;
+        padding-left: 24px;
+        padding-right: 24px;
+        spacing: 32px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+
+            H3 {
+                min-width: 0px;
+                text: root.own.title;
+                overflow: elide;
+            }
+
+            Soft {
+                text: root.own.text;
+                wrap: word-wrap;
+            }
+
+            if root.own.overall != "": Words {
+                max-height: 42px;
+                text: root.own.overall;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+
+            Button {
+                text: "Your notes";
+                clicked => { Nav.go(Screen.rank); }
             }
         }
     }
@@ -398,6 +457,7 @@ export component RankingScreen inherits PageScreen {
         page: true;
         // The invitation below has the main button.
         invited: Ranking.now.invites;
+        shows-own: Ranking.own.there;
     }
 
     PageBody {
@@ -406,6 +466,10 @@ export component RankingScreen inherits PageScreen {
         if Ranking.now.there: Now { now: Ranking.now; }
 
         if Ranking.now.there: Rectangle { height: Ranking.ranked ? 24px : 16px; }
+
+        if Ranking.own.there: Own { own: Ranking.own; }
+
+        if Ranking.own.there: Rectangle { height: Ranking.ranked ? 24px : 16px; }
 
         if Ranking.ranked: Verdict { }
 
@@ -446,6 +510,7 @@ export component RankingScreen inherits PageScreen {
             height: self.preferred-height + 8px;
             vertical-alignment: bottom;
             text: (Ranking.ranked ? "Quality is the average of all results, and a failed build counts 0. Speed is measured against the fastest version. " : "")
+                + (Ranking.own.there ? (Ranking.ranked ? "Yours" : "Wins") + " tells how many of its comparisons with other versions a version won in your ranking. " : "")
                 + "Time and cost count every build that ended, also those that failed. Costs are list prices.";
             wrap: word-wrap;
         }

@@ -1,6 +1,7 @@
 import { AppWindow, Bar, CardMenu, Dialog, Frame, Icons, Shell, Tokens } from "@nuk/nuk.slint";
 import {
-    Answer, Benchmark, Compare, Details, Home, Nav, New, NewReview, NewVersion, Preferences, Question, Ranking, RowMenu, Runs, Screen
+    Answer, Benchmark, Compare, Details, Home, Nav, New, NewReview, NewVersion, Preferences, Question, Rank, RankView, Ranking,
+    RowMenu, Runs, Screen
 } from "state.slint";
 import { HomeScreen } from "home.slint";
 import { NewScreen } from "new.slint";
@@ -8,12 +9,14 @@ import { VersionDialog } from "version.slint";
 import { CompareScreen } from "benchmark/compare.slint";
 import { RunsScreen } from "benchmark/runs.slint";
 import { RankingScreen } from "benchmark/ranking.slint";
+import { RankScreen } from "benchmark/rank.slint";
+import { HiddenScreen } from "benchmark/hidden.slint";
 import { ReviewDialog } from "reviewer.slint";
 import { DetailsDialog } from "details.slint";
 import { SettingsScreen } from "settings.slint";
 
 export {
-    Benchmark, CardMenu, Compare, Details, Frame, Home, Icons, Nav, New, NewReview, NewVersion, Preferences, Question, Ranking,
+    Benchmark, CardMenu, Compare, Details, Frame, Home, Icons, Nav, New, NewReview, NewVersion, Preferences, Question, Rank, RankView, Ranking,
     RowMenu, Runs, Screen, Shell, Tokens
 }
 
@@ -34,7 +37,10 @@ component WindowKeys inherits FocusScope {
 export component MainWindow inherits AppWindow {
     in property <string> name;
 
-    property <bool> shows-one: Nav.screen == Screen.compare || Nav.screen == Screen.runs || Nav.screen == Screen.ranking;
+    property <bool> shows-results: Nav.screen == Screen.compare || Nav.screen == Screen.runs || Nav.screen == Screen.ranking;
+    property <bool> shows-one: root.shows-results || Nav.screen == Screen.rank;
+    // Every screen that would tell who made a result, and the ranking while there is nothing to rank.
+    property <bool> hidden: Benchmark.hidden && (root.shows-results || (Nav.screen == Screen.rank && !Benchmark.rankable));
     // In the taskbar it tells the windows apart.
     out property <string> caption: root.shows-one ? Benchmark.title + " - " + root.name : root.name;
 
@@ -63,11 +69,15 @@ export component MainWindow inherits AppWindow {
 
         if Nav.screen == Screen.new: NewScreen { }
 
-        if Nav.screen == Screen.compare: CompareScreen { }
+        if Nav.screen == Screen.compare && !root.hidden: CompareScreen { }
 
-        if Nav.screen == Screen.runs: RunsScreen { }
+        if Nav.screen == Screen.runs && !root.hidden: RunsScreen { }
 
-        if Nav.screen == Screen.ranking: RankingScreen { }
+        if Nav.screen == Screen.ranking && !root.hidden: RankingScreen { }
+
+        if Nav.screen == Screen.rank && !root.hidden: RankScreen { }
+
+        if root.hidden: HiddenScreen { }
 
         if Nav.screen == Screen.settings: SettingsScreen { }
     }

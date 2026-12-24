@@ -12,9 +12,9 @@ pub fn open(args: Args) -> Result<Output> {
     let id = args.optional_word()?;
     let screen = args.get("screen")?;
     if let Some(screen) = screen
-        && !["runs", "compare", "ranking", "averages"].contains(&screen)
+        && !["runs", "compare", "ranking", "rank", "averages"].contains(&screen)
     {
-        return Err("--screen is runs, compare or ranking".into());
+        return Err("--screen is runs, compare, ranking or rank".into());
     }
     let store = Store::find()?;
     let mut arguments = vec!["--window"];

@@ -36,7 +36,7 @@ const HELP: &str = "bbench: benchmarks of Blender skills and models. Prints JSON
   ranking <id> [--review <review id>] [--quality <0-100>]
   notes <id>                     the owner's ranking and notes: read them when the owner asks
   compare <id> (--view <name> | --turn <degrees>) [--runs <a,b>] --out <file.png>
-  open [<id>] [--screen runs|compare|ranking]
+  open [<id>] [--screen runs|compare|ranking|rank]
   limit [1-8]                    jobs at once on this PC
   guide                          the full guide
 

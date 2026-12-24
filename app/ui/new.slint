@@ -251,6 +251,28 @@ export component NewScreen inherits PageScreen {
                     effort-picked(i) => { New.reviewer-effort-picked(i); }
                 }
 
+                Rectangle { height: 6px; }
+
+                SettingRow {
+                    title: "Your ranking";
+                    text: "Your own order and notes.";
+
+                    Chips {
+                        name: "Your ranking";
+                        choices: [{ text: "Later" }, { text: "First, blind" }];
+                        current: New.own;
+                        picked(i) => { New.own-picked(i); }
+                    }
+                }
+
+                Label {
+                    // What stands under it keeps its place when the words change.
+                    min-height: 36px;
+                    vertical-alignment: top;
+                    text: New.own-line;
+                    wrap: word-wrap;
+                }
+
                 Rectangle { height: 18px; }
 
                 Rectangle {

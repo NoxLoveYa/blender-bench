@@ -1,0 +1,869 @@
+import {
+    Badge, Button, ButtonKind, Chips, Control, Curve, Dock, Empty, FocusMode, Ground, H2, H3, Head, Icon, Icons, Label, MenuButton,
+    PageBody, ScrollArea, Segments, Slider, Soft, StageScreen, TextBox, Tokens, Words
+} from "@nuk/nuk.slint";
+import {
+    Benchmark, Keep, Note, NoteText, OrderLetter, Rank, RankPicture, RankTile, RankView, VersionNotes
+} from "../state.slint";
+import { Shot } from "../shot.slint";
+
+// A text of the user. What Rust writes reaches the box also after it was typed in, and only when it says something else:
+// the cursor keeps its place.
+component NoteBox inherits VerticalLayout {
+    in property <NoteText> note;
+    in property <string> title;
+    // Before the title, for assistive technology: "Result A".
+    in property <string> of;
+    in property <string> hint;
+    callback typed(string);
+    callback settled(Keep);
+
+    property <string> given: root.note.text;
+    changed given => {
+        if (box.text != root.given) { box.text = root.given; }
+    }
+
+    alignment: start;
+    spacing: 6px;
+
+    Words {
+        text: root.title;
+        font-size: Tokens.text-small;
+        font-weight: Tokens.weight-strong;
+        accessible-role: none;
+    }
+
+    box := TextBox {
+        name: root.of + (root.of != "" ? ". " : "") + root.title;
+        hint: root.hint;
+        edited(text) => { root.typed(text); }
+        init => { self.text = root.note.text; }
+    }
+
+    if root.note.disputed: Rectangle {
+        border-radius: Tokens.radius-card;
+        background: Tokens.sheet;
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 4px;
+
+            HorizontalLayout {
+                spacing: 7px;
+
+                Icon {
+                    cross-axis-self-alignment: center;
+                    size: 15px;
+                    glyph: Icons.alert;
+                    tint: Tokens.ink;
+                }
+
+                Words {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: root.note.theirs == "" ? "Another window deleted this text" : "Another window wrote";
+                    font-size: Tokens.text-small;
+                    font-weight: Tokens.weight-strong;
+                    overflow: elide;
+                }
+            }
+
+            if root.note.theirs != "": Soft {
+                text: root.note.theirs;
+                wrap: word-wrap;
+            }
+
+            Rectangle { height: 4px; }
+
+            HorizontalLayout {
+                spacing: 6px;
+
+                Button {
+                    text: "Keep mine";
+                    small: true;
+                    on: Ground.sheet;
+                    clicked => { root.settled(Keep.mine); }
+                }
+
+                Button {
+                    text: "Take theirs";
+                    small: true;
+                    on: Ground.sheet;
+                    clicked => { root.settled(Keep.theirs); }
+                }
+
+                if root.note.theirs != "": Button {
+                    text: "Both";
+                    small: true;
+                    on: Ground.sheet;
+                    clicked => { root.settled(Keep.both); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+}
+
+// Dragging a picture turns all of them; a click is a click.
+component Turner inherits TouchArea {
+    property <int> from;
+    property <bool> dragged;
+    callback tapped();
+
+    mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down) {
+            self.from = Rank.frame;
+            self.dragged = false;
+        }
+    }
+    moved => {
+        if (self.pressed) {
+            let steps = round((self.pressed-x - self.mouse-x) / 14px);
+            if (steps != 0) { self.dragged = true; }
+            // On past the last frame, as a turntable goes.
+            if (self.dragged) { Rank.turned(mod(self.from + steps + 3600, 36)); }
+        }
+    }
+    clicked => {
+        if (!self.dragged) { root.tapped(); }
+    }
+}
+
+// The place of a result, or the button that gives it one.
+component Place inherits HorizontalLayout {
+    in property <RankTile> tile;
+    // With room for the second choice.
+    in property <bool> wide;
+    in property <bool> tab-stop: true;
+
+    alignment: end;
+    spacing: 4px;
+
+    if root.tile.place == "" && Rank.editable && root.wide && Rank.tie != "": Button {
+        text: Rank.tie;
+        small: true;
+        kind: ButtonKind.quiet;
+        clicked => { Rank.tied(root.tile.index); }
+    }
+
+    if root.tile.place == "" && Rank.editable: Button {
+        text: Rank.next;
+        small: true;
+        tab-stop: root.tab-stop;
+        clicked => { Rank.placed(root.tile.index); }
+    }
+
+    if root.tile.place != "" && Rank.editable: MenuButton {
+        text: root.tile.place;
+        tip: "Change the place of " + root.tile.letter;
+        small: true;
+        strong: true;
+        align-right: true;
+        rows: Rank.moves;
+        opening => { Rank.moves-asked(root.tile.index); }
+        picked(i) => { Rank.move-picked(i); }
+    }
+
+    if root.tile.place != "" && !Rank.editable: Words {
+        text: root.tile.place;
+        font-weight: Tokens.weight-title;
+    }
+}
+
+// The name comes to the letter when the names show.
+component Name inherits HorizontalLayout {
+    in property <RankTile> tile;
+    in property <bool> large;
+
+    spacing: 9px;
+
+    if root.large: H2 {
+        horizontal-stretch: 0;
+        text: root.tile.letter;
+        accessible-label: "Result " + root.tile.letter;
+    }
+
+    if !root.large: H3 {
+        horizontal-stretch: 0;
+        text: root.tile.letter;
+        accessible-role: none;
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+
+        Words {
+            property <bool> here: Rank.named;
+            min-width: 0px;
+            text: root.tile.name + (root.tile.run != "" && root.large ? ", " + root.tile.run : "");
+            font-weight: Tokens.weight-strong;
+            overflow: elide;
+            opacity: self.here ? 1 : 0;
+            animate opacity {
+                delay: Tokens.reduced-motion ? 0ms : min(root.tile.index, 8) * 45ms;
+                duration: Tokens.dur-slow * 1.5;
+                easing: Curve.ease-out;
+            }
+        }
+    }
+}
+
+// One result among all of them.
+component Tile inherits Rectangle {
+    in property <RankTile> tile;
+    in property <length> picture-height;
+
+    picture := Control {
+        y: 0px;
+        height: root.picture-height;
+        accessible-role: button;
+        name: "Result " + root.tile.letter + (root.tile.name != "" ? ", " + root.tile.name + ", " + root.tile.run : "")
+            + (root.tile.place != "" ? ", " + root.tile.place : "") + (root.tile.noted ? ", with notes" : "") + ". Look at it large";
+        border-radius: Tokens.radius-card;
+        clicked => { Rank.opened(root.tile.index); }
+
+        Shot {
+            border-radius: Tokens.radius-card;
+            picture: root.tile.picture;
+            ground: root.tile.ground;
+            tells: root.tile.index == 0;
+            sized(w, h) => { Rank.sized(RankPicture.tile, w, h); }
+        }
+    }
+
+    HorizontalLayout {
+        x: 2px;
+        y: root.picture-height + 4px;
+        width: parent.width - 2px;
+        height: 32px;
+        spacing: 8px;
+
+        Name {
+            horizontal-stretch: 1;
+            tile: root.tile;
+        }
+
+        if root.tile.noted: Icon {
+            cross-axis-self-alignment: center;
+            size: 15px;
+            glyph: Icons.edit;
+            tint: Tokens.soft;
+        }
+
+        Place {
+            horizontal-stretch: 0;
+            tile: root.tile;
+        }
+    }
+}
+
+component Reference inherits Rectangle {
+    in property <length> picture-height;
+    in property <RankPicture> kind;
+
+    Shot {
+        y: 0px;
+        height: root.picture-height;
+        border-radius: Tokens.radius-sheet;
+        picture: Rank.reference;
+        ground: Rank.reference-ground;
+        tells: true;
+        sized(w, h) => { Rank.sized(root.kind, w, h); }
+    }
+
+    Turner { height: root.picture-height; }
+
+    VerticalLayout {
+        x: 4px;
+        y: root.picture-height + 6px;
+        width: parent.width - 8px;
+        height: 42px;
+        alignment: start;
+
+        Words {
+            text: "Reference";
+            font-weight: Tokens.weight-title;
+        }
+
+        Label {
+            min-width: 0px;
+            text: Rank.reference-line;
+            overflow: elide;
+        }
+    }
+}
+
+component Notes inherits VerticalLayout {
+    in property <RankTile> tile;
+
+    alignment: start;
+    spacing: 16px;
+
+    NoteBox {
+        of: "Result " + root.tile.letter;
+        title: "What is better";
+        hint: "What this one does well";
+        note: root.tile.better;
+        typed(text) => { Rank.typed(Note.better, root.tile.index, text); }
+        settled(keep) => { Rank.settled(Note.better, root.tile.index, keep); }
+    }
+
+    NoteBox {
+        of: "Result " + root.tile.letter;
+        title: "What is worse";
+        hint: "What is missing or wrong";
+        note: root.tile.worse;
+        typed(text) => { Rank.typed(Note.worse, root.tile.index, text); }
+        settled(keep) => { Rank.settled(Note.worse, root.tile.index, keep); }
+    }
+}
+
+// A result, large. Its notes stand under it when two are beside each other.
+component Large inherits Rectangle {
+    in property <RankTile> tile;
+    in property <length> picture-height;
+    in property <bool> notes-under;
+
+    Shot {
+        y: 0px;
+        height: root.picture-height;
+        border-radius: Tokens.radius-sheet;
+        picture: root.tile.picture;
+        ground: root.tile.ground;
+        tells: true;
+        sized(w, h) => { Rank.sized(RankPicture.large, w, h); }
+    }
+
+    Turner { height: root.picture-height; }
+
+    HorizontalLayout {
+        x: 4px;
+        y: root.picture-height + 8px;
+        width: parent.width - 4px;
+        height: 34px;
+        spacing: 10px;
+
+        Name {
+            horizontal-stretch: 1;
+            large: true;
+            tile: root.tile;
+        }
+
+        Place {
+            horizontal-stretch: 0;
+            tile: root.tile;
+            wide: !root.notes-under && !Tokens.narrow;
+        }
+    }
+
+    if root.notes-under: ScrollArea {
+        // Its bar is between the columns.
+        x: 0px;
+        y: root.picture-height + 50px;
+        width: parent.width + 12px;
+        height: parent.height - self.y;
+
+        HorizontalLayout {
+            x: 0px;
+            width: parent.width - 12px;
+            padding: 2px;
+            spacing: 10px;
+
+            for side in 2: NoteBox {
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                of: "Result " + root.tile.letter;
+                title: side == 0 ? "What is better" : "What is worse";
+                note: side == 0 ? root.tile.better : root.tile.worse;
+                typed(text) => { Rank.typed(side == 0 ? Note.better : Note.worse, root.tile.index, text); }
+                settled(keep) => { Rank.settled(side == 0 ? Note.better : Note.worse, root.tile.index, keep); }
+            }
+        }
+    }
+}
+
+component DockRow inherits HorizontalLayout {
+    in property <string> name;
+
+    height: 32px;
+    spacing: 14px;
+
+    Words {
+        width: 76px;
+        text: root.name;
+        font-weight: Tokens.weight-strong;
+        accessible-role: none;
+    }
+
+    @children
+}
+
+// The order as a line of letters, the best first, then those without a place.
+component Order inherits HorizontalLayout {
+    property <bool> tight: Rank.letters.length > (Tokens.narrow ? 12 : 18);
+    property <length> cell: Rank.letters.length > (Tokens.narrow ? 18 : 25) ? 22px : root.tight ? 26px : 32px;
+
+    alignment: start;
+    spacing: root.tight ? 2px : 4px;
+
+    for it[i] in Rank.letters: HorizontalLayout {
+        spacing: 5px;
+
+        // Between two places.
+        if it.starts && i > 0: Rectangle { width: root.tight ? 2px : it.placed ? 6px : 16px; }
+
+        if it.starts && it.placed && !root.tight: Label {
+            text: it.number;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        Control {
+            width: root.cell;
+            height: 32px;
+            accessible-role: button;
+            name: "Result " + it.letter + (it.placed ? ", place " + it.number : ", without a place");
+            border-radius: Tokens.radius-control;
+            ring-offset: -1px;
+            background: it.shown ? Tokens.ink : self.hover ? Tokens.lifted : it.placed ? Tokens.tone-2 : Tokens.sheet;
+            animate background { duration: Tokens.dur-fast; easing: Curve.ease-out; }
+            clicked => { Rank.opened(it.index); }
+
+            Words {
+                width: 100%;
+                height: 100%;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: it.letter;
+                font-size: Tokens.text-small;
+                font-weight: it.placed ? Tokens.weight-title : Tokens.weight-text;
+                color: it.shown ? Tokens.on-ink : it.placed ? Tokens.ink : Tokens.soft;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+component VersionPart inherits VerticalLayout {
+    in property <VersionNotes> version;
+    in property <int> index;
+
+    property <length> left: round((self.width - 32px) * (Tokens.narrow ? 0.44 : 0.48) / 1px) * 1px;
+
+    padding-bottom: 36px;
+    spacing: 14px;
+
+    HorizontalLayout {
+        spacing: 16px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            H2 {
+                min-width: 0px;
+                text: root.version.title;
+                overflow: elide;
+            }
+
+            Label {
+                min-width: 0px;
+                text: root.version.line;
+                overflow: elide;
+            }
+        }
+
+        Words {
+            horizontal-stretch: 0;
+            text: root.version.standing;
+            font-weight: Tokens.weight-strong;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 32px;
+
+        // Its builds, and what was said about them.
+        VerticalLayout {
+            width: root.left;
+            alignment: start;
+            spacing: 12px;
+
+            for build[i] in root.version.builds: HorizontalLayout {
+                spacing: 16px;
+
+                Control {
+                    cross-axis-self-alignment: start;
+                    width: Tokens.narrow ? 128px : 168px;
+                    height: Tokens.narrow ? 100px : 128px;
+                    accessible-role: button;
+                    name: "Result " + build.letter + ", " + build.run + ". Look at it large";
+                    border-radius: Tokens.radius-card;
+                    clicked => { Rank.opened(build.index); }
+
+                    Shot {
+                        border-radius: Tokens.radius-card;
+                        picture: build.picture;
+                        ground: build.ground;
+                        tells: root.index == 0 && i == 0;
+                        sized(w, h) => { Rank.sized(RankPicture.build, w, h); }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    preferred-width: 0px;
+                    alignment: start;
+                    padding-top: 2px;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        Words {
+                            text: build.letter;
+                            font-weight: Tokens.weight-title;
+                        }
+
+                        Words {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: build.run + (build.place != "" ? ", " + build.place : "");
+                            color: Tokens.soft;
+                            overflow: elide;
+                        }
+                    }
+
+                    if build.better.text != "": Label {
+                        text: "Better: " + build.better.text;
+                        wrap: word-wrap;
+                    }
+
+                    if build.worse.text != "": Label {
+                        text: "Worse: " + build.worse.text;
+                        wrap: word-wrap;
+                    }
+
+                    if !build.noted: Label { text: "No notes on this one"; }
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            alignment: start;
+            spacing: 16px;
+
+            NoteBox {
+                of: root.version.title;
+                title: "What is better";
+                hint: "What this version does well, over all its builds";
+                note: root.version.better;
+                typed(text) => { Rank.typed(Note.version-better, root.index, text); }
+                settled(keep) => { Rank.settled(Note.version-better, root.index, keep); }
+            }
+
+            NoteBox {
+                of: root.version.title;
+                title: "What is worse";
+                hint: "What it keeps getting wrong";
+                note: root.version.worse;
+                typed(text) => { Rank.typed(Note.version-worse, root.index, text); }
+                settled(keep) => { Rank.settled(Note.version-worse, root.index, keep); }
+            }
+        }
+    }
+}
+
+export component RankScreen inherits StageScreen {
+    property <bool> all: Rank.view == RankView.all;
+    property <bool> two: Rank.view == RankView.two;
+    property <bool> versions: Rank.view == RankView.versions;
+    property <bool> stage: Rank.loaded && Rank.trouble == "" && !root.versions;
+    property <length> top: root.stage-top + 8px;
+    // Over the bottom of the free area nothing stands but words.
+    property <length> room: root.stage-height - 16px;
+    property <length> gap: Tokens.narrow ? 16px : 24px;
+
+    entered => { keys.focus(); }
+
+    // What was chosen may have gone with its view.
+    property <RankView> view: Rank.view;
+    changed view => { keys.focus(); }
+
+    // Letters, numbers and arrows of all that is in it. A field that is typed in keeps its keys.
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (FocusMode.typing || event.modifiers.control || event.modifiers.alt || event.modifiers.meta) { return reject; }
+            return Rank.key(event.text) ? accept : reject;
+        }
+
+        // All results, with the reference beside them.
+        if root.stage && root.all: grid := Rectangle {
+            property <length> reference: !Rank.has-reference ? 0px : Tokens.narrow ? 240px : 320px;
+            property <length> free: root.stage-width - (Rank.has-reference ? self.reference + root.gap : 0px);
+            property <int> count: Rank.tiles.length;
+            // As few beside each other as leave the pictures large.
+            property <int> across: self.count <= 2 ? max(1, self.count) : self.count == 4 ? 2 : self.count <= 9 ? 3 : Tokens.narrow ? 3 : 4;
+            property <int> down: ceil(self.count / self.across);
+            property <length> wide: (self.free - (self.across - 1) * 16px) / self.across;
+            property <length> high: max(Tokens.low ? 96px : 130px, min(self.wide * 0.95, root.room / min(self.down, 2) - 38px - 12px));
+
+            x: root.stage-left;
+            y: root.top;
+            width: root.stage-width;
+            height: root.room + 8px;
+
+            if Rank.has-reference: Reference {
+                x: 0px;
+                y: 0px;
+                width: parent.reference;
+                height: parent.height;
+                picture-height: min(self.width * 1.15, root.room - 52px);
+                kind: RankPicture.reference;
+            }
+
+            ScrollArea {
+                // Its bar is in the gutter, and the rings are whole.
+                x: parent.width - parent.free - 6px;
+                y: -6px;
+                width: parent.free + 24px;
+                height: parent.height + 6px;
+                content-y <=> Rank.at;
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    height: 6px + grid.down * (grid.high + 50px);
+
+                    for tile[i] in Rank.tiles: Tile {
+                        x: 6px + mod(i, grid.across) * (grid.wide + 16px);
+                        y: 6px + floor(i / grid.across) * (grid.high + 50px);
+                        width: grid.wide;
+                        height: grid.high + 38px;
+                        tile: tile;
+                        picture-height: grid.high;
+                    }
+                }
+            }
+        }
+
+        // The reference against one result or two.
+        if root.stage && !root.all: Rectangle {
+            property <int> columns: (Rank.has-reference ? 1 : 0) + Rank.large.length;
+            property <length> notes: root.two ? 0px : Tokens.narrow ? 236px : 304px;
+            property <length> wide: (root.stage-width - (root.two ? 0px : self.notes + root.gap) - (self.columns - 1) * root.gap) / max(1, self.columns);
+            property <length> high: root.two ? max(120px, root.room - 50px - 118px) : root.room - 50px;
+
+            x: root.stage-left;
+            y: root.top;
+            width: root.stage-width;
+            height: root.room + 8px;
+
+            if Rank.has-reference: Reference {
+                x: 0px;
+                width: parent.wide;
+                picture-height: parent.high;
+                kind: RankPicture.large;
+            }
+
+            for tile[i] in Rank.large: Large {
+                x: (i + (Rank.has-reference ? 1 : 0)) * (parent.wide + root.gap);
+                width: parent.wide;
+                tile: tile;
+                picture-height: parent.high;
+                notes-under: root.two;
+            }
+
+            for tile in Rank.large: Rectangle {
+                x: parent.width - parent.notes;
+                width: parent.notes;
+                visible: !root.two;
+
+                if !root.two: ScrollArea {
+                    x: 0px;
+                    width: parent.width + 14px;
+
+                    Notes {
+                        x: 0px;
+                        width: parent.width - 14px;
+                        padding: 2px;
+                        tile: tile;
+                    }
+                }
+            }
+        }
+
+        // The notes on the versions, and the one on the whole.
+        if Rank.loaded && Rank.trouble == "" && root.versions: PageBody {
+            y: root.stage-top;
+            height: parent.height - root.stage-top;
+            content-y <=> Rank.versions-at;
+
+            Rectangle { height: 8px; }
+
+            for version[i] in Rank.versions: VersionPart {
+                version: version;
+                index: i;
+            }
+
+            NoteBox {
+                title: "The whole comparison";
+                hint: "What you take from it, and what to try next";
+                note: Rank.overall;
+                typed(text) => { Rank.typed(Note.overall, 0, text); }
+                settled(keep) => { Rank.settled(Note.overall, 0, keep); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: start;
+
+            Head {
+                back: true;
+                back-tip: root.all ? "Back" : "Back to all results";
+                title: Benchmark.title;
+                sub: Rank.sub;
+                sub-icon: Rank.alert ? Icons.alert : "";
+                sub-strong: Rank.alert;
+                sub-action: Rank.action;
+                sub-action-clicked => { Rank.action-clicked(); }
+
+                if Rank.open && Rank.loaded: Button {
+                    icon: Rank.named ? Icons.eye-off : Icons.eye;
+                    text: Tokens.narrow ? "" : Rank.named ? "Hide the names" : "Show the names";
+                    tip: Tokens.narrow ? (Rank.named ? "Hide the names" : "Show the names") : "";
+                    kind: ButtonKind.quiet;
+                    clicked => { Rank.names-toggled(!Rank.named); }
+                }
+
+                if Rank.loaded: Segments {
+                    name: "Show";
+                    choices: Rank.named
+                        ? [{ text: "All" }, { text: "One" }, { text: "Two" }, { text: "Versions" }]
+                        : [{ text: "All" }, { text: "One" }, { text: "Two" }];
+                    current: root.all ? 0 : Rank.view == RankView.one ? 1 : root.two ? 2 : 3;
+                    picked(i) => {
+                        Rank.view-picked(i == 0 ? RankView.all : i == 1 ? RankView.one : i == 2 ? RankView.two : RankView.versions);
+                    }
+                }
+
+                if Rank.loaded && Rank.editable: Button {
+                    text: Tokens.narrow ? "Submit" : "Submit the ranking";
+                    kind: ButtonKind.main;
+                    enabled: Rank.has-order;
+                    tip: Rank.has-order ? "" : "Choose your favourite first";
+                    clicked => { Rank.submitted(); }
+                }
+
+                // The step after the names.
+                if Rank.loaded && !Rank.editable && !root.versions: Button {
+                    text: Tokens.narrow ? "Notes" : "Notes on the versions";
+                    kind: ButtonKind.main;
+                    clicked => { Rank.view-picked(RankView.versions); }
+                }
+            }
+
+            if Rank.trouble != "": Empty {
+                title: Rank.trouble;
+                text: Rank.trouble-text;
+            }
+        }
+
+        if root.stage: Dock {
+            sheet: true;
+
+            VerticalLayout {
+                alignment: space-between;
+
+                DockRow {
+                    name: "Turn";
+
+                    Slider {
+                        cross-axis-self-alignment: center;
+                        name: "Turn";
+                        said: degrees.text;
+                        minimum: 0;
+                        maximum: 35;
+                        step: 1;
+                        value: Rank.frame;
+                        edited(value) => { Rank.turned(round(value)); }
+                    }
+
+                    degrees := Words {
+                        width: 44px;
+                        horizontal-alignment: right;
+                        text: Rank.degrees;
+                        font-weight: Tokens.weight-strong;
+                        accessible-role: none;
+                    }
+                }
+
+                DockRow {
+                    name: "Angle";
+
+                    Chips {
+                        name: "Angle";
+                        on: Ground.sheet;
+                        choices: Rank.angles;
+                        current: Rank.angle;
+                        picked(i) => { Rank.angle-picked(i); }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    if Rank.editable && !Rank.named && !Rank.open: Button {
+                        text: Tokens.narrow ? "Show the names" : "Show the names without ranking";
+                        small: true;
+                        kind: ButtonKind.quiet;
+                        on: Ground.sheet;
+                        clicked => { Rank.skipped(); }
+                    }
+                }
+
+                DockRow {
+                    name: "Your order";
+
+                    if Rank.their-order == "": Order { }
+
+                    if Rank.their-order != "": Words {
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                        text: "Another window has " + Rank.their-order;
+                        overflow: elide;
+                    }
+
+                    if Rank.their-order == "": Rectangle { horizontal-stretch: 1; }
+
+                    if Rank.their-order != "": Button {
+                        text: "Keep mine";
+                        small: true;
+                        on: Ground.sheet;
+                        clicked => { Rank.order-settled(Keep.mine); }
+                    }
+
+                    if Rank.their-order != "": Button {
+                        text: "Take theirs";
+                        small: true;
+                        on: Ground.sheet;
+                        clicked => { Rank.order-settled(Keep.theirs); }
+                    }
+
+                    if Rank.can-undo: Button {
+                        icon: Icons.undo;
+                        tip: "Undo the last change of the order";
+                        small: true;
+                        kind: ButtonKind.quiet;
+                        on: Ground.sheet;
+                        clicked => { Rank.undone(); }
+                    }
+                }
+            }
+        }
+    }
+}

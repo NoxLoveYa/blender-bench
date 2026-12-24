@@ -1,0 +1,427 @@
+//! What the owner writes saves itself: shortly after the last key, and when the screen is left. Another window that
+//! saved first never costs a word: both texts are there until the owner chose.
+
+use std::cell::{Cell, RefCell};
+use std::time::Duration;
+
+use bench::Judgement;
+use slint::{Timer, TimerMode};
+
+use super::merge::{Field, is_same, merge};
+use crate::App;
+use crate::source::Source;
+use crate::ui::Keep as Choice;
+
+/// After the last key.
+const PAUSE: Duration = Duration::from_millis(800);
+/// After a save that failed, such as on a full disk.
+const AGAIN: Duration = Duration::from_secs(5);
+/// Another window saves at most this often in between.
+const TRIES: usize = 5;
+
+/// The judgement of one benchmark, as it is stored and as it stands in this window.
+#[derive(Clone, Debug)]
+pub struct Page {
+    pub id: String,
+    pub stored: Judgement,
+    pub mine: Judgement,
+    /// Both windows changed them: `mine` has the text of this one, `stored` that of the other.
+    pub disputed: Vec<Field>,
+    /// The owner writes in it: what another window puts there does not replace it unasked, not even once it is saved.
+    pub writing: Option<Field>,
+}
+
+impl Page {
+    fn new(id: String, stored: Judgement) -> Self {
+        Self {
+            id,
+            mine: stored.clone(),
+            stored,
+            disputed: Vec::new(),
+            writing: None,
+        }
+    }
+
+    /// What can be written now: a disputed text stays as it is stored.
+    fn to_send(&self) -> Judgement {
+        let mut next = Judgement {
+            order: self.mine.order.clone(),
+            runs: self.mine.runs.clone(),
+            versions: self.mine.versions.clone(),
+            overall: self.mine.overall.clone(),
+            ..self.stored.clone()
+        };
+        for field in &self.disputed {
+            field.copy(&self.stored, &mut next);
+        }
+        next
+    }
+
+    fn is_dirty(&self) -> bool {
+        !is_same(&self.to_send(), &self.stored)
+    }
+
+    /// Another window saved `theirs`.
+    fn take(&mut self, theirs: Judgement) {
+        let (mut mine, mut disputed) = merge(&self.stored, &self.mine, &theirs);
+        if let Some(field) = &self.writing
+            && !field.is_same(&self.mine, &theirs)
+        {
+            field.copy(&self.mine, &mut mine);
+            if !field.is_same(&self.stored, &theirs) {
+                disputed.push(field.clone());
+            }
+        }
+        self.mine = mine;
+        for field in disputed {
+            if !self.disputed.contains(&field) {
+                self.disputed.push(field);
+            }
+        }
+        self.stored = theirs;
+        let stored = &self.stored;
+        let mine = &self.mine;
+        self.disputed.retain(|f| !f.is_same(mine, stored));
+    }
+
+    /// This window saved, and more may have been typed since.
+    fn saved(&mut self, stored: Judgement) {
+        self.mine.changed = stored.changed;
+        self.mine.ranked = stored.ranked;
+        self.mine.blind = stored.blind;
+        self.mine.skipped = stored.skipped;
+        self.stored = stored;
+    }
+
+    pub fn settle(&mut self, field: &Field, choice: Choice) {
+        self.disputed.retain(|f| f != field);
+        let theirs = field.text(&self.stored);
+        match choice {
+            Choice::Mine => {}
+            Choice::Theirs => field.copy(&self.stored, &mut self.mine),
+            Choice::Both => {
+                let mine = field.text(&self.mine);
+                let both = if mine.contains(theirs) {
+                    mine.to_owned()
+                } else if theirs.contains(mine) {
+                    theirs.to_owned()
+                } else {
+                    format!("{mine}\n\n{theirs}")
+                };
+                field.write(&mut self.mine, &both);
+            }
+        }
+    }
+
+    /// Nobody is there to choose.
+    fn settle_all(&mut self) {
+        for field in self.disputed.clone() {
+            self.settle(&field, Choice::Both);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Said {
+    #[default]
+    Nothing,
+    Saved,
+    Failed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Save,
+    Submit,
+    Skip,
+}
+
+enum Answer {
+    Stored(Judgement),
+    /// Refused: another window saved this one meanwhile.
+    Newer(Judgement),
+    Failed(String),
+}
+
+#[derive(Default)]
+pub struct State {
+    page: RefCell<Option<Page>>,
+    /// One that could not be saved when its screen was left.
+    lost: RefCell<Option<Page>>,
+    /// The id of the one that is being read.
+    opening: RefCell<Option<String>>,
+    timer: Timer,
+    /// A submit or a skip that waits for the save before it.
+    waiting: Timer,
+    /// Saves and reads that are not back yet.
+    open: Cell<usize>,
+    said: Cell<Said>,
+}
+
+impl State {
+    pub fn page<R>(&self, read: impl FnOnce(&Page) -> R) -> Option<R> {
+        self.page.borrow().as_ref().map(read)
+    }
+
+    /// It is on the screen, or on its way there.
+    pub fn has(&self, id: &str) -> bool {
+        self.page(|p| p.id == id) == Some(true) || self.opening.borrow().as_deref() == Some(id)
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.open.get() > 0
+    }
+
+    /// Texts of a screen that was left are not saved.
+    pub fn has_lost(&self) -> bool {
+        self.lost.borrow().is_some()
+    }
+
+    pub fn said(&self) -> Said {
+        self.said.get()
+    }
+}
+
+fn answer(source: &dyn Source, id: &str, sent: &Judgement, act: Act) -> Answer {
+    let written = match act {
+        Act::Save => source.save_judgement(id, sent),
+        Act::Submit => source.submit_ranking(id, sent),
+        // It writes no text: that goes first.
+        Act::Skip => source
+            .save_judgement(id, sent)
+            .and_then(|_| source.skip_ranking(id)),
+    };
+    match written {
+        Ok(stored) => Answer::Stored(stored),
+        Err(trouble) => match source.judge(id) {
+            Ok(now) if now.changed != sent.changed => Answer::Newer(now),
+            _ => Answer::Failed(trouble),
+        },
+    }
+}
+
+/// Reads it, and draws the letters when it is the first time. `then` when it is there.
+pub fn open(app: &App, id: String, then: impl FnOnce(&App) + Send + 'static) {
+    let state = &app.rank().keep;
+    state.said.set(Said::Nothing);
+    state.open.set(state.open.get() + 1);
+    state.opening.replace(Some(id.clone()));
+    app.look_after(
+        move |source| (source.judge(&id), id),
+        |app, (read, id)| {
+            let state = &app.rank().keep;
+            state.open.set(state.open.get() - 1);
+            // The screen was left meanwhile.
+            if state.opening.borrow_mut().take_if(|o| *o == id).is_none() {
+                return;
+            }
+            match read {
+                Ok(stored) => {
+                    let mut page = Page::new(id, stored);
+                    let mut lost = state.lost.borrow_mut();
+                    if let Some(kept) = lost.take_if(|l| l.id == page.id) {
+                        let theirs = std::mem::replace(&mut page, kept).stored;
+                        page.take(theirs);
+                    }
+                    drop(lost);
+                    let is_dirty = page.is_dirty();
+                    state.page.replace(Some(page));
+                    if is_dirty {
+                        save_in(app, PAUSE);
+                    }
+                    then(app);
+                }
+                Err(trouble) => super::failed(app, &trouble),
+            }
+        },
+    );
+}
+
+/// The owner changed something: it is saved when nothing more comes for a moment.
+pub fn change(app: &App, change: impl FnOnce(&mut Page)) {
+    let state = &app.rank().keep;
+    let is_dirty = {
+        let mut page = state.page.borrow_mut();
+        let Some(page) = page.as_mut() else { return };
+        change(page);
+        page.is_dirty()
+    };
+    if is_dirty {
+        state.said.set(Said::Nothing);
+        save_in(app, PAUSE);
+    }
+}
+
+/// The owner turns to something else: no text is written in any more.
+pub fn rest(app: &App) {
+    if let Some(page) = app.rank().keep.page.borrow_mut().as_mut() {
+        page.writing = None;
+    }
+}
+
+/// The benchmark is gone, and its ranking with it.
+pub fn forget(app: &App) {
+    let state = &app.rank().keep;
+    state.timer.stop();
+    state.waiting.stop();
+    state.opening.take();
+    state.page.take();
+}
+
+fn save_in(app: &App, pause: Duration) {
+    let this = app.clone();
+    let timer = &app.rank().keep.timer;
+    timer.start(TimerMode::SingleShot, pause, move || {
+        if this.rank().keep.page(Page::is_dirty) == Some(true) {
+            send(&this, Act::Save, |_| ());
+        }
+    });
+}
+
+/// `then` when it is stored.
+fn send(app: &App, act: Act, then: impl FnOnce(&App) + Send + 'static) {
+    let state = &app.rank().keep;
+    // One at a time: each needs what the one before it stored.
+    if state.is_busy() {
+        if act == Act::Save {
+            return save_in(app, PAUSE);
+        }
+        let this = app.clone();
+        let then = RefCell::new(Some(then));
+        let soon = Duration::from_millis(50);
+        state.waiting.start(TimerMode::SingleShot, soon, move || {
+            if let Some(then) = then.take() {
+                send(&this, act, then);
+            }
+        });
+        return;
+    }
+    let Some((id, sent)) = state.page(|p| (p.id.clone(), p.to_send())) else {
+        return;
+    };
+    state.timer.stop();
+    state.open.set(state.open.get() + 1);
+    let of = id.clone();
+    app.look_after(
+        move |source| answer(source, &id, &sent, act),
+        move |app, answer| {
+            let state = &app.rank().keep;
+            state.open.set(state.open.get() - 1);
+            // The screen was left meanwhile, and what was on it is saved by that.
+            if state.page(|p| p.id == of) == Some(true) {
+                answered(app, act, answer, then);
+            }
+        },
+    );
+}
+
+fn answered(app: &App, act: Act, answer: Answer, then: impl FnOnce(&App) + Send + 'static) {
+    let state = &app.rank().keep;
+    let with_page = |change: &dyn Fn(&mut Page)| {
+        if let Some(page) = state.page.borrow_mut().as_mut() {
+            change(page);
+        }
+    };
+    match answer {
+        Answer::Stored(stored) => {
+            with_page(&|page| page.saved(stored.clone()));
+            state.said.set(Said::Saved);
+            if state.page(Page::is_dirty) == Some(true) {
+                state.said.set(Said::Nothing);
+                save_in(app, PAUSE);
+            }
+            then(app);
+        }
+        Answer::Newer(theirs) => {
+            with_page(&|page| page.take(theirs.clone()));
+            match act {
+                Act::Save => save_in(app, Duration::ZERO),
+                Act::Skip => send(app, act, then),
+                // What is fixed now must be what the owner saw.
+                Act::Submit => app.kit().toast(if theirs.ranked.is_some() {
+                    "Another window submitted the ranking first."
+                } else {
+                    "Another window changed this ranking. Look at it and submit it again."
+                }),
+            }
+        }
+        Answer::Failed(trouble) => {
+            if state.said.replace(Said::Failed) != Said::Failed {
+                app.kit().error(&format!("Not saved: {trouble}"));
+            }
+            save_in(app, AGAIN);
+        }
+    }
+    super::draw(app);
+}
+
+/// Fixes the order. `then` when the names may show.
+pub fn submit(app: &App, then: impl FnOnce(&App) + Send + 'static) {
+    send(app, Act::Submit, then);
+}
+
+/// The names show without a ranking. `then` when they may.
+pub fn skip(app: &App, then: impl FnOnce(&App) + Send + 'static) {
+    send(app, Act::Skip, then);
+}
+
+/// What a look at the store brought.
+pub fn refreshed(app: &App, theirs: Option<&Judgement>) {
+    let state = &app.rank().keep;
+    // Of a save at work this may be the result.
+    if state.is_busy() {
+        return;
+    }
+    if let (Some(page), Some(theirs)) = (state.page.borrow_mut().as_mut(), theirs)
+        && theirs.changed > page.stored.changed
+    {
+        page.take(theirs.clone());
+    }
+}
+
+/// The screen is left, or the window goes: what is not saved is saved now, and of two texts both are kept.
+pub fn leave(app: &App) {
+    let state = &app.rank().keep;
+    state.timer.stop();
+    state.waiting.stop();
+    state.opening.take();
+    let Some(mut page) = state.page.take() else {
+        return;
+    };
+    page.settle_all();
+    if !page.is_dirty() {
+        return;
+    }
+    state.open.set(state.open.get() + 1);
+    app.look_after(
+        move |source| save_all(source, page),
+        |app, failed| {
+            let state = &app.rank().keep;
+            state.open.set(state.open.get() - 1);
+            if let Err(failed) = failed {
+                let (page, trouble) = *failed;
+                state.lost.replace(Some(page));
+                app.kit().error(&format!(
+                    "Your notes were not saved: {trouble} Open the ranking again to save them."
+                ));
+            }
+        },
+    );
+}
+
+fn save_all(source: &dyn Source, mut page: Page) -> Result<(), Box<(Page, String)>> {
+    for _ in 0..TRIES {
+        if !page.is_dirty() {
+            return Ok(());
+        }
+        match answer(source, &page.id, &page.to_send(), Act::Save) {
+            Answer::Stored(_) => return Ok(()),
+            Answer::Newer(theirs) => {
+                page.take(theirs);
+                page.settle_all();
+            }
+            Answer::Failed(trouble) => return Err(Box::new((page, trouble))),
+        }
+    }
+    Err(Box::new((page, "Another window keeps saving.".into())))
+}

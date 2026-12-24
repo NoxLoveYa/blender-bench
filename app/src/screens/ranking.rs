@@ -3,7 +3,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use bench::figures::{Averages, Counts, QUALITY_SHARE, Rank, averages, may_favour_own, ranking};
+use bench::figures::{
+    Averages, Counts, HumanRank, QUALITY_SHARE, Rank, averages, human_ranking, may_favour_own,
+    ranking,
+};
 use bench::{Experiment, PASSES, Review, ReviewState, Run, State as RunState, Version};
 use slint::{ComponentHandle as _, ModelRc, VecModel};
 
@@ -11,7 +14,7 @@ use super::{first_shot, runs, update};
 use crate::App;
 use crate::pictures::Want;
 use crate::reviews;
-use crate::ui::{Icons, MenuRow, RankRow, Ranking, ReviewNow};
+use crate::ui::{Icons, MenuRow, OwnRanking, RankRow, Ranking, ReviewNow};
 use crate::words::{self, duration, money, number, version_then};
 
 /// Where there is no number.
@@ -45,6 +48,7 @@ pub fn connect(app: &App) {
     let this = app.clone();
     global.on_shared(move |percent| {
         this.ranking().share.set(percent.round() / 100.0);
+        this.remember(this.last_quality(), &percent.round().to_string());
         draw(&this);
     });
     let this = app.clone();
@@ -80,7 +84,11 @@ pub fn connect(app: &App) {
 /// Another benchmark is open now.
 pub fn opened(app: &App) {
     app.ranking().picked.replace(None);
-    app.ranking().share.set(QUALITY_SHARE);
+    // As it was left, here or in another window.
+    let share = app.last_quality().get().parse::<f32>().ok();
+    let share = share.filter(|s| (0.0..=100.0).contains(s));
+    let share = share.map_or(QUALITY_SHARE, |percent| percent / 100.0);
+    app.ranking().share.set(share);
     // Its rows are others: nothing glides.
     app.ranking().rows.set_vec(Vec::new());
     app.window().global::<Ranking>().set_at(0.0);
@@ -98,6 +106,55 @@ pub fn chosen<'a>(app: &App, experiment: &'a Experiment) -> Option<&'a Review> {
     finished(experiment)
         .find(|r| Some(&r.id) == picked.as_ref())
         .or_else(|| reviews::newest(experiment))
+}
+
+/// The user's own ranking, once it is submitted.
+fn own_ranks(experiment: &Experiment) -> Vec<HumanRank> {
+    let judgement = experiment.judgement.as_ref();
+    let submitted = judgement.filter(|j| j.ranked.is_some());
+    submitted.map_or_else(Vec::new, |j| human_ranking(experiment, j))
+}
+
+fn title_of<'a>(experiment: &'a Experiment, id: &str) -> &'a str {
+    let mut versions = experiment.versions.iter();
+    let version = versions.find(|v| v.id == id);
+    version.map_or("", |v| v.title.as_str())
+}
+
+/// For the list: "You prefer Opus".
+pub fn own_outcome(experiment: &Experiment) -> Option<String> {
+    let verdict = words::own_verdict(&own_ranks(experiment), |id| title_of(experiment, id));
+    (!verdict.is_empty()).then_some(verdict)
+}
+
+/// What the user came to, and whether the review that counts says the same.
+fn own(
+    experiment: &Experiment,
+    own: &[HumanRank],
+    review: Option<(&Review, &[Rank])>,
+) -> OwnRanking {
+    let (Some(judgement), Some(first)) = (&experiment.judgement, own.first()) else {
+        return OwnRanking::default();
+    };
+    let title = |id: &str| title_of(experiment, id);
+    let mut text = words::own_result(judgement.blind, first.wins);
+    if let Some((review, ranks)) = review.filter(|(_, ranks)| ranks.len() > 1) {
+        let best: Vec<_> = ranks[..reviews::leaders(ranks)].iter().collect();
+        let mine: Vec<_> = own.iter().filter(|r| r.place == 1).collect();
+        let is_same = best.len() == mine.len()
+            && best
+                .iter()
+                .all(|b| mine.iter().any(|m| m.version == b.version));
+        let best: Vec<_> = best.iter().map(|r| title(&r.version)).collect();
+        let reviewer = words::model(&review.reviewer.model);
+        text = format!("{text} {}", words::agreement(is_same, &best, reviewer));
+    }
+    OwnRanking {
+        there: true,
+        title: words::own_verdict(own, title).into(),
+        text: text.into(),
+        overall: judgement.overall.trim().into(),
+    }
 }
 
 /// The run that stands for a version: its best result, else the first one, else any run.
@@ -161,15 +218,13 @@ pub fn draw(app: &App) {
         let review = chosen(app, experiment);
         let ranks = review.map_or_else(Vec::new, |r| ranking(experiment, r, share));
         let running = data.is_running(&experiment.id);
-        global.set_now(now(app, &icons, experiment, running, !ranks.is_empty()));
+        let mine = own_ranks(experiment);
+        let placed = !ranks.is_empty() || !mine.is_empty();
+        global.set_now(now(app, &icons, experiment, running, placed));
         global.set_ranked(!ranks.is_empty());
-        let title = |id: &str| {
-            let mut versions = experiment.versions.iter();
-            versions
-                .find(|v| v.id == id)
-                .map_or("", |v| v.title.as_str())
-        };
-        let (verdict, line) = words::verdict(&ranks, title);
+        global.set_placed(placed);
+        global.set_own(own(experiment, &mine, review.map(|r| (r, &ranks[..]))));
+        let (verdict, line) = words::verdict(&ranks, |id| title_of(experiment, id));
         global.set_verdict(verdict.into());
         global.set_verdict_line(line.into());
         global.set_share((share * 100.0).round());
@@ -196,17 +251,40 @@ pub fn draw(app: &App) {
         let leaders = reviews::leaders(&ranks);
         let row = |(i, version): (usize, &Version)| {
             let at = ranks.iter().position(|r| r.version == version.id);
+            // Alone it gives the order.
+            let of_mine = mine.iter().position(|r| r.version == version.id);
+            let place = of_mine.map(|at| mine[at].place);
             let of = best(experiment, review, &version.id);
             let shown = want(app, experiment, of)
                 .and_then(|w| app.picture(&w))
                 .unwrap_or_default();
             let row = RankRow {
-                at: at.unwrap_or(i) as i32,
+                at: at.or(of_mine.filter(|_| ranks.is_empty())).unwrap_or(i) as i32,
                 picture: shown.image,
                 ground: shown.ground,
+                place: place.map_or(String::new(), |p| p.to_string()).into(),
+                leads: place == Some(1),
+                own: place
+                    .map_or(NONE.into(), |p| words::place(p as usize))
+                    .into(),
+                wins: of_mine
+                    .map_or(String::new(), |at| {
+                        format!("{} %", words::whole(mine[at].wins))
+                    })
+                    .into(),
                 ..averages_row(version, &averages(experiment, &version.id))
             };
-            let Some(at) = at else { return row };
+            let Some(at) = at else {
+                return if ranks.is_empty() {
+                    row
+                } else {
+                    RankRow {
+                        place: "".into(),
+                        leads: false,
+                        ..row
+                    }
+                };
+            };
             ranked(row, &ranks[at], places[at], at < leaders, share)
         };
         let rows = experiment.versions.iter().enumerate().map(row).collect();
@@ -257,11 +335,11 @@ fn now(
     icons: &Icons,
     experiment: &Experiment,
     running: bool,
-    is_ranked: bool,
+    is_placed: bool,
 ) -> ReviewNow {
     let is_built = Counts::of(experiment).is_finished();
     let Some(review) = reviews::pending(experiment) else {
-        if is_ranked {
+        if is_placed {
             return ReviewNow::default();
         }
         let (title, text) = words::no_review(is_built);

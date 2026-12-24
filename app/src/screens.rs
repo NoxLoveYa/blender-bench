@@ -4,6 +4,7 @@ pub mod compare;
 pub mod home;
 pub mod menu;
 pub mod new;
+pub mod rank;
 pub mod ranking;
 pub mod review;
 pub mod runs;

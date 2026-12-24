@@ -11,10 +11,12 @@ const WINDOW: &str = "--window";
 /// The one that window shows; `--screen` says how.
 const BENCHMARK: &str = "--benchmark";
 const SCREEN: &str = "--screen";
-const SCREENS: [(&str, Screen); 4] = [
+const SCREENS: [(&str, Screen); 5] = [
     ("compare", Screen::Compare),
     ("runs", Screen::Runs),
     ("ranking", Screen::Ranking),
+    // The user's own.
+    ("rank", Screen::Rank),
     // Its name before there were reviews; the averages are still there.
     ("averages", Screen::Ranking),
 ];
@@ -54,7 +56,7 @@ impl Args {
                     let known = SCREENS.iter().find(|(known, _)| *known == name);
                     read.screen = known.map(|(_, screen)| *screen);
                     if known.is_none() {
-                        trouble = Some(format!("{SCREEN} is compare, runs or ranking."));
+                        trouble = Some(format!("{SCREEN} is compare, runs, ranking or rank."));
                     }
                 }
                 other => trouble = Some(format!("The app does not know \"{other}\".")),
@@ -108,6 +110,7 @@ mod tests {
         // What one window passes on, the next one understands.
         assert_eq!(Args::read(args.write()), (asked, None));
         assert!(read("--benchmark x").0.window);
+        assert_eq!(read("--screen rank").0.screen, Some(Screen::Rank));
         for bad in [
             "--window --benchmark",
             "--window --screen front",

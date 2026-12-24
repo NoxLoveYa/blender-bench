@@ -1,0 +1,61 @@
+import { Button, ButtonKind, H2, PageScreen, Progress, Soft, Tokens } from "@nuk/nuk.slint";
+import { Benchmark, Nav, Screen } from "../state.slint";
+import { BenchmarkHead } from "head.slint";
+
+// In place of what would tell who made a result, until the user has ranked: how far it is, and the way to the ranking.
+export component HiddenScreen inherits PageScreen {
+    entered => { head.focus-back(); }
+
+    head := BenchmarkHead { page: true; }
+
+    VerticalLayout {
+        vertical-stretch: 1;
+        alignment: start;
+        padding-top: Tokens.low ? 48px : 96px;
+
+        HorizontalLayout {
+            alignment: center;
+
+            VerticalLayout {
+                width: 520px;
+                spacing: 8px;
+
+                H2 {
+                    horizontal-alignment: center;
+                    text: Benchmark.hidden-title;
+                    wrap: word-wrap;
+                    accessible-live-region: AccessibleLiveness.polite;
+                }
+
+                Soft {
+                    horizontal-alignment: center;
+                    text: Benchmark.hidden-text;
+                    wrap: word-wrap;
+                }
+
+                if !Benchmark.rankable: VerticalLayout {
+                    padding-top: 24px;
+                    padding-left: 60px;
+                    padding-right: 60px;
+
+                    Progress {
+                        value: Benchmark.hidden-share;
+                        label: Benchmark.hidden-count;
+                        text: Benchmark.hidden-now;
+                    }
+                }
+
+                if Benchmark.rankable: HorizontalLayout {
+                    padding-top: 20px;
+                    alignment: center;
+
+                    Button {
+                        text: "Rank the results";
+                        kind: ButtonKind.main;
+                        clicked => { Nav.go(Screen.rank); }
+                    }
+                }
+            }
+        }
+    }
+}

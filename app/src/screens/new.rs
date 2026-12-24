@@ -14,6 +14,9 @@ use crate::ui::{CaseItem, New, Screen, VersionItem};
 use crate::words;
 use bench::figures::longest_minutes;
 
+/// As the choice is remembered.
+const FIRST: &str = "first";
+
 #[derive(Default)]
 pub struct State {
     cases: Rc<VecModel<CaseItem>>,
@@ -33,6 +36,8 @@ struct Form {
     /// Until the user writes one, it follows the choices.
     title: Option<String>,
     review: Reviewing,
+    /// The results stay hidden until the user ranked them.
+    human_first: bool,
 }
 
 impl Default for Form {
@@ -44,6 +49,7 @@ impl Default for Form {
             parallel: 2,
             title: None,
             review: Reviewing::default(),
+            human_first: false,
         }
     }
 }
@@ -87,6 +93,11 @@ pub fn connect(app: &App) {
         review::remember(&this, this.form().form.borrow().review.clone());
     });
     let this = app.clone();
+    new.on_own_picked(move |i| {
+        change(&this, |form| form.human_first = i == 1);
+        this.remember(this.last_first(), if i == 1 { FIRST } else { "later" });
+    });
+    let this = app.clone();
     new.on_started(move || start(&this));
     let this = app.clone();
     new.on_folder_asked(move || this.open_cases_folder());
@@ -104,10 +115,14 @@ fn change(app: &App, change: impl FnOnce(&mut Form)) {
     draw(app);
 }
 
-/// The choices of the last visit stay; the lists are read again, for a case that was added since. The reviewer is the
-/// one chosen last in any window.
+/// The choices of the last visit stay; the lists are read again, for a case that was added since. The reviewer and when
+/// the user ranks are those chosen last in any window.
 pub fn entered(app: &App) {
-    app.form().form.borrow_mut().review = app.last_reviewer().get();
+    {
+        let mut form = app.form().form.borrow_mut();
+        form.review = app.last_reviewer().get();
+        form.human_first = app.last_first().get() == FIRST;
+    }
     app.read_choices(None);
 }
 
@@ -170,6 +185,9 @@ pub fn draw(app: &App) {
             .collect();
         review::choice(&form.review, &chosen, true)
     }));
+
+    new.set_own(i32::from(form.human_first));
+    new.set_own_line(words::when_to_rank(form.human_first).into());
 
     let (at, minutes) = app.data(|data| {
         let at = data.cases.iter().position(|c| c.id == form.case);
@@ -271,7 +289,7 @@ fn start(app: &App) {
             parallel: form.parallel,
             by: String::new(),
             review: (!form.review.off).then(|| form.review.reviewer.clone()),
-            human_first: false,
+            human_first: form.human_first,
         }
     };
     app.form().starting.set(true);

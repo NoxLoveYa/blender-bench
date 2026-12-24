@@ -14,9 +14,9 @@ use slint::{ComponentHandle as _, Timer, TimerMode};
 use crate::args::Args;
 use crate::jobs::{Done, Jobs, Tasks};
 use crate::pictures::{Cache, Loaded, Shown, Want};
-use crate::preferences::LastReviewer;
+use crate::preferences::{Last, LastReviewer};
 use crate::reviews;
-use crate::screens::{compare, home, menu, new, ranking, review, runs, version};
+use crate::screens::{compare, home, menu, new, rank, ranking, review, runs, version};
 use crate::source::Source;
 use crate::ui::{Answer, Benchmark, Home, MainWindow, Nav, Question, Screen, Shell};
 use crate::watch::{News, Watch};
@@ -106,8 +106,13 @@ struct Inner {
     runs: runs::State,
     compare: compare::State,
     ranking: ranking::State,
+    rank: rank::State,
     review: review::State,
     last_reviewer: LastReviewer,
+    /// "first" when a new benchmark waits for the blind ranking of the user.
+    last_first: Last,
+    /// How much quality counts, in percent.
+    last_quality: Last,
     menu: menu::State,
 }
 
@@ -141,8 +146,11 @@ impl App {
             runs: runs::State::default(),
             compare: compare::State::default(),
             ranking: ranking::State::default(),
+            rank: rank::State::default(),
             review: review::State::default(),
             last_reviewer: LastReviewer::default(),
+            last_first: Last::default(),
+            last_quality: Last::default(),
             menu: menu::State::default(),
         }));
         CURRENT.set(Some(app.clone()));
@@ -153,6 +161,7 @@ impl App {
         runs::connect(&app);
         compare::connect(&app);
         ranking::connect(&app);
+        rank::connect(&app);
         review::connect(&app);
         menu::connect(&app);
         app.refresh();
@@ -247,12 +256,24 @@ impl App {
         &self.0.ranking
     }
 
+    pub fn rank(&self) -> &rank::State {
+        &self.0.rank
+    }
+
     pub fn review(&self) -> &review::State {
         &self.0.review
     }
 
     pub fn last_reviewer(&self) -> &LastReviewer {
         &self.0.last_reviewer
+    }
+
+    pub fn last_first(&self) -> &Last {
+        &self.0.last_first
+    }
+
+    pub fn last_quality(&self) -> &Last {
+        &self.0.last_quality
     }
 
     pub fn menu(&self) -> &menu::State {
@@ -285,7 +306,7 @@ impl App {
 
     /// Looks at every benchmark on disk, after `work`, and goes on with `then` when the window shows what is new. All
     /// looks are made on one thread, so none brings back what an earlier one saw.
-    fn look_after<T: Send + 'static>(
+    pub fn look_after<T: Send + 'static>(
         &self,
         work: impl FnOnce(&dyn Source) -> T + Send + 'static,
         then: impl FnOnce(&App, T) + Send + 'static,
@@ -397,10 +418,8 @@ impl App {
     fn close(&self, title: &str) {
         self.0.data.borrow_mut().open = None;
         self.window().global::<crate::ui::Details>().set_open(false);
-        if matches!(
-            self.screen(),
-            Screen::Compare | Screen::Runs | Screen::Ranking
-        ) {
+        rank::gone(self);
+        if shows_one(self.screen()) {
             self.go(Screen::Home);
             self.kit()
                 .toast(&format!("\"{title}\" is not there any more."));
@@ -428,9 +447,10 @@ impl App {
         }
     }
 
-    /// Before the process ends: what the user asked a benchmark to do is still done.
+    /// Before the process ends: what the user asked a benchmark to do is still done, and what they wrote is saved.
     pub fn finish(&self) {
-        while self.data(|d| !d.changing.is_empty()) {
+        rank::left(self);
+        while self.data(|d| !d.changing.is_empty()) || rank::is_saving(self) {
             let Some(done) = self.0.jobs.wait_done() else {
                 break;
             };
@@ -461,6 +481,7 @@ impl App {
             Screen::Compare => compare::draw_tiles(self),
             Screen::Runs => runs::draw(self),
             Screen::Ranking => ranking::draw(self),
+            Screen::Rank => rank::draw_tiles(self),
             _ => {}
         }
         runs::redraw_details(self);
@@ -469,6 +490,9 @@ impl App {
     // ---- Screens ----
 
     pub fn go(&self, screen: Screen) {
+        if self.screen() == Screen::Rank && screen != Screen::Rank {
+            rank::left(self);
+        }
         match screen {
             Screen::Home => self.refresh(),
             Screen::New => new::entered(self),
@@ -479,17 +503,15 @@ impl App {
         self.window().global::<Nav>().set_screen(screen);
     }
 
-    /// Shows this experiment: its results, or its runs while there are none.
+    /// Shows this experiment: its results, or its runs while there are none. One that waits for a blind ranking opens
+    /// with that.
     pub fn open(&self, id: &str) {
-        let has_results = self.data(|d| d.experiment(id).is_some_and(|e| Counts::of(e).done > 0));
-        self.open_at(
-            id,
-            if has_results {
-                Screen::Compare
-            } else {
-                Screen::Runs
-            },
-        );
+        let screen = self.data(|d| match d.experiment(id) {
+            Some(e) if e.hides_names() && rank::is_ready(e) => Screen::Rank,
+            Some(e) if Counts::of(e).done > 0 => Screen::Compare,
+            _ => Screen::Runs,
+        });
+        self.open_at(id, screen);
     }
 
     pub fn open_at(&self, id: &str, screen: Screen) {
@@ -501,6 +523,7 @@ impl App {
             compare::opened(self);
             runs::opened(self);
             ranking::opened(self);
+            rank::opened(self);
         }
         self.go(screen);
     }
@@ -545,14 +568,18 @@ impl App {
     /// Another window with what this one shows.
     pub fn open_this_in_a_window(&self) {
         let screen = self.screen();
-        let shows_one = matches!(screen, Screen::Compare | Screen::Runs | Screen::Ranking);
+        let shows_one = shows_one(screen);
         let open = self.data(|d| d.open.clone()).filter(|_| shows_one);
         self.open_window(open, shows_one.then_some(screen));
     }
 
     fn back(&self) {
-        if self.screen() != Screen::Home && self.screen() != Screen::Settings {
-            self.go(Screen::Home);
+        match self.screen() {
+            Screen::Home | Screen::Settings => {}
+            Screen::Rank if rank::back(self) => {}
+            // Its other screens tell nothing while it is hidden.
+            Screen::Rank if self.data(|d| d.revealed().is_some()) => self.go(Screen::Ranking),
+            _ => self.go(Screen::Home),
         }
     }
 
@@ -565,6 +592,7 @@ impl App {
             Screen::Compare => compare::draw(self),
             Screen::Runs => runs::redraw(self),
             Screen::Ranking => ranking::redraw(self),
+            Screen::Rank => rank::redraw(self),
             Screen::Settings => {}
         }
     }
@@ -583,10 +611,19 @@ impl App {
             benchmark.set_changing(data.changing.contains(&experiment.id));
             benchmark.set_unfinished(reviews::is_unfinished(experiment));
             benchmark.set_reviewed(reviews::newest(experiment).is_some());
+            rank::draw_hidden(self, experiment, running);
         });
     }
 
     // ---- What the user asks for ----
+
+    /// A choice for the next time, also in other windows.
+    pub fn remember(&self, last: &Last, text: &str) {
+        if let Err(e) = last.set(text) {
+            self.kit()
+                .error(&format!("Your choice was not saved for the next time: {e}"));
+        }
+    }
 
     pub fn ask(&self, words: &Ask, answered: impl FnOnce(&App, Answer) + 'static) {
         let window = self.window();
@@ -721,6 +758,8 @@ impl App {
 
     /// Ends the app. While benchmarks run it asks what becomes of them; `show` brings the window up for that.
     pub fn quit(&self, show: impl FnOnce(&MainWindow) + Send + 'static) {
+        // Its save is on its way before the look below.
+        rank::left(self);
         self.look_after(
             |_| (),
             move |app, ()| {
@@ -728,10 +767,23 @@ impl App {
                     let running = d.running.iter().filter_map(|id| d.experiment(id));
                     running.map(|e| e.by.clone()).collect::<Vec<_>>()
                 });
-                if owners.is_empty() {
+                let has_lost = rank::has_lost(app);
+                if owners.is_empty() && !has_lost {
                     return end();
                 }
                 show(&app.window());
+                // It read the ranking away.
+                app.draw();
+                if has_lost {
+                    let ask = Ask {
+                        title: "Quit without saving your notes?",
+                        text: "The last changes of your ranking and notes could not be saved.",
+                        main: "Quit",
+                        cancel: "Cancel",
+                        ..Ask::default()
+                    };
+                    return app.ask(&ask, |_, _| end());
+                }
                 let one = owners.len() == 1;
                 let ask = Ask {
                     title: if one {
@@ -786,6 +838,14 @@ impl App {
 fn look(watch: &Mutex<Watch>, source: &dyn Source, all: bool) -> Option<bench::Result<News>> {
     let mut watch = watch.lock().unwrap_or_else(|e| e.into_inner());
     watch.look(source, all)
+}
+
+/// It is about the open benchmark.
+fn shows_one(screen: Screen) -> bool {
+    matches!(
+        screen,
+        Screen::Compare | Screen::Runs | Screen::Ranking | Screen::Rank
+    )
 }
 
 fn end() {

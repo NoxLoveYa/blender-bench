@@ -1,6 +1,6 @@
 //! What people read: times, money, names and states in words.
 
-use bench::figures::{Counts, Rank};
+use bench::figures::{Counts, HumanRank, Rank};
 use bench::{
     Experiment, Outcome, PASSES, Review, ReviewState, Reviewer, Skills, State, Version, View,
 };
@@ -133,6 +133,9 @@ pub fn other_case(experiment: &Experiment) -> Option<&str> {
 
 /// Under the title of an open benchmark: whose it is, how far it is, and why it does not go on.
 pub fn benchmark_line(experiment: &Experiment, running: bool) -> String {
+    if experiment.hides_names() {
+        return hidden_line(experiment, running);
+    }
     let counts = Counts::of(experiment);
     let (case, by) = (other_case(experiment).unwrap_or_default(), by(experiment));
     let parts = [case, &by, &progress(counts)];
@@ -198,6 +201,154 @@ pub fn quit(owners: &[String]) -> String {
     format!(
         "{goes_on} in the background without this app.{whose} {lost} builds at work are lost and start over later."
     )
+}
+
+// ---- The user's own ranking ----
+
+/// "1st"
+pub fn place(number: usize) -> String {
+    let end = match (number % 10, number % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{number}{end}")
+}
+
+/// What the choice of a new benchmark means.
+pub fn when_to_rank(first: bool) -> &'static str {
+    if first {
+        "It waits for you: names, times and costs stay hidden until you have ranked the results."
+    } else {
+        "It finishes without you. Rank the results and write notes whenever you like."
+    }
+}
+
+/// What a submit means. `left`: so many results have no place.
+pub fn submit(left: usize) -> String {
+    let left = match left {
+        0 => "",
+        1 => "The result without a place counts as last. ",
+        _ => "The results without a place share the last one. ",
+    };
+    format!("{left}The order cannot change afterwards. You can still write and change your notes.")
+}
+
+/// What this ranking is worth.
+pub fn own_kind(is_blind: bool, is_submitted: bool) -> &'static str {
+    match (is_blind, is_submitted) {
+        (true, false) => "Your blind ranking",
+        (true, true) => "Your blind ranking, submitted",
+        (false, false) => "Your ranking, counts as not blind",
+        (false, true) => "Your ranking, submitted, not blind",
+    }
+}
+
+pub fn disputed(notes: usize) -> String {
+    match notes {
+        1 => "Another window changed a note you wrote".into(),
+        n => format!("Another window changed {n} notes you wrote"),
+    }
+}
+
+/// "1st, wins 83 %"
+pub fn own_standing(place: u32, wins: f64) -> String {
+    format!("{}, wins {} %", self::place(place as usize), whole(wins))
+}
+
+/// Why there is nothing to rank, a title and a text.
+pub fn nothing_to_rank(counts: Counts) -> (&'static str, String) {
+    if counts.is_finished() {
+        (
+            "There is nothing to rank",
+            "No build of this benchmark has a result.".into(),
+        )
+    } else {
+        (
+            "You can rank once every build has ended",
+            progress(counts) + ".",
+        )
+    }
+}
+
+/// In place of everything that could tell who made a result, a title and a text.
+pub fn hidden(experiment: &Experiment, running: bool) -> (&'static str, &'static str) {
+    let counts = Counts::of(experiment);
+    if counts.is_finished() && counts.done > 0 {
+        (
+            "Ready for your ranking",
+            "Every result has a letter. You see which version made it, its time and its cost once you have ranked.",
+        )
+    } else if counts.is_finished() {
+        (
+            "There is nothing to rank",
+            "No build of this benchmark has a result.",
+        )
+    } else if running {
+        (
+            "The results stay hidden until you have ranked them",
+            "Once every build has ended you rank them here, without knowing which version made which.",
+        )
+    } else {
+        (
+            "The benchmark is not finished",
+            "Continue it. Once every build has ended you rank the results here, without knowing which version made which.",
+        )
+    }
+}
+
+/// Under the title of a benchmark whose results are hidden: nothing here names a version.
+fn hidden_line(experiment: &Experiment, running: bool) -> String {
+    let counts = Counts::of(experiment);
+    let (case, by) = (other_case(experiment).unwrap_or_default(), by(experiment));
+    let parts = [case, &by, &progress(counts)];
+    let parts: Vec<_> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+    let line = capital(&parts.join(", "));
+    let review = match (reviews::pending(experiment), reviews::newest(experiment)) {
+        (Some(_), _) if running && counts.is_finished() => "An AI review is under way.",
+        (None, Some(_)) => "The AI review is done, shown after your ranking.",
+        _ if counts.building > 0 => return format!("{line}, {} building", counts.building),
+        _ => return line,
+    };
+    format!("{line}. {review}")
+}
+
+/// The best one by the user's own ranking: "You prefer Opus". Several can share the first place.
+pub fn own_verdict<'a>(ranks: &[HumanRank], title: impl Fn(&str) -> &'a str) -> String {
+    let best = ranks.iter().filter(|r| r.place == 1);
+    let best: Vec<_> = best.map(|r| title(&r.version)).collect();
+    match best.as_slice() {
+        [] => String::new(),
+        [one] => format!("You prefer {one}"),
+        more => format!("You like {} the same", list(more.iter().copied())),
+    }
+}
+
+/// "Blind. The best won 83 % of its comparisons."
+pub fn own_result(is_blind: bool, wins: f64) -> String {
+    let kind = if is_blind {
+        "Ranked blind"
+    } else {
+        "Ranked, not blind"
+    };
+    format!("{kind}. The best won {} % of its comparisons.", whole(wins))
+}
+
+/// Of a run in the user's order: "You put it 2nd of 6."
+pub fn own_place(place: usize, of: usize) -> String {
+    format!("You put it {} of {of}.", self::place(place))
+}
+
+/// Whether the user and the review name the same best version. `best` are the titles the review leads with.
+pub fn agreement(is_same: bool, best: &[&str], reviewer: &str) -> String {
+    let best_ones = list(best.iter().copied());
+    match (is_same, best.len()) {
+        (true, _) => format!("{reviewer} agrees with you about the best."),
+        (false, 1) => format!("{reviewer} disagrees: it puts {best_ones} first."),
+        _ => format!("{reviewer} finds {best_ones} too close to call."),
+    }
 }
 
 // ---- Reviews ----

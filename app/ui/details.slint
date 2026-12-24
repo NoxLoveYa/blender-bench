@@ -1,4 +1,4 @@
-import { Chips, Dialog, Ground, H1, Label, ReadText, ScrollArea, Soft, Tokens, Words } from "@nuk/nuk.slint";
+import { Button, Chips, Dialog, Ground, H1, Label, ReadText, ScrollArea, Soft, Tokens, Words } from "@nuk/nuk.slint";
 import { Details, QualityMark } from "state.slint";
 import { Shot } from "shot.slint";
 
@@ -150,10 +150,43 @@ export component DetailsDialog inherits Dialog {
                         }
                     }
 
+                    if Details.own-action != "": VerticalLayout {
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            height: 32px;
+
+                            Words {
+                                horizontal-stretch: 1;
+                                text: "Your notes";
+                                font-weight: Tokens.weight-title;
+                            }
+
+                            Button {
+                                text: Details.own-action;
+                                small: true;
+                                on: Ground.pop;
+                                clicked => { Details.own-asked(); }
+                            }
+                        }
+
+                        if Details.own-line != "": Soft { text: Details.own-line; }
+
+                        if Details.own-better != "": Soft {
+                            text: "Better: " + Details.own-better;
+                            wrap: word-wrap;
+                        }
+
+                        if Details.own-worse != "": Soft {
+                            text: "Worse: " + Details.own-worse;
+                            wrap: word-wrap;
+                        }
+                    }
+
                     VerticalLayout {
                         spacing: 8px;
 
-                        if Details.scored: Words {
+                        if Details.scored || Details.own-action != "": Words {
                             text: "The build";
                             font-weight: Tokens.weight-title;
                         }

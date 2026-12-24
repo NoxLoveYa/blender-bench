@@ -2,7 +2,7 @@ import { Choice, MenuRow, Pick } from "@nuk/nuk.slint";
 
 // What Rust and the screens share. Rust writes it; the screens only call.
 
-export enum Screen { home, new, compare, runs, ranking, settings }
+export enum Screen { home, new, compare, runs, ranking, rank, settings }
 
 export global Nav {
     in-out property <Screen> screen;
@@ -34,6 +34,8 @@ export struct HomeRow {
     // What the review came to, in place of the bar; "" without one.
     outcome: string,
     when: string,
+    // It waits for the blind ranking of the user.
+    ready: bool,
     // One result of each of the first versions.
     pictures: int,
     first: image,
@@ -51,6 +53,8 @@ export global Home {
     in-out property <int> current: -1;
     in-out property <length> at;
     callback opened(int);
+    // "Rank the results"
+    callback ranked(int);
     callback retried();
     // The place of one picture, in pixels of the screen.
     callback sized(int, int);
@@ -106,6 +110,10 @@ export global New {
     in property <bool> ready;
     in property <string> why-not;
     in property <ReviewerChoice> review;
+    // When the user ranks: 0 later, 1 first and blind.
+    in property <int> own;
+    in property <string> own-line;
+    callback own-picked(int);
     callback reviewer-picked(int);
     callback reviewer-effort-picked(int);
     callback case-picked(int);
@@ -149,6 +157,19 @@ export global Benchmark {
     in property <bool> reviewed;
     // It is being started or stopped.
     in property <bool> changing;
+    // Nobody is to be told who made which result: it waits for the blind ranking of the user.
+    in property <bool> hidden;
+    // Every build ended, and there is something to rank.
+    in property <bool> rankable;
+    // What stands in place of what is hidden.
+    in property <string> hidden-title;
+    in property <string> hidden-text;
+    in property <float> hidden-share;
+    // "7 of 9 done", "2 building"
+    in property <string> hidden-count;
+    in property <string> hidden-now;
+    // The way to the user's own ranking, once nothing is hidden: "Rank yourself".
+    in property <string> own;
     callback stopped();
     callback continued();
 }
@@ -204,6 +225,12 @@ export global Details {
     in property <[string]> notes;
     in property <string> text;
     in property <string> outside;
+    // What the user wrote on it, and the way to write: "Edit your notes". "" when there is nothing to rank.
+    in property <string> own-action;
+    in property <string> own-line;
+    in property <string> own-better;
+    in property <string> own-worse;
+    callback own-asked();
     callback sized(int, int);
     callback sibling-picked(int);
     callback closed();
@@ -266,6 +293,18 @@ export struct RankRow {
     // The two parts of the score, together at most 1.
     by-quality: float,
     by-speed: float,
+    // In the user's own ranking: "1st", "83 %".
+    own: string,
+    wins: string,
+}
+
+// The user's own ranking, beside the review.
+export struct OwnRanking {
+    there: bool,
+    title: string,
+    text: string,
+    // The note on the whole comparison.
+    overall: string,
 }
 
 // The review that is not there yet.
@@ -287,6 +326,9 @@ export struct ReviewNow {
 export global Ranking {
     in property <[RankRow]> rows;
     in property <bool> ranked;
+    // The versions have places, by a review or by the user.
+    in property <bool> placed;
+    in property <OwnRanking> own;
     in property <ReviewNow> now;
     in property <string> verdict;
     in property <string> verdict-line;
@@ -302,6 +344,123 @@ export global Ranking {
     callback review-picked(int);
     callback clicked(int);
     callback sized(int, int);
+}
+
+// One note as it stands in this window.
+export struct NoteText {
+    text: string,
+    // Another window changed it too: its text, until the user chooses.
+    disputed: bool,
+    theirs: string,
+}
+
+// A result in the ranking of the user. Until the names show, only its letter tells it.
+export struct RankTile {
+    // Its place among the letters.
+    index: int,
+    letter: string,
+    name: string,
+    // "Run 2"; "" as long as the name.
+    run: string,
+    // "1st"; "" without a place.
+    place: string,
+    better: NoteText,
+    worse: NoteText,
+    noted: bool,
+    picture: image,
+    ground: color,
+}
+
+// A letter in the order of the user, the best first; then those without a place.
+export struct OrderLetter {
+    index: int,
+    letter: string,
+    // The first of its place has the number before it.
+    number: string,
+    starts: bool,
+    placed: bool,
+    shown: bool,
+}
+
+// The notes on a version as a whole, beside its builds.
+export struct VersionNotes {
+    title: string,
+    line: string,
+    // "1st, wins 83 %"
+    standing: string,
+    better: NoteText,
+    worse: NoteText,
+    builds: [RankTile],
+}
+
+export enum RankView { all, one, two, versions }
+
+export enum RankPicture { tile, reference, large, build }
+
+export enum Note { better, worse, version-better, version-worse, overall }
+
+export enum Keep { mine, theirs, both }
+
+// The user's own ranking and notes.
+export global Rank {
+    in property <bool> loaded;
+    // Why there is nothing to rank.
+    in property <string> trouble;
+    in property <string> trouble-text;
+    in property <RankView> view;
+    in property <string> sub;
+    // The line needs the user.
+    in property <bool> alert;
+    in property <string> action;
+    in property <[RankTile]> tiles;
+    in property <[RankTile]> large;
+    in property <[OrderLetter]> letters;
+    in property <[VersionNotes]> versions;
+    in property <NoteText> overall;
+    in property <bool> has-reference;
+    in property <image> reference;
+    in property <color> reference-ground;
+    in property <string> reference-line;
+    in property <[Choice]> angles;
+    in property <int> angle;
+    in property <int> frame;
+    in property <string> degrees;
+    // The letters have their names.
+    in property <bool> named;
+    // The names may be shown and hidden here: nothing is blind.
+    in property <bool> open;
+    // The order is not submitted yet.
+    in property <bool> editable;
+    in property <bool> has-order;
+    in property <bool> can-undo;
+    // What a click gives a result without a place: "Favourite", "2nd place". And the place it can share: "Tie with B".
+    in property <string> next;
+    in property <string> tie;
+    in property <[MenuRow]> moves;
+    // Another window has another order: "1st B, 2nd A".
+    in property <string> their-order;
+    in-out property <length> at;
+    in-out property <length> versions-at;
+    callback sized(RankPicture, int, int);
+    callback turned(int);
+    callback angle-picked(int);
+    callback view-picked(RankView);
+    // Large, by its place among the letters.
+    callback opened(int);
+    // A key the screen got: a letter, a number or an arrow. False: it does nothing.
+    callback key(string) -> bool;
+    callback placed(int);
+    callback tied(int);
+    callback moves-asked(int);
+    callback move-picked(int);
+    callback undone();
+    callback order-settled(Keep);
+    callback typed(Note, int, string);
+    callback settled(Note, int, Keep);
+    callback names-toggled(bool);
+    callback action-clicked();
+    callback submitted();
+    callback skipped();
 }
 
 export global Preferences {
