@@ -19,13 +19,13 @@ ask the owner to run `tools\build.ps1`.
 **Every build and every review spends one of the owner's accounts**: a `claude-` model runs in Claude Code on the Claude
 allowance, a `gpt-` model in Codex CLI on the ChatGPT plan. A benchmark is versions × builds real sessions, each with
 the whole time limit of the case at most. A review is 3 more sessions of the reviewer's model, up to 6 when answers do
-not fit, each
-of which looks at every picture of every result (30 minutes at most each). Measured once, 4 results with Fable 5.2:
+not fit or a session is cut off, each of which looks at every picture of every result (30 minutes at most each). Measured once, 4 results with Fable 5.2:
 about 3.5 minutes and $3.2 at list price.
 
 - Start only what the owner asked for. `plan` first, and tell them the number of builds, the longest time, the review
   sessions, both numbers (`review_sessions`, 3, and `review_sessions_most`, 6), and which account each goes to
-  (`spends`). The most is for one go at a review: `continue` of one that gave up starts sessions on top.
+  (`spends`). The most holds for the whole life of a review: after its 6th session nothing starts another, only a new
+  review does. A session that halted before the model did anything (usage limit, sign-in, network) is not counted.
 - Ask for a review only when the owner wants one. A second review costs as much again.
 - The smallest useful test first: 2 versions × 1 build. More builds only when the difference matters and they agree.
 - A stopped or failed benchmark has already spent what it built.
@@ -242,8 +242,8 @@ Read the notes only when the owner asks you to.
 | `list` | all benchmarks, newest first | `root`, `experiments[]` (summary), `damaged[]`: `id`, `error` |
 | `show <id>` | everything of one | see below |
 | `wait <id> [--minutes n]` | waits until finished (reviews too), only the owner is awaited, standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]`, `reviews[]` |
-| `stop <id>` | stops it, returns when its processes are gone; works on a damaged one too | summary; of a damaged one only `id`, `status` (`stopped`), `running` (false), `damaged` (what is wrong) |
-| `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash | summary |
+| `stop <id>` | stops it, returns when its processes are gone; works on a damaged one too. A `start`, `continue` or `review` called before it starts nothing, also one that has not got that far | summary; of a damaged one only `id`, `status` (`stopped`), `running` (false), `damaged` (what is wrong) |
+| `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash; not a review that used its 6 sessions | summary |
 | `reviewers` | the reviewers to offer | `reviewers[]`: `model`, `title`, `account`, `effort`, `default`; `review_sessions`, `review_sessions_most` |
 | `review <id> [--reviewer <model>[:<effort>]] --by <name>` | asks for a review of a finished benchmark, returns at once (default: Fable 5.2, effort `high`; any full `claude-` or `gpt-` model id works) | `id`, `review`, `reviewer`, `review_sessions`, `review_sessions_most`, `warning` |
 | `ranking <id> [--review <review id>] [--quality 0-100]` | ranks by the newest review that is done, or the one given; quality is 75 % of the score unless said | `id`, `review`, `reviewer`, `quality_share`, `warning`, `ranking[]` (below) |
@@ -259,7 +259,8 @@ The id of a run is `<version>-<n>`, such as `try-working-2`.
 `case_id`, `version_ids`, `status`, `reason`, `running` (a process works on it now), `counts` (`all`, `waiting`,
 `building`, `built`, `photographing`, `done`, `failed`), `human`, `dir`.
 
-`status`: `running`, `finished` (every run is `done` or `failed`, and every review asked for is done),
+`status`: `running`, `finished` (every run is `done` or `failed`, and every review asked for is done or used its 6
+sessions, which `reason` then says of the newest one),
 `waits-for-owner` (the same, but with `--human first` and the owner has not ranked or skipped), `stopped` (someone ran
 `stop`), `stands-still` (no process and not finished; `reason` says why).
 
@@ -275,7 +276,7 @@ A run's `state`: `waiting` → `building` → `built` → `photographing` → `d
 the ended builds those are.
 
 **`reviews[]`** (in `wait` and `show`, newest last): `id`, `reviewer` {`model`, `effort`}, `state` (`waiting` →
-`reviewing` → `done`), `reason`, `passes` (done, of 3). `show` adds `by`, `started`, `seconds`, `cost_usd`, `warning`,
+`reviewing` → `done`), `reason`, `passes` (done, of 3). `show` adds `by`, `started`, `sessions` (counted, of 6), `seconds`, `cost_usd`, `warning`,
 `dir` and `scores[]`, empty until the review is done and while `human` is `waiting`: `run`, `shape`, `joins`, `materials`, `details`, `quality`,
 `spread`, `notes[]` (one of each pass). Failed runs have no score.
 
@@ -372,7 +373,9 @@ conclude. If a note names a result by a letter, `pass-<n>.json` in the review's 
 | "Waits for a free place" for a long time | Others build. `limit` shows `in_use`; wait. |
 | A run `built` with "The pictures failed" | Read `photograph.log` in the run's `dir`; `continue` tries again. |
 | A run `failed` | `reason` says why. `log.jsonl` and `stderr.log` in its `dir` say more; `work/` holds its scripts. |
-| A review `waiting` with a reason | A usage limit, sign-in or network problem (the other reviews of that program do not start either), a stop, a session that ended early, as after a refusal, or "The reviewer's answer does not fit". Only `continue` goes on with it: it keeps the passes done and tries every review that is not done. Asking for a new `review` does only the new one. The logs are in the review's `dir`. |
+| A review `waiting` with a reason | A usage limit, sign-in or network problem (the other reviews of that program do not start either), a stop, a session that ended early, as after a refusal, or "The reviewer's answer does not fit". Only `continue` goes on with it: it keeps the passes done and tries every review that is not done and has sessions left. Asking for a new `review` does only the new one. The logs are in the review's `dir`. |
+| A review says "It used its 6 sessions without 3 usable answers" | `continue` does nothing for it. Tell the owner; ask for a new `review` only when they want one. |
+| `start` or `continue` fails: "it was stopped while it started" | Someone ran `stop` after it was called. `continue` only if it should run after all. |
 | "the background process ..." from `start` | The benchmark exists: `continue <id>`. `worker.log` in its `dir` may say why. |
 | "The folder with the cases and versions was not found" | Set `BLENDER_BENCH_ROOT` to the blender-bench checkout. |
 

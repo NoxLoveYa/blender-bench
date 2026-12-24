@@ -44,6 +44,8 @@ pub fn reviewers(args: Args) -> Result<Output> {
 }
 
 pub fn review(args: Args) -> Result<Output> {
+    // A `stop` from now on wins.
+    let now = SystemTime::now();
     let id = args.word("the id of the benchmark")?;
     let asked = args.get("reviewer")?.map(reviewer).unwrap_or_default();
     let by = args.get("by")?.unwrap_or_default().trim();
@@ -52,7 +54,7 @@ pub fn review(args: Args) -> Result<Output> {
     }
     let store = Store::find()?;
     let versions = experiment(&store, id)?.versions;
-    let review = store.review(id, &asked, by, SystemTime::now())?;
+    let review = store.review(id, &asked, by, now)?;
     Ok(Output::Json(json!({
         "id": id,
         "review": review,
@@ -79,6 +81,8 @@ fn chosen<'e>(experiment: &'e Experiment, asked: Option<&str>) -> Result<&'e Rev
             .iter()
             .rev()
             .find(|r| r.state == ReviewState::Done)
+            // Waiting for one that is spent would be in vain.
+            .or_else(|| experiment.reviews.last().filter(|r| r.is_spent()))
             .ok_or_else(|| {
                 if experiment.reviews.is_empty() {
                     format!("\"{id}\" has no review: `bbench review {id} --by <name>` asks for one")
@@ -87,6 +91,13 @@ fn chosen<'e>(experiment: &'e Experiment, asked: Option<&str>) -> Result<&'e Rev
                 }
             })?,
     };
+    if review.state == ReviewState::Waiting && review.is_spent() {
+        return Err(format!(
+            "{} of \"{id}\": {}",
+            review.id,
+            bench::spent_reason()
+        ));
+    }
     if review.state != ReviewState::Done {
         return Err(format!(
             "{} of \"{id}\" is not done yet: `bbench wait {id}`",

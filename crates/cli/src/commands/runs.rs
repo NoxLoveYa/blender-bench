@@ -63,13 +63,15 @@ pub fn plan(args: Args) -> Result<Output> {
 }
 
 pub fn start(args: Args) -> Result<Output> {
+    // Before the benchmark is there: a `stop` of it wins from the first moment.
+    let asked = SystemTime::now();
     let store = Store::find()?;
     let (new, mut plan) = planned(&store, &args)?;
     if new.by.is_empty() {
         return Err("--by is missing: say who asks, such as the name of your agent".into());
     }
     let id = store.create(&new)?;
-    store.start(&id, SystemTime::now()).map_err(|e| {
+    store.start(&id, asked).map_err(|e| {
         format!("\"{id}\" is made but did not start: {e}. `bbench continue {id}` tries again.")
     })?;
     plan["id"] = json!(id);
@@ -155,10 +157,12 @@ pub fn stop(args: Args) -> Result<Output> {
 }
 
 pub fn resume(args: Args) -> Result<Output> {
+    // A `stop` from now on wins.
+    let asked = SystemTime::now();
     let id = args.word("the id of the benchmark")?;
     let store = Store::find()?;
     experiment(&store, id)?;
-    store.start(id, SystemTime::now())?;
+    store.start(id, asked)?;
     let (experiment, status) = look(&store, id)?;
     Ok(Output::Json(report::summary(&experiment, &status)))
 }

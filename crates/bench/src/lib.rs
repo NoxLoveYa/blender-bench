@@ -27,7 +27,7 @@ pub use letters::letter;
 pub use model::*;
 pub use places::{DEFAULT_LIMIT, MOST_PLACES, jobs_at_work, limit, set_limit, state_dir, testing};
 pub use providers::{MODELS, OfferedModel, Provider};
-pub use reviews::{MOST_SESSIONS, PASSES, reviewers};
+pub use reviews::{MOST_SESSIONS, PASSES, reviewers, spent_reason};
 pub use store::EFFORTS;
 
 use runner::Start;
@@ -114,8 +114,8 @@ impl Store {
     /// Does every run that is left, in a background process of its own: it goes on when the caller ends. Also how a
     /// benchmark continues after a stop or a crash. Returns once that process has the benchmark, or says why it has not.
     /// `asked` is when the user or the agent asked for it: a `stop` that came later wins.
-    pub fn start(&self, id: &str, _asked: SystemTime) -> Result<()> {
-        worker::start(self, id, Start::Continue)
+    pub fn start(&self, id: &str, asked: SystemTime) -> Result<()> {
+        worker::start(self, id, Start::Continue, asked)
     }
 
     /// Builds a `lost` run anew and does what else is left, as `start`. It spends one more session.
@@ -155,17 +155,18 @@ impl Store {
         id: &str,
         reviewer: &Reviewer,
         by: &str,
-        _asked: SystemTime,
+        asked: SystemTime,
     ) -> Result<String> {
         let review = reviews::ask(self, id, reviewer, by)?;
-        worker::start(self, id, Start::Review).map_err(|e| {
+        worker::start(self, id, Start::Review, asked).map_err(|e| {
             reviews::did_not_start(&self.experiment_dir(id), &review, &e);
             format!("{review} of \"{id}\" is asked for but did not start: {e}. Continuing the benchmark tries again.")
         })?;
         Ok(review)
     }
 
-    /// Stops a benchmark, whoever started it, and waits until its processes are gone. None at work is no error.
+    /// Stops a benchmark, whoever started it, and waits until its processes are gone. None at work is no error. A
+    /// start asked for before the stop starts nothing, also one that has not got that far.
     pub fn stop(&self, id: &str) -> Result<()> {
         worker::stop(self, id)
     }
@@ -177,7 +178,7 @@ impl Store {
 
     /// Whether `stop` ended the last work on it.
     pub fn was_stopped(&self, id: &str) -> bool {
-        store::check_id(id).is_ok() && self.experiment_dir(id).join(worker::STOP).exists()
+        worker::was_stopped(self, id)
     }
 }
 

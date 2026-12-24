@@ -4,16 +4,18 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
+
 use crate::figures::Counts;
 use crate::files::{at, entries, read_json, write_json};
 use crate::providers::provider_of;
 use crate::store::EFFORTS;
-use crate::{MODELS, OfferedReviewer, Result, Review, ReviewState, Reviewer, Store};
+use crate::{MODELS, OfferedReviewer, Result, Review, ReviewState, Reviewer, Store, worker};
 
 /// Sessions of one review. Each scores every result.
 pub const PASSES: u32 = 3;
 
-/// The most sessions of one review: an answer that does not fit is asked for once again.
+/// The most sessions of one review, over every start of it: an answer that does not fit is asked for once again.
 pub const MOST_SESSIONS: u32 = 2 * PASSES;
 
 /// The effort of a reviewer when none is said.
@@ -61,6 +63,47 @@ fn number(folder: &Path) -> Option<u32> {
     name.strip_prefix("review-")?.parse().ok()
 }
 
+/// Why a review that is spent waits.
+pub fn spent_reason() -> String {
+    format!(
+        "It used its {MOST_SESSIONS} sessions without {PASSES} usable answers. Ask for a new review to try again."
+    )
+}
+
+fn passes_on_disk(review: &Path) -> u32 {
+    (1..=PASSES)
+        .filter(|n| review.join(format!("pass-{n}.json")).is_file())
+        .count() as u32
+}
+
+/// For a `review.json` from before `sessions`. A lower bound: a pass done again wrote over its log.
+fn sessions_on_disk(review: &Path) -> Result<u32> {
+    let logs = entries(review)?
+        .iter()
+        .filter_map(|file| file.file_name()?.to_str())
+        .filter(|name| name.starts_with("pass-") && name.ends_with(".log.jsonl"))
+        .count() as u32;
+    Ok(logs.max(passes_on_disk(review)))
+}
+
+fn read_one(folder: &Path, file: &Path) -> Result<Review> {
+    let value: Value = read_json(file)?;
+    let counted = value.get("sessions").is_some();
+    let mut review: Review =
+        serde_json::from_value(value).map_err(|e| format!("{}: {e}", file.display()))?;
+    if !counted {
+        review.sessions = sessions_on_disk(folder)?;
+    }
+    if review.state != ReviewState::Done && review.sessions >= MOST_SESSIONS {
+        // A crash can come before `review.json` counts the last pass, and then it is not spent.
+        review.passes = passes_on_disk(folder);
+        if review.state == ReviewState::Waiting && review.is_spent() {
+            review.reason = spent_reason();
+        }
+    }
+    Ok(review)
+}
+
 /// The reviews of the experiment in this folder, the newest last. A folder without `review.json` is half made.
 pub fn read(experiment: &Path) -> Result<Vec<Review>> {
     let mut found: Vec<(u32, Review)> = Vec::new();
@@ -69,7 +112,7 @@ pub fn read(experiment: &Path) -> Result<Vec<Review>> {
         let Some(number) = number(&folder).filter(|_| file.is_file()) else {
             continue;
         };
-        let mut review: Review = read_json(&file)?;
+        let mut review = read_one(&folder, &file)?;
         review.id = format!("review-{number}");
         found.push((number, review));
     }
@@ -129,7 +172,11 @@ pub fn did_not_start(experiment: &Path, id: &str, why: &str) {
         return;
     };
     if review.state == ReviewState::Waiting && review.reason.is_empty() {
-        review.reason = format!("Did not start: {why}");
+        review.reason = if why == worker::STOPPED_START {
+            "Stopped".into()
+        } else {
+            format!("Did not start: {why}")
+        };
         if let Err(e) = save(experiment, &review) {
             eprintln!("{e}");
         }

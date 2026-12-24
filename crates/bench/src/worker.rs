@@ -11,10 +11,11 @@ use std::process;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::figures::Counts;
 use crate::files::{at, write_text};
 use crate::runner::{self, Start};
 use crate::store::check_id;
-use crate::{Result, Store, detach};
+use crate::{Experiment, Result, Review, ReviewState, Store, detach};
 
 /// The first argument of a worker, then the root, the experiment and the name of its note.
 const ARGUMENT: &str = "--bench-worker";
@@ -26,10 +27,26 @@ pub const LOCK: &str = "lock";
 const ALIVE: &str = "alive";
 /// Held by a starter from before it launches a worker until that answers, so that `stop` sees a start under way.
 const STARTING: &str = "starting";
-/// There: the runner stops. The next start removes it.
+/// There: the runner stops. It says when that was asked for, in nanoseconds since 1970, with `IDLE` behind when
+/// nothing was at work. A start asked for later removes it.
 pub const STOP: &str = "stop";
+const IDLE: &str = "idle";
+/// Held for a moment to write `STOP`, or to read it and then remove it, so that no newer one is lost in between.
+const STOP_LOCK: &str = "stop.lock";
+/// A stop this far ahead of the clock is from before the clock was set back: no start gives way to it.
+const AHEAD: Duration = Duration::from_secs(60);
+/// Why a start gives way to a stop.
+pub const STOPPED_START: &str = "it was stopped while it started";
+/// How long a stop may take to end what it stops.
+const ENDING: Duration = Duration::from_secs(120);
 /// What a worker writes to `stderr`.
 const LOG: &str = "worker.log";
+
+struct Stop {
+    at: SystemTime,
+    /// Something was at work or about to be, so that this stop is how the last work ended.
+    ended: bool,
+}
 
 /// Whether another holds the lock of this file. A shared lock, so that two who look do not see each other.
 fn held(path: &Path) -> bool {
@@ -52,32 +69,103 @@ pub fn is_running(store: &Store, id: &str) -> bool {
     check_id(id).is_ok() && held(&store.experiment_dir(id).join(LOCK))
 }
 
-/// Removes a stop that was for the runner before the next one.
-fn clear_stop(folder: &Path) -> Result<()> {
-    let stop = folder.join(STOP);
-    match fs::remove_file(&stop) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(&stop)(e)),
+fn nanos(time: SystemTime) -> u128 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+}
+
+fn from_nanos(text: &str) -> Option<SystemTime> {
+    Some(UNIX_EPOCH + Duration::from_nanos(text.parse().ok()?))
+}
+
+/// The stop that is there. An empty or unreadable one, as an older program wrote it, counts by when it was written.
+fn read_stop(folder: &Path) -> Result<Option<Stop>> {
+    let file = folder.join(STOP);
+    let text = match fs::read_to_string(&file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        text => text.unwrap_or_default(),
+    };
+    let mut words = text.split_whitespace();
+    let time = match words.next().and_then(from_nanos) {
+        Some(time) => time,
+        None => match fs::metadata(&file).and_then(|m| m.modified()) {
+            Ok(time) => time,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(at(&file)(e)),
+        },
+    };
+    Ok(Some(Stop {
+        at: time,
+        ended: words.next() != Some(IDLE),
+    }))
+}
+
+fn write_stop(folder: &Path, stop: &Stop) -> Result<()> {
+    let idle = if stop.ended { "" } else { IDLE };
+    write_text(&folder.join(STOP), &format!("{} {idle}", nanos(stop.at)))
+}
+
+/// Whether a stop wins over a start that was asked for at `asked`; at the same time it does.
+fn wins(stop: SystemTime, asked: SystemTime, now: SystemTime) -> bool {
+    stop >= asked && stop <= now + AHEAD
+}
+
+/// Removes a stop from before `asked`. To a later one the start gives way, and it is how the last work ended.
+fn take_older_stop(folder: &Path, asked: SystemTime) -> Result<()> {
+    let guard = folder.join(STOP_LOCK);
+    let _guard = lock(&guard).map_err(at(&guard))?;
+    let Some(mut stop) = read_stop(folder)? else {
+        return Ok(());
+    };
+    if wins(stop.at, asked, SystemTime::now()) {
+        stop.ended = true;
+        write_stop(folder, &stop)?;
+        return Err(STOPPED_START.into());
+    }
+    let file = folder.join(STOP);
+    match fs::remove_file(&file) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(&file)(e)),
         _ => Ok(()),
     }
 }
 
-pub fn start(store: &Store, id: &str, why: Start) -> Result<()> {
+/// Whether all that is left of a benchmark is reviews that are spent, for which no worker can do anything.
+fn only_spent_left(experiment: &Experiment) -> bool {
+    let reviews = &experiment.reviews;
+    Counts::of(experiment).is_finished()
+        && reviews.iter().any(Review::is_spent)
+        && reviews.iter().all(|r| {
+            r.state == ReviewState::Done || r.state == ReviewState::Waiting && r.is_spent()
+        })
+}
+
+pub fn start(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<()> {
     // Says what is wrong with an experiment that is not there or damaged.
     store.experiment(id)?;
     let folder = store.experiment_dir(id);
     let starting = folder.join(STARTING);
     let _starting = lock(&starting).map_err(at(&starting))?;
+    // What an older stop ends may still be there. The stop stays until that is gone, for it and for who waits in
+    // `stop`.
+    let end = Instant::now() + ENDING;
+    while read_stop(&folder)?.is_some_and(|stop| !wins(stop.at, asked, SystemTime::now()))
+        && (is_running(store, id) || held(&folder.join(ALIVE)))
+    {
+        if Instant::now() >= end {
+            return Err("what was stopped did not end within 2 minutes".into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    take_older_stop(&folder, asked)?;
     // A worker at work holds both; one that has only the lock may still give up.
     if is_running(store, id) && held(&folder.join(ALIVE)) {
         return Ok(());
     }
-    clear_stop(&folder)?;
+    if only_spent_left(&store.experiment(id)?) {
+        return Ok(());
+    }
     let exe = env::current_exe().map_err(|e| format!("where is this program: {e}"))?;
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    // The worker reads the process id of its starter from it.
-    let token = format!("start-{}-{nanos}", process::id());
+    // The worker reads from it the process id of its starter and when the start was asked for.
+    let token = format!("start-{}-{}", process::id(), nanos(asked));
     // The worker's answer goes through this note, so that only one of the two has the last word.
     let note = folder.join(&token);
     File::create(&note).map_err(at(&note))?;
@@ -149,30 +237,50 @@ fn answer(note: &Path, text: &str) -> bool {
     false
 }
 
-/// Needs no file of the experiment to read: a damaged one stops too.
+/// Needs no file of the experiment to read: a damaged one stops too. It leaves its mark also when nothing is at work,
+/// for a start that was asked for before it and has not got that far.
 pub fn stop(store: &Store, id: &str) -> Result<()> {
     check_id(id)?;
     let folder = store.experiment_dir(id);
     if !folder.is_dir() {
         return Err(format!("there is no benchmark \"{id}\""));
     }
-    let stop = folder.join(STOP);
-    let end = Instant::now() + Duration::from_secs(120);
+    // In this order: a starter lets go of its lock only once the worker has the other.
+    let starting_or_at_work = || held(&folder.join(STARTING)) || held(&folder.join(LOCK));
+    {
+        let guard = folder.join(STOP_LOCK);
+        let _guard = lock(&guard).map_err(at(&guard))?;
+        let before = read_stop(&folder).ok().flatten();
+        let ended = before.is_some_and(|stop| stop.ended)
+            || starting_or_at_work()
+            || held(&folder.join(ALIVE));
+        // Read under the lock: of two stops, the one that writes last must not carry the older time.
+        let at = SystemTime::now();
+        write_stop(&folder, &Stop { at, ended })?;
+    }
+    let end = Instant::now() + ENDING;
     loop {
-        // In this order: a starter lets go of its lock only once the worker has the other.
-        let asked = held(&folder.join(STARTING)) || held(&folder.join(LOCK));
-        if !asked && !held(&folder.join(ALIVE)) {
+        if !starting_or_at_work() && !held(&folder.join(ALIVE)) {
             return Ok(());
         }
-        // Again when a start at the same moment took it away.
-        if asked && !stop.exists() {
-            write_text(&stop, "")?;
+        // Only a start asked for after this stop takes it away, once what was there before is gone.
+        if matches!(folder.join(STOP).try_exists(), Ok(false)) {
+            return Ok(());
         }
         if Instant::now() >= end {
             return Err(format!("\"{id}\" did not stop within 2 minutes"));
         }
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Whether `stop` ended the last work, or kept it from starting.
+pub fn was_stopped(store: &Store, id: &str) -> bool {
+    check_id(id).is_ok()
+        && read_stop(&store.experiment_dir(id))
+            .ok()
+            .flatten()
+            .is_some_and(|stop| stop.ended)
 }
 
 /// Does the work when this process was started as a worker.
@@ -206,7 +314,10 @@ fn work(store: &Store, id: &str, token: &str, why: Start) {
         Err(e) => eprintln!("{}", at(&log)(e)),
     }
     let note = folder.join(token);
-    let starter = token.split('-').nth(1).and_then(|pid| pid.parse().ok());
+    let mut parts = token.split('-').skip(1);
+    let starter = parts.next().and_then(|pid| pid.parse().ok());
+    // Without it every stop wins.
+    let asked = parts.next().and_then(from_nanos).unwrap_or(UNIX_EPOCH);
     // Called with `lock` held and all checked.
     let ready = || {
         // A starter that died no longer holds its lock, so a `stop` may have found nothing to do before this
@@ -216,9 +327,7 @@ fn work(store: &Store, id: &str, token: &str, why: Start) {
             return Err("its starter is gone".into());
         }
         keep_alive(&folder.join(ALIVE));
-        if folder.join(STOP).exists() {
-            return Err("it was stopped while it started".into());
-        }
+        take_older_stop(&folder, asked)?;
         if !answer(&note, "") {
             return Err("its starter no longer waits for it".into());
         }
@@ -285,5 +394,36 @@ fn alive(pid: u32) -> bool {
         let waiting = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
         CloseHandle(process);
         waiting
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_wins_over_an_earlier_start_and_none_over_a_clock_set_back() {
+        let asked = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let tick = Duration::from_nanos(100);
+        let now = asked + Duration::from_secs(1);
+        assert!(wins(asked, asked, now));
+        assert!(wins(asked + tick, asked, now));
+        assert!(!wins(asked - tick, asked, now));
+        assert!(!wins(now + AHEAD + tick, asked, now));
+
+        // As an older program wrote it.
+        let folder = env::temp_dir().join(format!("bench-stop-{}", process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let before = SystemTime::now() - Duration::from_secs(60);
+        fs::write(folder.join(STOP), "").unwrap();
+        let old = read_stop(&folder).unwrap().unwrap();
+        assert!(old.ended && old.at > before);
+        assert_eq!(
+            take_older_stop(&folder, before),
+            Err(STOPPED_START.to_string())
+        );
+        take_older_stop(&folder, SystemTime::now() + Duration::from_secs(60)).unwrap();
+        assert!(!folder.join(STOP).exists());
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

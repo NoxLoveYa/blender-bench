@@ -1,5 +1,7 @@
 //! Starting and stopping the background process.
 
+use std::time::SystemTime;
+
 use super::*;
 
 /// Run by `main.rs`.
@@ -15,6 +17,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "a_worker_that_cannot_answer_starts_no_session",
         a_worker_that_cannot_answer_starts_no_session,
+    ),
+    (
+        "a_stop_wins_over_a_start_asked_for_before_it",
+        a_stop_wins_over_a_start_asked_for_before_it,
     ),
 ];
 
@@ -68,6 +74,30 @@ fn a_stop_during_a_start_ends_with_no_session() {
     bench.ok(&["continue", &id]);
     let (code, said) = bench.run(&["wait", &id]);
     assert_eq!((code, &said["result"]), (0, &"finished".into()), "{said}");
+}
+
+fn a_stop_wins_over_a_start_asked_for_before_it() {
+    let bench = Bench::new("stop-later");
+    let store = bench::Store::open(&bench.root).unwrap();
+    let (id, _) = created(&bench);
+    // As a `continue` that was called before the stop and gets to the benchmark only after it.
+    let asked = SystemTime::now();
+    bench.ok(&["stop", &id]);
+    let error = store.start(&id, asked).unwrap_err();
+    assert!(error.contains("stopped"), "{error}");
+    assert_eq!(bench.ok(&["show", &id])["status"], "stopped");
+    assert_eq!(count(&bench.stub(), "seen-build-"), 0);
+    // One asked for after it works, and a stop of what has finished changes nothing.
+    bench.ok(&["continue", &id]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert_eq!(bench.ok(&["stop", &id])["status"], "finished");
+
+    // Nor does a stop where nothing runs put other words in place of why it stands still.
+    let id = bench.start("limit", "1");
+    assert_eq!(bench.run(&["wait", &id]).0, 3);
+    let said = bench.ok(&["stop", &id]);
+    assert_eq!(said["status"], "stands-still", "{said}");
+    assert_eq!(said["reason"], "Claude Code: You've hit your limit");
 }
 
 fn a_running_benchmark_with_a_damaged_file_still_stops() {

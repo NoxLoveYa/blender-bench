@@ -121,11 +121,17 @@ pub fn score(score: &Score) -> Value {
     })
 }
 
+/// Whether it used all its sessions; not while its last one is at work.
+fn gave_up(review: &Review, running: bool) -> bool {
+    review.is_spent() && !(running && review.state == ReviewState::Reviewing)
+}
+
 /// State and reason of a review. Without a process, what was at work was interrupted.
 fn review_brief(review: &Review, running: bool) -> Value {
     let (state, reason) = match review.state {
-        ReviewState::Reviewing if !running => (ReviewState::Waiting, INTERRUPTED),
-        state => (state, &*review.reason),
+        _ if gave_up(review, running) => (ReviewState::Waiting, bench::spent_reason()),
+        ReviewState::Reviewing if !running => (ReviewState::Waiting, INTERRUPTED.into()),
+        state => (state, review.reason.clone()),
     };
     let state = match state {
         ReviewState::Waiting => "waiting",
@@ -146,6 +152,7 @@ fn review(review: &Review, experiment: &Experiment, running: bool) -> Value {
     for (name, field) in [
         ("by", json!(review.by)),
         ("started", json!(review.started)),
+        ("sessions", json!(review.sessions)),
         ("seconds", json!(review.seconds)),
         ("cost_usd", json!(known(review.cost_usd))),
         (
@@ -193,10 +200,18 @@ impl Status {
             experiment
                 .reviews
                 .iter()
-                .filter(|r| r.state != ReviewState::Done)
+                .filter(|r| r.state != ReviewState::Done && !gave_up(r, running))
         };
-        // A review that is asked for is part of the work.
+        // A review that is asked for is part of the work, but not one that can do no more.
         let finished = figures::Counts::of(experiment).is_finished() && reviews().next().is_none();
+        // Said until a later review takes its place.
+        let spent = || {
+            experiment
+                .reviews
+                .last()
+                .filter(|r| gave_up(r, running))
+                .map(|r| format!("{}: {}", r.id, bench::spent_reason()))
+        };
         let reason_of_one = || {
             open()
                 .map(|o| &o.reason)
@@ -219,7 +234,7 @@ impl Status {
                 "The owner has not ranked the results yet".into(),
             )
         } else if finished {
-            ("finished", String::new())
+            ("finished", spent().unwrap_or_default())
         } else if stopped {
             ("stopped", "Stopped".into())
         } else {

@@ -2,6 +2,7 @@
 
 mod answer;
 mod blind;
+mod unpaid;
 
 use std::fs::{self, File};
 use std::io;
@@ -22,7 +23,8 @@ use crate::process::{Ended, Tree};
 use crate::providers::provider_of;
 use crate::result::{self, Verdict};
 use crate::{
-    Experiment, PASSES, Provider, Result, Review, ReviewState, Run, Score, State, places, reviews,
+    Experiment, MOST_SESSIONS, PASSES, Provider, Result, Review, ReviewState, Run, Score, State,
+    places, reviews,
 };
 
 /// The longest one session may take.
@@ -78,20 +80,22 @@ pub fn reviews(work: &Work, tried: &mut Vec<String>) {
 }
 
 /// Puts a review that a crash left at work back to waiting; its passes stay. `Start::Continue` also takes up one that
-/// waits for a reason; for any other start it goes on waiting.
+/// waits for a reason; for any other start it goes on waiting. A spent one is never taken up.
 pub fn recover(experiment: &Path, review: &mut Review, start: Start) -> Result<()> {
     let reason = match (start, review.state) {
         (_, ReviewState::Done) => return Ok(()),
+        (_, ReviewState::Waiting) if review.is_spent() => return Ok(()),
+        (_, ReviewState::Reviewing) if review.is_spent() => reviews::spent_reason(),
         (Start::Continue, ReviewState::Waiting) if review.reason.is_empty() => return Ok(()),
-        (Start::Continue, _) => "",
-        (Start::Review, ReviewState::Reviewing) => INTERRUPTED,
+        (Start::Continue, _) => String::new(),
+        (Start::Review, ReviewState::Reviewing) => INTERRUPTED.into(),
         (Start::Review, ReviewState::Waiting) => return Ok(()),
     };
     if review.state == ReviewState::Reviewing {
         build::clear_work(&reviews::folder(experiment, &review.id));
     }
     review.state = ReviewState::Waiting;
-    review.reason = reason.into();
+    review.reason = reason;
     reviews::save(experiment, review)
 }
 
@@ -121,7 +125,12 @@ fn one(work: &Work, experiment: &Experiment, review: &mut Review) {
         }
         // A stop ended the wait for a place, and that is saved.
         Ok(None) => return,
-        Err(reason) => (review.state, review.reason) = (ReviewState::Waiting, reason),
+        Err(reason) => {
+            (review.state, review.reason) = (ReviewState::Waiting, reason);
+            if review.is_spent() {
+                review.reason = reviews::spent_reason();
+            }
+        }
     }
     let _ = save(work, review);
 }
@@ -142,6 +151,9 @@ fn scores(
         .collect::<Result<Vec<_>>>()?;
     review.passes = passes.iter().flatten().count() as u32;
     if !runs.is_empty() && review.passes < PASSES {
+        if review.sessions >= MOST_SESSIONS {
+            return Err(reviews::spent_reason());
+        }
         let place = work.place(
             places::take,
             || false,
@@ -250,6 +262,10 @@ fn ask(
     review: &mut Review,
 ) -> std::result::Result<Vec<answer::Mark>, Trouble> {
     let halt = Trouble::Halt;
+    // Before anything is written: the second try of a pass would else write over the log of a session.
+    if review.sessions >= MOST_SESSIONS {
+        return Err(halt(reviews::spent_reason()));
+    }
     fs::create_dir_all(blind).map_err(|e| halt(at(blind)(e)))?;
     build::note_work(folder, blind).map_err(halt)?;
     let provider = provider_of(&review.reviewer.model).map_err(halt)?;
@@ -282,14 +298,27 @@ fn ask(
             "Not started: an earlier session of {program} halted"
         )));
     }
-    let (ended, ran) = Tree::spawn(&mut command)
-        .map_err(|e| halt(format!("{program} did not start: {e}")))?
+    // On disk before the session starts, so that a crash in it counts it too.
+    review.sessions += 1;
+    if let Err(e) = save(work, review) {
+        review.sessions -= 1;
+        return Err(halt(format!("Not started: {e}")));
+    }
+    let tree = match Tree::spawn(&mut command) {
+        Ok(tree) => tree,
+        Err(e) => {
+            review.sessions -= 1;
+            return Err(halt(format!("{program} did not start: {e}")));
+        }
+    };
+    let (ended, ran) = tree
         .wait(LIMIT, &work.stop)
         .map_err(|e| halt(format!("{program}: {e}")))?;
     review.seconds += ran.as_secs_f64();
+    let log = build::read_lossy(&log_file);
     let ending = agent::ending(
         &review.reviewer.model,
-        &build::read_lossy(&log_file),
+        &log,
         &build::read_lossy(&error_file),
     )
     .map_err(halt)?;
@@ -304,6 +333,10 @@ fn ask(
         // A refusal or a full context would only come again.
         Verdict::Failed(reason) => return Err(halt(reason)),
         Verdict::Halt(reason) => {
+            // So that halts which spend nothing cannot use a review up.
+            if unpaid::unpaid(provider, &log) {
+                review.sessions -= 1;
+            }
             // Nor would another review of this provider get further now.
             work.halt(provider);
             return Err(halt(reason));

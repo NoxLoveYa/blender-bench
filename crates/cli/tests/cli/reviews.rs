@@ -16,6 +16,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "a_new_review_leaves_stopped_ones_to_continue",
         a_new_review_leaves_stopped_ones_to_continue,
     ),
+    (
+        "a_review_never_starts_a_seventh_session",
+        a_review_never_starts_a_seventh_session,
+    ),
 ];
 
 /// A benchmark of one build with a review.
@@ -114,6 +118,80 @@ fn unusable_answers_take_at_most_six_sessions_and_a_refusal_one() {
         "{said}"
     );
     assert_eq!(sessions(&bench), 7);
+}
+
+fn a_review_never_starts_a_seventh_session() {
+    let bench = Bench::new("seventh");
+    // The limit at the first request: that session is not one of the review's.
+    fs::write(bench.stub().join("limit-review"), "1").unwrap();
+    let id = reviewed(&bench);
+    assert_eq!(bench.run(&["wait", &id]).0, 3);
+    let folder = bench.root.join("experiments").join(&id);
+    let record = folder.join("reviews/review-1/review.json");
+    let on_disk = || -> Value { serde_json::from_slice(&fs::read(&record).unwrap()).unwrap() };
+    assert_eq!(on_disk()["sessions"], 0);
+
+    // A crash in a session: of a worker that this test starts as `Store::start` does, and can kill.
+    let hold = bench.stub().join("hold-review");
+    fs::write(&hold, "").unwrap();
+    let token = format!("start-{}-1", std::process::id());
+    fs::write(folder.join(&token), "").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bbench"));
+    command
+        .arg("--bench-worker")
+        .arg(&bench.root)
+        .args([&id, &token]);
+    bench.set_up(&mut command);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut worker = command.spawn().unwrap();
+    wait_until("second session", || sessions(&bench) == 2);
+    assert_eq!(on_disk()["sessions"], 1);
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    fs::remove_file(&hold).unwrap();
+
+    // Answers that never fit: two sessions a time, and only one is left the third time.
+    fs::write(bench.stub().join("bad"), "100").unwrap();
+    for (total, code) in [(3, 3), (5, 3), (6, 0), (6, 0)] {
+        bench.ok(&["continue", &id]);
+        let (got, said) = bench.run(&["wait", &id]);
+        assert_eq!(got, code, "{said}");
+        assert_eq!(on_disk()["sessions"], total, "{said}");
+    }
+    assert_eq!(sessions(&bench), 7);
+    let spent = bench::spent_reason();
+    let shown = bench.ok(&["show", &id]);
+    assert_eq!(shown["reviews"][0]["sessions"], 6, "{shown}");
+    assert_eq!(shown["reviews"][0]["reason"], spent.as_str(), "{shown}");
+    assert_eq!(shown["reason"], format!("review-1: {spent}"), "{shown}");
+    let (code, said) = bench.run(&["ranking", &id]);
+    assert_eq!(code, 1, "{said}");
+    assert!(said["error"].as_str().unwrap().contains(&spent), "{said}");
+
+    // As a program that kept no count left it: its logs give the number.
+    let old = folder.join("reviews/review-2");
+    fs::create_dir(&old).unwrap();
+    let mut review = on_disk();
+    review.as_object_mut().unwrap().remove("sessions");
+    review["reason"] = "".into();
+    fs::write(old.join("review.json"), review.to_string()).unwrap();
+    for n in 1..=3 {
+        fs::write(old.join(format!("pass-{n}.log.jsonl")), "").unwrap();
+        fs::write(old.join(format!("pass-{n}-again.log.jsonl")), "").unwrap();
+    }
+    assert_eq!(bench.ok(&["show", &id])["reviews"][1]["sessions"], 6);
+    bench.ok(&["continue", &id]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert_eq!(sessions(&bench), 7);
+
+    fs::remove_file(bench.stub().join("bad")).unwrap();
+    bench.ok(&["review", &id, "--by", "test"]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert_eq!(review_states(&bench, &id), ["waiting", "waiting", "done"]);
+    assert_eq!(sessions(&bench), 10);
 }
 
 fn a_new_review_leaves_stopped_ones_to_continue() {

@@ -15,7 +15,7 @@ blender/photograph.py                      checks and renders one result
 experiments/<id>/                          not tracked
   experiment.json                          title, created, parallel, order of the runs; written last
   lock                                     held by the runner at work, so there is only one
-  alive, starting, stop, worker.log        the background process: see below
+  alive, starting, stop, stop.lock, worker.log      the background process: see below
   case/                                    frozen copy of the case
   versions/<id>/version.json, skills/, agent.md     frozen; no skills or agent.md for `none`
   runs/<version>-<n>/outcome.json, prompt.md, log.jsonl, stderr.log, photograph.log, work.txt,
@@ -38,11 +38,16 @@ fewer), in `refs/<file>-frames/` when the experiment is made. A build gets the f
 one experiment, which runs a `Runner` to its end. It returns when the worker has answered, or with its error.
 
 - The starter holds `starting` until it has the answer, so that two starts follow each other and a `stop` sees a start
-  whose worker holds nothing yet. Under it, it removes an old `stop`; the worker never does.
+  whose worker holds nothing yet.
+- A stop that comes after a start wins. A start carries the time it was asked for, `stop` writes its own into the file
+  `stop`, also when nothing runs. The starter, and the worker before it answers, remove only a `stop` from before their
+  start, under `stop.lock`; to a later one, or one of the same moment, they give way. One more than a minute ahead of the
+  clock is from before the clock was set back and counts as old. An empty `stop`, of an older program, counts by the
+  file's time.
 - The answer is a `start-*` note that the starter makes empty and the worker fills and renames to `*.answer`. After
   60 s the starter deletes the note instead: the one who comes first wins. A worker works only once its answer is
   there (`ready` of `runner::start`, after its checks and the recovery), so "did not start" means that nothing is spent.
-  It also ends without work when its starter is gone, or a `stop` came meanwhile.
+  It also ends without work when its starter is gone, or a later `stop` is there.
 
 - Windows makes the worker through WMI (`Win32_Process.Create`, run by PowerShell: `detach.rs`). So it is in no job
   object and no process tree of its starter and holds none of its pipes: an agent's shell that ends all it started
@@ -53,7 +58,8 @@ one experiment, which runs a `Runner` to its end. It returns when the worker has
 - It has no console; `stderr` goes to `worker.log`. It holds `alive` until its process ends, and keeps the PC from
   going to sleep by itself (the screen may go dark).
 - `Store::stop` needs only the experiment's folder, no file in it, so a damaged one stops too. It writes `stop`, which
-  every runner watches, and waits until `starting`, `lock` and `alive` are free. The next start removes the file. Runs
+  every runner watches, and waits until `starting`, `lock` and `alive` are free, or a later start has removed the file,
+  which it does only once they were. `idle` in the file says that nothing was at work: `was_stopped` is then false. Runs
   go back to `waiting`.
 - A worker that dies frees its locks and takes its builds with it (job objects). The next start recovers its runs
   (`runner/recover.rs`).
@@ -189,7 +195,7 @@ Any other failure leaves the run `Built`, and the next start tries again.
 A review is asked for by `NewExperiment.review` (written as `review-1` when the experiment is made) or `Store::review`
 (a finished benchmark only). Each one adds a folder; none is overwritten. The same runner does them after the pictures,
 once every run has ended, one at a time (`runner/review.rs`). A stop, a halt or a crash leaves it `Waiting` with a
-reason; only `Store::start` goes on with it and keeps the passes done. The runner that `Store::review` starts does the
+reason; only `Store::start` goes on with it and keeps the passes done, unless it is spent. The runner that `Store::review` starts does the
 reviews that wait without a reason. A review that halts does not hold back the next one, but after a usage limit or the
 like no further session of that provider starts in this runner. A benchmark whose runs all failed gets `Done` with no
 scores and no session.
@@ -209,8 +215,13 @@ scores and no session.
 - A Codex session can open nothing: the pictures are attached (`--image`) in the order the prompt lists them, the shell
   and `view_image` are off, the sandbox is `read-only`, and it answers through `--output-schema`. It still has
   `apply_patch` (the sandbox refuses its writes) and the MCP resource readers (no server is configured).
-- An answer that does not fit (`review/answer.rs`) is asked for once again, then the review waits: `MOST_SESSIONS`, 6,
-  at most in one go. A session that did not finish, as after a refusal or a full context, is not tried again. 30 minutes
+- An answer that does not fit (`review/answer.rs`) is asked for once again, then the review waits.
+- **`MOST_SESSIONS`, 6, over the whole life of a review.** `review.json` counts a session in `sessions` before it starts,
+  and none starts when that cannot be written. One that halted and whose log shows no work of a model at all is given
+  back (`review/unpaid.rs`); in doubt it counts. At 6 the review is spent: nothing starts it again, and no worker is
+  started for it alone. A `review.json` without the count takes its passes or session logs, which can be too few, as a
+  pass done again wrote over its log.
+- A session that did not finish, as after a refusal or a full context, is not tried again. 30 minutes
   at most per session.
 - The ranking is a pure function (`figures::ranking`); its rules are in `docs/AGENT-GUIDE.md`, "What a score means".
 - One session sees all pictures. A real reviewer has seen 46; past about 40 results they may not fit, and a pass would
