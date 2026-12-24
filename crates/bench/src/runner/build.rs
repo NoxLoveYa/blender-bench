@@ -12,7 +12,7 @@ use super::session::{self, Fate, How};
 use super::stagger::{Lead, Turn};
 use super::{STOPPED, Work};
 use crate::agent::Session;
-use crate::files::{at, copy_dir, entries, is_link, move_dir};
+use crate::files::{at, copy_dir, entries, is_link, move_dir, patiently};
 use crate::freeze::{frames_dir, is_video, now};
 use crate::process::{Ended, Tree};
 use crate::providers::provider_of;
@@ -21,6 +21,9 @@ use crate::{Outcome, Provider, Result, Run, State, Version, agent, outside, plac
 
 /// The file in a run or a review that says where its work folder is: the two random names under the work root.
 const WORK_NOTE: &str = "work.txt";
+
+/// A program that ends by itself within this, without a word, never began.
+const AT_ONCE: Duration = Duration::from_secs(60);
 
 fn work_root() -> PathBuf {
     places::state_dir().join("work")
@@ -123,7 +126,7 @@ enum Next {
     Lost(&'static str),
 }
 
-fn next(run: &Run) -> Result<Next> {
+fn next(model: &str, run: &Run) -> Result<Next> {
     let Some(note) = session::note(&run.dir)?.filter(|note| !note.spent_nothing()) else {
         return Ok(Next::Fresh);
     };
@@ -132,6 +135,9 @@ fn next(run: &Run) -> Result<Next> {
     };
     let folder = noted_work(&run.dir)?.filter(|f| f.is_dir() && check_links(f).is_ok());
     Ok(match folder {
+        Some(folder) if agent::not_of(model, &id, &folder)? => {
+            Next::Lost("the program's record of it is not surely of its work folder")
+        }
         Some(folder) => Next::Resume {
             id,
             folder,
@@ -171,12 +177,10 @@ pub fn build(work: &Work, run: &Run) {
         work.halt(provider);
         return waits(&format!("no version {}", run.version));
     };
-    let next = match next(run) {
+    // What cannot be read here is this run's own, as a damaged note: the others go on.
+    let next = match next(&version.model, run) {
         Ok(next) => next,
-        Err(reason) => {
-            work.halt(provider);
-            return waits(&reason);
-        }
+        Err(reason) => return waits(&reason),
     };
     // Held until this build is over, however it ends: none waits for a dead one.
     let mut lead = None;
@@ -302,24 +306,30 @@ pub fn build(work: &Work, run: &Run) {
             ..outcome.clone()
         },
     );
-    // Files that did not get into the run would look like files the model did not write.
-    if let Err(e) = collect(&folder, &run.dir) {
+    // Files that did not get into the run, or cannot be looked at, would look like files the model did not write.
+    if let Err(e) = collect(&folder, &run.dir).and_then(|()| settle(&mut outcome, failed, &run.dir))
+    {
         // Left `Building`: the next start moves the files and finishes it.
         work.halt(provider);
         return eprintln!("run \"{}\": {e}", run.id);
     }
-    settle(&mut outcome, failed, &run.dir);
     if work.save_end(run, &outcome).is_ok() {
         session::forget(&version.model, &run.dir);
     }
 }
 
 /// The state of a run whose session ended, with its files in the run. `failed` is why, if it was the model's fault.
-pub fn settle(outcome: &mut Outcome, failed: Option<String>, run: &Path) {
-    match failed.map_or_else(|| check_files(&run.join("out")), Err) {
-        Ok(()) => outcome.state = State::Built,
-        Err(reason) => (outcome.state, outcome.reason) = (State::Failed, reason),
+/// An error is a file that cannot be looked at now: then nothing of `outcome` is changed.
+pub fn settle(outcome: &mut Outcome, failed: Option<String>, run: &Path) -> Result<()> {
+    let failed = match failed {
+        Some(reason) => Some(reason),
+        None => check_files(&run.join("out"))?,
+    };
+    match failed {
+        None => outcome.state = State::Built,
+        Some(reason) => (outcome.state, outcome.reason) = (State::Failed, reason),
     }
+    Ok(())
 }
 
 /// The numbers of all parts of the run's session, each counted once.
@@ -361,7 +371,8 @@ fn attempt(
     let experiment = &work.experiment;
     let provider = provider_of(&version.model)?;
     let limit = Duration::from_secs(u64::from(experiment.case.minutes) * 60);
-    let left = limit.saturating_sub(Duration::from_secs_f64(used));
+    // A damaged `outcome.json` can hold any number.
+    let left = limit.saturating_sub(Duration::try_from_secs_f64(used).unwrap_or(limit));
     if left.is_zero() {
         outcome.seconds = used;
         numbers(&version.model, &run.dir, Some(folder), outcome)?;
@@ -416,17 +427,16 @@ fn attempt(
     }
     let program = provider.program();
     let tree = Tree::spawn(&mut command).map_err(|e| format!("{program} did not start: {e}"))?;
-    *how = How::Crashed;
+    *how = How::Cut;
     if let Some(lead) = lead {
         lead.spawned();
     }
     let (ended, ran) = tree
         .wait(left, &work.stop)
         .map_err(|e| format!("{program}: {e}"))?;
-    *how = match ended {
-        Ended::Stopped => How::Stopped,
-        _ => How::Exited,
-    };
+    if matches!(ended, Ended::Exit(_)) && ran < AT_ONCE {
+        *how = How::EndedAtOnce;
+    }
 
     outcome.seconds = used + ran.as_secs_f64();
     numbers(&version.model, &run.dir, Some(folder), outcome)?;
@@ -541,8 +551,9 @@ fn keep(folder: &Path, run: &Path) -> Result<()> {
     move_dir(folder, &run.join("work"))
 }
 
-/// Both files are there and start as their format does. Whether they open is seen with the pictures.
-fn check_files(out: &Path) -> std::result::Result<(), String> {
+/// Why the files do not count, if both are not there or do not start as their format does. Whether they open is seen
+/// with the pictures. An error: one is there but cannot be read now, which says nothing of it.
+fn check_files(out: &Path) -> Result<Option<String>> {
     // A .blend is plain or compressed (zstd, or gzip before Blender 3).
     let files: [(&str, &[&[u8]]); 2] = [
         (
@@ -552,15 +563,31 @@ fn check_files(out: &Path) -> std::result::Result<(), String> {
         ("model.glb", &[b"glTF"]),
     ];
     for (name, starts) in files {
-        let mut head = Vec::new();
-        File::open(out.join(name))
-            .and_then(|file| file.take(16).read_to_end(&mut head))
-            .map_err(|_| format!("No out/{name} was written"))?;
-        if !starts.iter().any(|start| head.starts_with(start)) {
-            return Err(format!("out/{name} is broken"));
+        let file = out.join(name);
+        let head = patiently(|| {
+            let mut head = Vec::new();
+            File::open(&file)?.take(16).read_to_end(&mut head)?;
+            Ok(head)
+        });
+        let broken = match head {
+            Ok(head) => !starts.iter().any(|start| head.starts_with(start)),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(Some(format!("No out/{name} was written")));
+            }
+            // A folder in its place never opens.
+            Err(_) if file.is_dir() => true,
+            Err(e) => return Err(at(&file)(e)),
+        };
+        if broken {
+            return Ok(Some(format!("out/{name} is broken")));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 pub fn read_lossy(file: &Path) -> String {

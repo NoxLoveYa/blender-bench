@@ -11,10 +11,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub use log::{ending, input_tokens, part, session_in};
+pub use log::{ending, folder_of, input_tokens, part, session_in};
 
 use crate::agent::{self, ReviewInput, Session};
-use crate::files::{at, entries, remove_named};
+use crate::files::{at, entries, find_named, remove_named};
 use crate::places::{home, state_dir, testing};
 use crate::{Result, Reviewer, Version};
 
@@ -158,18 +158,39 @@ fn without_skills(folders: &[PathBuf]) -> Result<Option<String>> {
     Ok((!off.is_empty()).then(|| format!("skills.config=[{}]", off.join(","))))
 }
 
-/// Removes the rollout files of the session, and no other. Tests have a folder of their own.
-pub fn forget(id: &str) -> Result<()> {
+/// Where Codex keeps its sessions, and how far down: `sessions/<year>/<month>/<day>/`. Tests have a folder of their
+/// own.
+fn kept() -> [(PathBuf, u32); 2] {
     let home = if testing() {
         state_dir().join("codex")
     } else {
         codex_home()
     };
-    let ours =
-        |name: &str, is_dir: bool| !is_dir && name.starts_with("rollout-") && name.contains(id);
-    // `sessions/<year>/<month>/<day>/`
-    remove_named(&home.join("sessions"), 3, &ours)?;
-    remove_named(&home.join("archived_sessions"), 0, &ours)
+    [
+        (home.join("sessions"), 3),
+        (home.join("archived_sessions"), 0),
+    ]
+}
+
+fn is_rollout_of(id: &str) -> impl Fn(&str, bool) -> bool + '_ {
+    move |name, is_dir| !is_dir && name.starts_with("rollout-") && name.contains(id)
+}
+
+/// The rollout files of the session.
+pub fn records(id: &str) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for (folder, depth) in kept() {
+        found.extend(find_named(&folder, depth, &is_rollout_of(id))?);
+    }
+    Ok(found)
+}
+
+/// Removes the rollout files of the session, and no other.
+pub fn forget(id: &str) -> Result<()> {
+    for (folder, depth) in kept() {
+        remove_named(&folder, depth, &is_rollout_of(id))?;
+    }
+    Ok(())
 }
 
 /// What every session gets. `codex exec resume` refuses two of the options, so for it one is said as a setting;

@@ -2,14 +2,15 @@
 
 use std::collections::HashSet;
 use std::env;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
 
 use crate::agent::{self, Ending, Part, Session};
-use crate::files::{at, remove_named};
+use crate::files::{at, find_named, remove_named};
 use crate::places::{home, state_dir, testing};
 use crate::result::{self, ResultLine};
 use crate::{Result, Reviewer, Version};
@@ -102,26 +103,39 @@ pub fn part(log: &str) -> Part {
     Part {
         worked: answered || result::last(log).is_some_and(|line| line.total_cost_usd > 0.0),
         unpaid: whole && gave_up(&lines),
-        silent: lines.is_empty(),
     }
 }
 
-/// Its `result` says an error that cost nothing, and only Claude Code itself (`<synthetic>`) wrote a message.
+/// The errors of a message (`SDKAssistantMessageError` of the Agent SDK) that turn a request down before a model does
+/// anything. Not `server_error`, `overloaded` or `unknown`: those can come in the middle of an answer.
+const REFUSALS: [&str; 6] = [
+    "rate_limit",
+    "billing_error",
+    "authentication_failed",
+    "oauth_org_not_allowed",
+    "account_on_hold",
+    "model_not_found",
+];
+
+/// Claude Code itself (`<synthetic>`) wrote every message, one of them a refusal, and its `result` is an error that
+/// says it used nothing. A number that is missing says nothing.
 fn gave_up(lines: &[Value]) -> bool {
-    let zero = |of: &Value, names: &[&str]| {
-        names
-            .iter()
-            .all(|name| of[name].as_f64().is_none_or(|n| n == 0.0))
-    };
-    let mut gave_up = false;
+    let zero = |of: &Value, names: &[&str]| names.iter().all(|name| of[name].as_f64() == Some(0.0));
+    let (mut refused, mut used_nothing) = (false, false);
     for line in lines {
-        let nothing = match line["type"].as_str().unwrap_or_default() {
-            "system" => line["subtype"] != "thinking_tokens",
-            "rate_limit_event" => true,
-            "assistant" => line["message"]["model"] == "<synthetic>",
+        match line["type"].as_str().unwrap_or_default() {
+            "system" if line["subtype"] != "thinking_tokens" => {}
+            "rate_limit_event" => {}
+            "assistant" if line["message"]["model"] == "<synthetic>" => {
+                match line["error"].as_str() {
+                    Some(error) if REFUSALS.contains(&error) => refused = true,
+                    None if line["error"].is_null() => {}
+                    _ => return false,
+                }
+            }
             "result" => {
-                gave_up = line["is_error"] == true;
-                zero(line, &["total_cost_usd"])
+                used_nothing = line["is_error"] == true
+                    && zero(line, &["total_cost_usd"])
                     && zero(
                         &line["usage"],
                         &[
@@ -131,7 +145,7 @@ fn gave_up(lines: &[Value]) -> bool {
                             "cache_creation_input_tokens",
                         ],
                     )
-                    && line["modelUsage"].as_object().is_none_or(|models| {
+                    && line["modelUsage"].as_object().is_some_and(|models| {
                         models.values().all(|model| {
                             zero(
                                 model,
@@ -144,15 +158,15 @@ fn gave_up(lines: &[Value]) -> bool {
                                 ],
                             )
                         })
-                    })
+                    });
+                if !used_nothing {
+                    return false;
+                }
             }
-            _ => false,
-        };
-        if !nothing {
-            return false;
+            _ => return false,
         }
     }
-    gave_up
+    refused && used_nothing
 }
 
 /// The input of the requests in the logs that came from the cache, and all of it. A log says the usage of a request
@@ -185,6 +199,25 @@ fn config_dir() -> PathBuf {
         return state_dir().join("claude");
     }
     env::var_os("CLAUDE_CONFIG_DIR").map_or_else(|| home().join(".claude"), PathBuf::from)
+}
+
+/// The transcripts of the session, `projects/<project>/<id>.jsonl`.
+pub fn records(id: &str) -> Result<Vec<PathBuf>> {
+    let transcript = format!("{id}.jsonl");
+    find_named(&config_dir().join("projects"), 1, &|name, is_dir| {
+        !is_dir && name == transcript
+    })
+}
+
+/// The folder that a transcript is of: the first `cwd` that a line of it says.
+pub fn folder_of(transcript: &Path) -> io::Result<Option<String>> {
+    for line in BufReader::new(File::open(transcript)?).lines() {
+        let line: Value = serde_json::from_str(&line?).unwrap_or_default();
+        if let Some(cwd) = line["cwd"].as_str() {
+            return Ok(Some(cwd.into()));
+        }
+    }
+    Ok(None)
 }
 
 /// Removes `projects/<project>/<id>.jsonl`, what is beside it under the same name, and the folder `<id>`.

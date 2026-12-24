@@ -94,11 +94,16 @@ pub fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & REPARSE_POINT != 0)
 }
 
-/// Removes the files and folders that `ours` picks by name, in `folder` and at most `depth` folders below it.
-/// `folder` itself and all below it: no link is followed or removed.
-pub fn remove_named(folder: &Path, depth: u32, ours: &dyn Fn(&str, bool) -> bool) -> Result<()> {
+/// The files and folders that `ours` picks by name, in `folder` and at most `depth` folders below it, but not below a
+/// picked one. `folder` itself and all below it: no link is followed or picked.
+pub fn find_named(
+    folder: &Path,
+    depth: u32,
+    ours: &dyn Fn(&str, bool) -> bool,
+) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
     if is_link(folder) {
-        return Ok(());
+        return Ok(found);
     }
     for path in entries(folder)? {
         if is_link(&path) {
@@ -107,16 +112,38 @@ pub fn remove_named(folder: &Path, depth: u32, ours: &dyn Fn(&str, bool) -> bool
         let is_dir = path.is_dir();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if ours(&name, is_dir) {
-            if is_dir {
-                fs::remove_dir_all(&path).map_err(at(&path))?;
-            } else {
-                fs::remove_file(&path).map_err(at(&path))?;
-            }
+            found.push(path);
         } else if is_dir && depth > 0 {
-            remove_named(&path, depth - 1, ours)?;
+            found.extend(find_named(&path, depth - 1, ours)?);
+        }
+    }
+    Ok(found)
+}
+
+/// Removes what `find_named` finds.
+pub fn remove_named(folder: &Path, depth: u32, ours: &dyn Fn(&str, bool) -> bool) -> Result<()> {
+    for path in find_named(folder, depth, ours)? {
+        if path.is_dir() {
+            fs::remove_dir_all(&path).map_err(at(&path))?;
+        } else {
+            fs::remove_file(&path).map_err(at(&path))?;
         }
     }
     Ok(())
+}
+
+/// Again for a moment while it fails for another reason than something that is not there, as when a virus scanner
+/// holds a file.
+pub fn patiently<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 0..20 {
+        match act() {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
+    act()
 }
 
 /// Renames a folder, or copies it when it goes to another drive. A link in its place is left where it is: the copy

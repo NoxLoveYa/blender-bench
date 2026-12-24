@@ -4,20 +4,21 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::session;
 use crate::{Version, agent};
 
-/// The longest that a session is waited for, from its start.
+/// The longest that a session is waited for, from when its build took its turn: preparing it can take long too.
 const LIMIT: Duration = Duration::from_secs(60);
 
 /// The fresh session of a version that others of it wait for.
 pub struct First {
     model: String,
     log: PathBuf,
-    spawned: OnceLock<Instant>,
+    since: Instant,
+    spawned: AtomicBool,
     over: AtomicBool,
 }
 
@@ -26,15 +27,13 @@ impl First {
     pub fn answered(&self) -> bool {
         let worked = || {
             session::read(&self.log)
-                .and_then(|log| agent::part(&self.model, &log))
+                .and_then(|log| agent::part(&self.model, &log, ""))
                 .is_ok_and(|part| part.worked)
         };
-        // Before the start, the log is not yet the one of this session.
         self.over.load(Ordering::SeqCst)
-            || self
-                .spawned
-                .get()
-                .is_some_and(|since| since.elapsed() >= LIMIT || worked())
+            || self.since.elapsed() >= LIMIT
+            // Before the start, the log is not yet the one of this session.
+            || self.spawned.load(Ordering::SeqCst) && worked()
     }
 }
 
@@ -43,7 +42,7 @@ pub struct Lead(Arc<First>);
 
 impl Lead {
     pub fn spawned(&self) {
-        let _ = self.0.spawned.set(Instant::now());
+        self.0.spawned.store(true, Ordering::SeqCst);
     }
 }
 
@@ -74,7 +73,8 @@ impl Stagger {
         let first = Arc::new(First {
             model: version.model.clone(),
             log: run.join(session::LOG),
-            spawned: OnceLock::new(),
+            since: Instant::now(),
+            spawned: AtomicBool::new(false),
             over: AtomicBool::new(false),
         });
         firsts.insert(version.id.clone(), first.clone());

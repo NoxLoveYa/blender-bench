@@ -66,10 +66,10 @@ fn number(folder: &Path) -> Option<u32> {
     name.strip_prefix("review-")?.parse().ok()
 }
 
-/// Why a review that is spent waits.
+/// Why a review that is spent waits. Also said of one of an older program, which did not count its sessions.
 pub fn spent_reason() -> String {
     format!(
-        "It used its {MOST_SESSIONS} sessions without {PASSES} usable answers. Ask for a new review to try again."
+        "None of its {MOST_SESSIONS} sessions is left to get {PASSES} usable answers. Ask for a new review to try again."
     )
 }
 
@@ -95,7 +95,7 @@ fn passes_on_disk(review: &Path) -> u32 {
         .count() as u32
 }
 
-/// For a `review.json` from before `sessions`. A lower bound: a pass done again wrote over its log.
+/// For a `review.json` from before `sessions`. A lower bound: then a pass done again wrote over its log.
 fn sessions_on_disk(review: &Path) -> Result<u32> {
     let logs = entries(review)?
         .iter()
@@ -112,6 +112,10 @@ fn read_one(folder: &Path, file: &Path) -> Result<Review> {
         serde_json::from_value(value).map_err(|e| format!("{}: {e}", file.display()))?;
     if !counted {
         review.sessions = sessions_on_disk(folder)?;
+        // A lower bound is not enough to go on with: it may have used them all.
+        if review.state != ReviewState::Done {
+            review.sessions = review.sessions.max(MOST_SESSIONS);
+        }
     }
     if review.state != ReviewState::Done && review.sessions >= MOST_SESSIONS {
         // A crash can come before `review.json` counts the last pass, and then it is not spent.

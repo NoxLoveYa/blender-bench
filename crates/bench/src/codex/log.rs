@@ -1,5 +1,9 @@
 //! Reads the log of `codex exec --json`: how the session ended, what it cost and what it answered.
 
+use std::fs::File;
+use std::io::{self, BufRead, BufReader};
+use std::path::Path;
+
 use serde_json::Value;
 
 use super::price::{self, Usage};
@@ -54,39 +58,56 @@ pub fn session_in(log: &str) -> Option<String> {
         .and_then(|line| line["thread_id"].as_str().map(str::to_string))
 }
 
-pub fn part(log: &str) -> Part {
+pub fn part(log: &str, stderr: &str) -> Part {
     let (lines, whole) = agent::lines(log);
-    let mut part = Part {
-        worked: false,
-        unpaid: whole && gave_up(&lines),
-        silent: true,
-    };
-    for line in &lines {
-        match line["type"].as_str().unwrap_or_default() {
-            "thread.started" => part.silent = false,
-            "turn.completed" => part.worked |= line["usage"]["output_tokens"].as_u64() > Some(0),
-            kind if kind.starts_with("item.") => part.worked |= line["item"]["type"] != "error",
-            _ => {}
-        }
+    // Without a sign-in, `codex exec` ends before it starts a thread and says so on `stderr` alone.
+    let signed_out = log.trim().is_empty() && stderr.contains("Not logged in. Run `codex login`");
+    let worked = lines
+        .iter()
+        .any(|line| match line["type"].as_str().unwrap_or_default() {
+            "turn.completed" => line["usage"]["output_tokens"].as_u64() > Some(0),
+            kind => kind.starts_with("item.") && line["item"]["type"] != "error",
+        });
+    Part {
+        worked,
+        unpaid: signed_out || whole && gave_up(&lines),
     }
-    part
 }
 
-/// The turn failed with no item but errors. A stream that broke had reached the model, unless the request itself
-/// could not be sent.
+/// How a message of Codex 0.180.0 starts that turns a request down before a model does anything
+/// (`protocol/src/error.rs`, `login/src/auth/manager.rs`). Any other may have been paid for.
+const REFUSALS: [&str; 8] = [
+    "You’ve hit your usage limit",
+    "Your workspace is out of credits.",
+    "You hit your spend cap set",
+    "Quota exceeded. Check your plan and billing details.",
+    "To use Codex with your ChatGPT plan, upgrade to Plus",
+    "Your access token could not be refreshed",
+    "unexpected status 401 Unauthorized",
+    // Only a request that could not be sent.
+    "Connection failed: ",
+];
+
+fn refused(message: &Value) -> bool {
+    let text = message.as_str().unwrap_or_default();
+    // A new try says in brackets why.
+    let text = text
+        .strip_prefix("Reconnecting... ")
+        .and_then(|rest| rest.split_once(" ("))
+        .map_or(text, |(_, why)| why);
+    REFUSALS.iter().any(|start| text.starts_with(start))
+}
+
+/// The turn failed with no item but errors, and every error is a refusal.
 fn gave_up(lines: &[Value]) -> bool {
-    let broke = |message: &Value| {
-        let message = message.as_str().unwrap_or_default();
-        message.contains("stream disconnected") && !message.contains("error sending request")
-    };
     let mut gave_up = false;
     for line in lines {
         let nothing = match line["type"].as_str().unwrap_or_default() {
             "thread.started" | "turn.started" => true,
-            "error" => !broke(&line["message"]),
+            "error" => refused(&line["message"]),
             "turn.failed" => {
                 gave_up = true;
-                !broke(&line["error"]["message"])
+                refused(&line["error"]["message"])
             }
             "item.started" | "item.updated" | "item.completed" => line["item"]["type"] == "error",
             _ => false,
@@ -164,6 +185,17 @@ pub fn ending(model: &str, log: &str, stderr: &str) -> Ending {
         turns,
         answer,
     }
+}
+
+/// The folder that a rollout is of: the `cwd` of its first line, `session_meta`.
+pub fn folder_of(rollout: &Path) -> io::Result<Option<String>> {
+    let mut first = String::new();
+    BufReader::new(File::open(rollout)?).read_line(&mut first)?;
+    let line: Value = serde_json::from_str(&first).unwrap_or_default();
+    let cwd = line["payload"]["cwd"].as_str();
+    Ok(cwd
+        .filter(|_| line["type"] == "session_meta")
+        .map(str::to_string))
 }
 
 #[cfg(test)]

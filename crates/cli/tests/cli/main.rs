@@ -136,7 +136,11 @@ fn counted(kind: &str, work: impl FnOnce()) {
     fs::remove_file(marker).unwrap();
 }
 
-const USAGE_LIMIT: &str = r#"{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"You've hit your limit"}"#;
+const USAGE_LIMIT: &str = concat!(
+    r#"{"type":"assistant","message":{"model":"<synthetic>"},"error":"rate_limit"}"#,
+    "\n",
+    r#"{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"You've hit your limit","total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{}}"#,
+);
 
 const REFUSAL: &str = r#"{"type":"result","subtype":"success","is_error":true,"stop_reason":"refusal","result":"I will not score these."}"#;
 
@@ -155,9 +159,9 @@ fn keep_call(stub: &Path, args: &[String]) {
     fs::write(stub.join(name), call.to_string()).unwrap();
 }
 
-/// What a real program keeps of a session, here under the test's state folder. One that is to go on and is not there
-/// is refused with `no`.
-fn keep_transcript(file: &str, goes_on: bool, no: &str) {
+/// What a real program keeps of a session, here under the test's state folder, beginning with `first`. One that is to
+/// go on and is not there is refused with `no`.
+fn keep_transcript(file: &str, goes_on: bool, no: &str, first: &Value) {
     let state = PathBuf::from(std::env::var_os("BENCH_STATE_DIR").unwrap());
     let file = state.join(file);
     if goes_on && !file.is_file() {
@@ -165,7 +169,13 @@ fn keep_transcript(file: &str, goes_on: bool, no: &str) {
         std::process::exit(1);
     }
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, "").unwrap();
+    fs::write(&file, format!("{first}\n")).unwrap();
+}
+
+/// The folder of this session's work, which a real program writes into its record of it.
+fn work_folder() -> String {
+    let folder = std::env::current_dir().unwrap();
+    folder.to_string_lossy().into_owned()
 }
 
 /// The model `claude-limit` hits its usage limit, `claude-kaput` fails; all others deliver. With `limit-first` in the
@@ -191,12 +201,16 @@ fn stand_in_claude(args: &[String]) {
     let resumed = value("--resume");
     let id = resumed.or_else(|| value("--session-id"));
     let id = id.cloned().unwrap_or_default();
+    // The same folder written another way must still be known as it.
+    let cwd = work_folder().to_uppercase().replace('\\', "/");
     keep_transcript(
         &format!("claude/projects/work/{id}.jsonl"),
         resumed.is_some(),
         &format!("No conversation found with session ID: {id}"),
+        &serde_json::json!({ "type": "user", "cwd": cwd }),
     );
-    keep_transcript(&format!("claude/projects/work/{id}/tool.txt"), false, "");
+    let tool = format!("claude/projects/work/{id}/tool.txt");
+    keep_transcript(&tool, false, "", &Value::Null);
     println!(r#"{{"type":"system","subtype":"init"}}"#);
     // Each only once.
     if fs::remove_file(stub.join("limit-first")).is_ok() {
@@ -257,7 +271,7 @@ fn stand_in_codex(args: &[String]) {
     }
     if args.iter().any(|a| a == "gpt-limit") {
         println!(
-            r#"{{"type":"turn.failed","error":{{"message":"You've hit your usage limit."}}}}"#
+            r#"{{"type":"turn.failed","error":{{"message":"You’ve hit your usage limit."}}}}"#
         );
         return;
     }
@@ -272,10 +286,12 @@ fn stand_in_codex(args: &[String]) {
             nanos() & 0xffff_ffff_ffff
         )
     });
+    let cwd = format!(r"\\?\{}", work_folder());
     keep_transcript(
         &format!("codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-{id}.jsonl"),
         resumed.is_some(),
         &format!("Error: thread/resume: no rollout found for thread id {id}"),
+        &serde_json::json!({ "type": "session_meta", "payload": { "id": id, "cwd": cwd } }),
     );
     println!(r#"{{"type":"thread.started","thread_id":"{id}"}}"#);
     println!(
@@ -1384,7 +1400,7 @@ fn a_usage_limit_of_one_account_does_not_hold_back_the_other() {
         (3, &"stands-still".into()),
         "{said}"
     );
-    assert_eq!(said["reason"], "Codex: You've hit your usage limit.");
+    assert_eq!(said["reason"], "Codex: You’ve hit your usage limit.");
     let states = bench.states(id);
     let of = |state: &str, reason: &str| (state.to_string(), reason.to_string());
     // By version, then number: the two of `spent` wait, the second untried, and both of `a` are done.
@@ -1396,7 +1412,7 @@ fn a_usage_limit_of_one_account_does_not_hold_back_the_other() {
             of("done", ""),
             of("done", ""),
             of("waiting", ""),
-            of("waiting", "Codex: You've hit your usage limit."),
+            of("waiting", "Codex: You’ve hit your usage limit."),
         ],
         "{states:?}"
     );

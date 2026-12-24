@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::files::{at, copy_dir, entries, write_json};
+use crate::files::{at, copy_dir, entries, is_link, write_json};
 use crate::store::{self, ExperimentFile, check_id};
 use crate::{
     Case, Experiment, NewExperiment, Outcome, Result, ReviewState, SkillCommit, Skills, Store,
@@ -172,14 +172,33 @@ pub fn check_case(case: &Case, folder: &Path) -> Result<()> {
             if !inside || !reference.starts_with("refs") || !file.is_file() {
                 return wrong(format!("{} is not a file in refs/", reference.display()));
             }
-            // Where it really is: a junction or symlink on the way could lead to any file of the PC.
-            let real = fs::canonicalize(&file).map_err(at(&file))?;
-            if !real.starts_with(fs::canonicalize(folder).map_err(at(folder))?) {
+            if !lies_in(folder, &file)? {
                 return wrong(format!(
                     "{} leads out of the case folder",
                     reference.display()
                 ));
             }
+        }
+    }
+    check_links(&folder.join("refs")).or_else(wrong)
+}
+
+/// Whether the file is in the folder where it really is: a junction or symlink on the way could lead to any file of
+/// the PC.
+pub fn lies_in(folder: &Path, file: &Path) -> Result<bool> {
+    let real = |path: &Path| fs::canonicalize(path).map_err(at(path));
+    Ok(real(file)?.starts_with(real(folder)?))
+}
+
+/// Refuses a junction, symlink or another reparse point anywhere in `folder`, itself included: what is behind one is
+/// not of the case, and all in `refs/` goes to a reviewer.
+pub fn check_links(folder: &Path) -> Result<()> {
+    if is_link(folder) {
+        return Err(format!("{} is a link to somewhere else", folder.display()));
+    }
+    if folder.is_dir() {
+        for path in entries(folder)? {
+            check_links(&path)?;
         }
     }
     Ok(())
@@ -395,8 +414,22 @@ mod tests {
         };
         let error = check_case(&case("refs/out/secret.png"), &folder).unwrap_err();
         assert!(error.contains("leads out"), "{error}");
+        // Also where no view names a file behind it: all in refs/ goes to a reviewer.
         fs::write(folder.join("refs/own.png"), "").unwrap();
+        let error = check_case(&case("refs/own.png"), &folder).unwrap_err();
+        assert!(error.contains("is a link"), "{error}");
+        fs::remove_dir(folder.join("refs").join("out")).unwrap();
         assert_eq!(check_case(&case("refs/own.png"), &folder), Ok(()));
+        // refs/ itself one.
+        fs::rename(folder.join("refs"), root.join("real")).unwrap();
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([folder.join("refs"), root.join("real")])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert!(check_case(&case("refs/own.png"), &folder).is_err());
+        fs::remove_dir(folder.join("refs")).unwrap();
         fs::remove_dir_all(&root).unwrap();
     }
 

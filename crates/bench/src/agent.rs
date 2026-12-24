@@ -5,9 +5,11 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::files::patiently;
 use crate::places::testing;
 use crate::providers::provider_of;
 use crate::result::Verdict;
@@ -207,17 +209,16 @@ pub fn lines(log: &str) -> (Vec<Value>, bool) {
 pub struct Part {
     /// The model did something, so something was spent.
     pub worked: bool,
-    /// The log shows that the program gave up before a model did anything, as after a usage limit or a sign-in or
-    /// network error at the first request. In doubt false: then it was spent.
+    /// The log shows that a request was turned down before a model did anything, as after a usage limit or without a
+    /// sign-in. Only what is recognized counts, and in doubt it is false: then it was spent.
     pub unpaid: bool,
-    /// No session began.
-    pub silent: bool,
 }
 
-pub fn part(model: &str, log: &str) -> Result<Part> {
+/// `log` must be the whole log: one that could not be read is not an empty one.
+pub fn part(model: &str, log: &str, stderr: &str) -> Result<Part> {
     Ok(match provider_of(model)? {
         Provider::Claude => claude::part(log),
-        Provider::OpenAi => codex::part(log),
+        Provider::OpenAi => codex::part(log, stderr),
     })
 }
 
@@ -239,7 +240,7 @@ pub fn totals(model: &str, logs: &[String]) -> Result<(f64, f64, u32)> {
     }
     let mut worked = Vec::new();
     for log in logs {
-        if part(model, log)?.worked {
+        if part(model, log, "")?.worked {
             worked.push(log);
         }
     }
@@ -280,10 +281,41 @@ pub fn share((cached, all): (u64, u64)) -> Option<f64> {
     (all > 0).then(|| cached as f64 / all as f64)
 }
 
-/// Removes the program's own record of the session, and nothing else.
-pub fn forget_session(model: &str, id: &str) -> Result<()> {
+/// Whether the program keeps a record of the session that does not surely say it was work in `folder`: of another
+/// folder, without one, or not to be read. Then it is neither gone on with nor removed. False without a record.
+pub fn not_of(model: &str, id: &str, folder: &Path) -> Result<bool> {
     if !is_session_id(id) {
         return Err(format!("\"{id}\" is not a session id"));
+    }
+    type FolderOf = fn(&Path) -> io::Result<Option<String>>;
+    let (records, folder_of): (_, FolderOf) = match provider_of(model)? {
+        Provider::Claude => (claude::records(id)?, claude::folder_of),
+        Provider::OpenAi => (codex::records(id)?, codex::folder_of),
+    };
+    Ok(records.iter().any(|record| {
+        let said = patiently(|| folder_of(record));
+        !matches!(said, Ok(Some(said)) if same_work(&said, folder))
+    }))
+}
+
+/// Work folders are told apart by their two random names, however the way to them is written: in any case, with
+/// `\\?\`, short names or other slashes.
+fn same_work(said: &str, folder: &Path) -> bool {
+    let names = |path: &str| -> Vec<String> {
+        path.rsplit(['\\', '/'])
+            .filter(|name| !name.is_empty())
+            .take(2)
+            .map(str::to_ascii_lowercase)
+            .collect()
+    };
+    names(said) == names(&folder.to_string_lossy())
+}
+
+/// Removes the program's own record of the session of work in `folder`, and nothing else. A record that is not surely
+/// of that work stays.
+pub fn forget_session(model: &str, id: &str, folder: &Path) -> Result<()> {
+    if not_of(model, id, folder)? {
+        return Ok(());
     }
     match provider_of(model)? {
         Provider::Claude => claude::forget(id),
@@ -389,39 +421,93 @@ mod tests {
     fn only_a_session_that_surely_did_nothing_is_unpaid() {
         let init = r#"{"type":"system","subtype":"init"}"#;
         let limit = r#"{"type":"assistant","message":{"model":"<synthetic>","content":[]},"error":"rate_limit"}"#;
-        let result = r#"{"type":"result","is_error":true,"total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0},"modelUsage":{},"result":"You've hit your limit"}"#;
+        let result = r#"{"type":"result","is_error":true,"total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{},"result":"You've hit your limit"}"#;
         let answered = r#"{"type":"assistant","message":{"model":"claude-a","content":[]}}"#;
-        let claude = |lines: &[&str]| part("claude-a", &lines.join("\n")).unwrap().unpaid;
+        let claude = |lines: &[&str]| part("claude-a", &lines.join("\n"), "").unwrap().unpaid;
         assert!(claude(&[init, limit, result]));
+        let signed_out = limit.replace("rate_limit", "authentication_failed");
+        assert!(claude(&[init, &signed_out, result]));
         // The model worked before the limit.
         assert!(!claude(&[init, answered, limit, result]));
-        let charged = result.replace(r#""output_tokens":0"#, r#""output_tokens":7"#);
-        assert!(!claude(&[init, &charged]));
-        let priced = result.replace(
-            r#""modelUsage":{}"#,
-            r#""modelUsage":{"m":{"costUSD":0.1}}"#,
-        );
-        assert!(!claude(&[init, &priced]));
+        // An error that is not a refusal, one that nobody knows, and a result without one.
+        for error in ["server_error", "unknown", "something_new"] {
+            assert!(!claude(&[
+                init,
+                &limit.replace("rate_limit", error),
+                result
+            ]));
+        }
+        assert!(!claude(&[init, result]));
+        // A number that says more than 0, is missing or is none.
+        for (from, to) in [
+            (r#""output_tokens":0"#, r#""output_tokens":7"#),
+            (r#""output_tokens":0,"#, ""),
+            (r#""total_cost_usd":0,"#, ""),
+            (r#""total_cost_usd":0"#, r#""total_cost_usd":"0""#),
+            (r#""modelUsage":{},"#, ""),
+            (
+                r#""modelUsage":{}"#,
+                r#""modelUsage":{"m":{"costUSD":0.1}}"#,
+            ),
+            (r#""modelUsage":{}"#, r#""modelUsage":{"m":{}}"#),
+        ] {
+            assert!(
+                !claude(&[init, limit, &result.replace(from, to)]),
+                "{from} {to}"
+            );
+        }
         // Cut off, or a line half written: what it did is not known.
-        assert!(!claude(&[init]));
-        assert!(!claude(&[init, "{\"ty", result]));
+        assert!(!claude(&[init, limit]));
+        assert!(!claude(&[init, limit, "{\"ty", result]));
         assert!(!claude(&[]));
 
         let started = r#"{"type":"thread.started","thread_id":"t"}
 {"type":"turn.started"}"#;
-        let codex = |lines: &[&str]| part("gpt-6-luna", &lines.join("\n")).unwrap().unpaid;
-        let failed = |message: &str| {
-            serde_json::json!({ "type": "turn.failed", "error": { "message": message } })
-                .to_string()
+        let codex = |lines: &[&str]| part("gpt-6-luna", &lines.join("\n"), "").unwrap().unpaid;
+        let line = |kind: &str, message: &str| {
+            let mut line = serde_json::json!({ "type": kind, "message": message });
+            if kind == "turn.failed" {
+                line["error"] = serde_json::json!({ "message": message });
+            }
+            line.to_string()
         };
-        let limit = failed("You've hit your usage limit.");
+        let failed = |message: &str| line("turn.failed", message);
+        let limit = failed("You’ve hit your usage limit. Try again at 4:00 PM.");
         assert!(codex(&[started, &limit]));
-        let offline = failed("stream disconnected before completion: error sending request");
-        assert!(codex(&[started, &offline]));
-        let dropped = failed("stream disconnected before completion: idle timeout");
-        assert!(!codex(&[started, &dropped]));
+        for refusal in [
+            "unexpected status 401 Unauthorized: no, url: https://x",
+            "Your access token could not be refreshed. Please log out and sign in again.",
+            "Connection failed: error sending request",
+        ] {
+            assert!(codex(&[started, &failed(refusal)]), "{refusal}");
+        }
+        let waiting = line(
+            "error",
+            "Reconnecting... waiting for network (Connection failed: error sending request)",
+        );
+        assert!(codex(&[started, &waiting, &limit]));
+        for other in [
+            "stream disconnected before completion: error sending request",
+            "something nobody has seen",
+            "",
+        ] {
+            assert!(!codex(&[started, &failed(other)]), "{other}");
+        }
+        assert!(!codex(&[started, r#"{"type":"turn.failed"}"#]));
+        // A request before the refused one broke off: it had reached the model.
+        let broke = line(
+            "error",
+            "Reconnecting... 1/5 (stream disconnected before completion)",
+        );
+        assert!(!codex(&[started, &broke, &limit]));
         let thought = r#"{"type":"item.completed","item":{"type":"reasoning"}}"#;
         assert!(!codex(&[started, thought, &limit]));
         assert!(!codex(&[started]));
+
+        let said = "Not logged in. Run `codex login` or set CODEX_API_KEY.\n";
+        let signed_out = |log: &str| part("gpt-6-luna", log, said).unwrap().unpaid;
+        assert!(signed_out(""));
+        assert!(!signed_out(started));
+        assert!(!codex(&[]));
     }
 }

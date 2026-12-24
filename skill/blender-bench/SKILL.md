@@ -13,7 +13,9 @@ the versions by quality and time.
 ## Spending rules
 
 - Every build is a real session on the user's account (`claude-` models: Claude allowance; `gpt-` models: ChatGPT
-  plan), and a review is 3 more sessions, up to 6 when answers do not fit. Start only what the user asked for.
+  plan), and a review is 3 more sessions, up to 6 when answers do not fit or a session is interrupted. The 6 are for
+  the review's whole life, also across `continue`; after them only a new review goes on. Start only what the user
+  asked for.
 - Run `plan` first and tell them the number of builds, the longest time, the review sessions, both as planned and at
   most (`review_sessions`, `review_sessions_most`), and whose account (`spends`). `models` lists the models.
 - The smallest useful test first: 2 versions, 1 build each.

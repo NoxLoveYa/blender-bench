@@ -25,7 +25,8 @@ about 3.5 minutes and $3.2 at list price.
 - Start only what the owner asked for. `plan` first, and tell them the number of builds, the longest time, the review
   sessions, both numbers (`review_sessions`, 3, and `review_sessions_most`, 6), and which account each goes to
   (`spends`). The most holds for the whole life of a review: after its 6th session nothing starts another, only a new
-  review does. A session that halted before the model did anything (usage limit, sign-in, network) is not counted.
+  review does. A session that the program turned down before the model did anything (usage limit, sign-in, a request that
+  could not be sent) is not counted; one that ended in a way that does not show this is.
 - Ask for a review only when the owner wants one. A second review costs as much again.
 - The smallest useful test first: 2 versions × 1 build. More builds only when the difference matters and they agree.
 - A stopped or failed benchmark has already spent what it built.
@@ -280,7 +281,9 @@ A build that was cut off (stop, crash, power loss, usage limit, sign-in or netwo
 goes on in the same session, so what it spent is not paid twice. `resumed` counts how often. A run with `lost` true is
 one whose session cannot be gone on with: **ask the owner before `again`**, since it pays for a whole new build.
 `again` also takes a cut run that is not `lost`, for one that `continue` fails on every time. When the owner does not
-want to pay for either again, `leave-out` ends it.
+want to pay for either again, `leave-out` ends it. A build is started afresh by `continue` only when it is certain that
+its session spent nothing. A session without a sure id, or whose record is not surely of this run's work folder, is
+`lost`.
 
 `cost_usd` of `averages` is over the builds with a known cost only: `cost_known_of` {`known`, `ended`} says how many of
 the ended builds those are.
@@ -389,14 +392,15 @@ conclude. If a note names a result by a letter, `pass-<n>.json` in the review's 
 | A run `lost`, "Its session was cut off and cannot be gone on with" | `continue` leaves it. Tell the owner why and ask: `again <id> --run <run id>` pays for a new build, `leave-out <id> --run <run id>` ends it unpaid, for good. |
 | "Codex cannot be told to skip ...AGENTS.md" | Tell the owner: the file must be moved away while GPT models run. Then `continue`. |
 | `stands-still`, "Its background process ended early" or "Interrupted" | A crash or a restart of the PC, or a disk that could not be written. `continue`: a build whose session had ended is finished, not built again. |
-| `continue` fails: a run "is built but cannot be finished" | Its files could not be moved. Remove what the error names, then `continue`. |
+| `continue` fails: a run "is built but cannot be finished" | Its files could not be moved, or another program holds one. Close it or remove what the error names, then `continue`. |
+| A run `waiting`, "... session.txt is damaged" | `continue` leaves it. Tell the owner and ask: `again` pays for a new build, `leave-out` ends it unpaid. |
 | `continue` fails: "outcome.json is missing" | The run's state was lost and its log shows no finished session. Tell the owner: only moving the run's folder away builds it again. |
 | `continue` fails and names a case, a version or two runs | The benchmark's frozen files are damaged. Tell the owner. |
 | "Waits for a free place" for a long time | Others build. `limit` shows `in_use`; wait. |
 | A run `built` with "The pictures failed" | Read `photograph.log` in the run's `dir`; `continue` tries again. |
 | A run `failed` | `reason` says why. `log.jsonl` and `stderr.log` in its `dir` say more; `work/` holds its scripts. |
 | A review `waiting` with a reason | A usage limit, sign-in or network problem (the other reviews of that program do not start either), a stop, a session that ended early, as after a refusal, or "The reviewer's answer does not fit". Only `continue` goes on with it: it keeps the passes done and tries every review that is not done and has sessions left. Asking for a new `review` does only the new one. The logs are in the review's `dir`. |
-| A review says "It used its 6 sessions without 3 usable answers" | `continue` does nothing for it. Tell the owner; ask for a new `review` only when they want one. |
+| A review says "None of its 6 sessions is left" (also one that an older version started and did not finish) | `continue` does nothing for it. Tell the owner; ask for a new `review` only when they want one. |
 | `start` or `continue` fails: "it was stopped while it started" | Someone ran `stop` after it was called. `continue` only if it should run after all. |
 | "the background process ..." from `start` | The benchmark exists: `continue <id>`. `worker.log` in its `dir` may say why. |
 | "The folder with the cases and versions was not found" | Set `BLENDER_BENCH_ROOT` to the blender-bench checkout. |
