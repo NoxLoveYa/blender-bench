@@ -52,7 +52,8 @@ What a mark means: 10 = cannot be told from the reference. 5 = clearly recognisa
 - The facts let you check limits of the task on size and triangles. Other limits, such as texture sizes or what an
   exported file holds, cannot be checked here: leave them out. A broken limit is a fault: name it in the note.
 
-For each result, write a note of one or two sentences. Name its faults with the letter, the view and the part, such as
-"B, view left: the handle does not touch the body."
+For each result, write a note of one or two sentences. Name its faults with the view and the part, such as "View left: the
+handle does not touch the body." The note is read apart from the others: write no letters of results in it, neither its
+own nor another's.
 
 Answer with one entry for each of these letters: {labels}.

@@ -139,7 +139,7 @@ all failed gets `Done` with no scores and no session.
 `BENCH_SKILLS_REPO` (default `D:\Project\blender-dev-agents`), `BLENDER_EXE` (default Blender 5.3 in Program Files),
 `BENCH_CLAUDE` (a stand-in for `claude.exe`, to try the runner without a model), `BLENDER_BENCH_ROOT` (the folder
 with `cases` and `versions`; without it, the nearest one over the exe or the current folder: `Store::find`),
-`BENCH_STATE_DIR` (places and limit, for tests).
+`BENCH_STATE_DIR` (places and limit, for tests: with it, nothing starts the real Claude Code).
 
 `tools/build.ps1` builds `bin/bbench.exe` and `bin/blender-bench.exe`, also while they run.
 
