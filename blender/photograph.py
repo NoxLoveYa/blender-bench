@@ -66,12 +66,14 @@ def stage():
     source = bpy.context.scene
     shown = {o for o in renderable(bpy.context.view_layer.layer_collection) if not o.hide_render and o.visible_camera}
     shown -= cutters(source.objects)
-    for obj in list(bpy.data.objects):
-        if obj.type in {"CAMERA", "LIGHT", "LIGHT_PROBE"}:
-            shown.discard(obj)
-            bpy.data.objects.remove(obj)
+    dropped = {o for o in bpy.data.objects if o.type in {"CAMERA", "LIGHT", "LIGHT_PROBE"}}
+    shown -= dropped
+    # A list, because hiding and linking below rebuild `all_objects`: a loop over it skips objects or gives None.
+    kept = [o for o in source.collection.all_objects if o not in dropped]
+    for obj in dropped:
+        bpy.data.objects.remove(obj)
     scene = bpy.data.scenes.new("photograph")
-    for obj in source.collection.all_objects:
+    for obj in kept:
         scene.collection.objects.link(obj)
         obj.hide_render = obj.hide_viewport = obj not in shown
     # What is counted is what is rendered.
