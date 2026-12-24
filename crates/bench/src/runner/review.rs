@@ -12,13 +12,12 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{STOPPED, Start, Work};
-use super::{build, session};
+use super::{STOPPED, Start, Work, build};
 use crate::agent::{self, ReviewInput};
 use crate::figures::Counts;
-use crate::files::{at, write_json};
+use crate::files::{at, patiently, write_json};
 use crate::freeze::now;
-use crate::process::{Ended, Tree};
+use crate::process::Ended;
 use crate::providers::provider_of;
 use crate::result::{self, Verdict};
 use crate::{
@@ -134,12 +133,8 @@ fn one(work: &Work, experiment: &Experiment, review: &mut Review) {
         }
         // A stop ended the wait for a place, and that is saved.
         Ok(None) => return,
-        Err(reason) => {
-            (review.state, review.reason) = (ReviewState::Waiting, reason);
-            if review.is_spent() {
-                review.reason = reviews::spent_reason();
-            }
-        }
+        // Whether it is spent is seen when it is read, which knows what is left in the logs.
+        Err(reason) => (review.state, review.reason) = (ReviewState::Waiting, reason),
     }
     let _ = save(work, review);
 }
@@ -158,6 +153,15 @@ fn scores(
     let mut passes = (1..=PASSES)
         .map(|n| done_pass(&folder, n, &ids))
         .collect::<Result<Vec<_>>>()?;
+    // Before a session is bought: one that ended and whose marks never got to their file.
+    for (n, done) in (1..).zip(&mut passes) {
+        if done.is_none()
+            && let Some(marks) = unused(&folder, &review.reviewer.model, n)?
+        {
+            write_marks(&folder.join(format!("pass-{n}.json")), &marks)?;
+            *done = Some(marks);
+        }
+    }
     review.passes = passes.iter().flatten().count() as u32;
     if !runs.is_empty() && review.passes < PASSES {
         if review.sessions >= MOST_SESSIONS {
@@ -236,15 +240,75 @@ fn pass(
     Err(format!("The reviewer's answer does not fit: {why}"))
 }
 
-/// What the files of the next session of pass `n` begin with: each session has its own, also over a continue.
-fn session_name(folder: &Path, n: u32) -> String {
-    let mut name = format!("pass-{n}");
-    let mut count = 1;
-    while folder.join(format!("{name}.log.jsonl")).exists() {
-        count += 1;
-        name = format!("pass-{n}-{count}");
+/// What the files of the `count`th session of pass `n` begin with.
+fn name_of(n: u32, count: u32) -> String {
+    match count {
+        1 => format!("pass-{n}"),
+        _ => format!("pass-{n}-{count}"),
     }
-    name
+}
+
+/// That of the next session of pass `n`: each session has its own, also over a continue.
+fn session_name(folder: &Path, n: u32) -> String {
+    let mut count = 1;
+    while folder
+        .join(format!("{}.log.jsonl", name_of(n, count)))
+        .exists()
+    {
+        count += 1;
+    }
+    name_of(n, count)
+}
+
+/// The marks of a session of pass `n` that ended with an answer which is not in `pass-<n>.json`, as after a crash or a
+/// failed write: it is paid for. None: no such session, or only ones from before the letters were kept. An error: a
+/// file of a session cannot be read now, so nothing says that the pass must be paid for again.
+fn unused(folder: &Path, model: &str, n: u32) -> Result<Option<Vec<answer::Mark>>> {
+    for count in 1.. {
+        let name = name_of(n, count);
+        let [letters, log, errors] = ["letters.json", "log.jsonl", "stderr.log"]
+            .map(|end| folder.join(format!("{name}.{end}")));
+        if !log.exists() {
+            break;
+        }
+        let Some(labels) = kept(&letters)? else {
+            continue;
+        };
+        let Ok(labels) = serde_json::from_slice::<Vec<(String, String)>>(&labels) else {
+            continue;
+        };
+        let log = kept(&log)?.unwrap_or_default();
+        let errors = build::read_lossy(&errors);
+        let ending = agent::ending(model, &String::from_utf8_lossy(&log), &errors)?;
+        if matches!(ending.verdict, Verdict::Completed)
+            && let Ok(marks) = marks(ending.answer, &labels)
+        {
+            return Ok(Some(marks));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether pass `n` may have such an answer, so that its review is not given up: what cannot be read now counts.
+pub fn may_have_answer(folder: &Path, model: &str, n: u32) -> bool {
+    !matches!(unused(folder, model, n), Ok(None))
+}
+
+/// The bytes of a file of a session, tried for a moment as a virus scanner can hold it. None: it is not there.
+fn kept(file: &Path) -> Result<Option<Vec<u8>>> {
+    match patiently(|| fs::read(file)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "An answer that is paid for cannot be read, so no new session starts: {}",
+            at(file)(e)
+        )),
+    }
+}
+
+fn marks(answer: Option<String>, labels: &[(String, String)]) -> Result<Vec<answer::Mark>> {
+    let answer = answer.as_deref().and_then(result::json_in);
+    answer::parse(&answer.unwrap_or_default(), labels)
 }
 
 /// A full disk or a virus scanner may let go in a moment, and the session need not be paid for again.
@@ -297,6 +361,9 @@ fn ask(
     let log_file = folder.join(format!("{name}.log.jsonl"));
     let error_file = folder.join(format!("{name}.stderr.log"));
     fs::write(&prompt_file, &filled.prompt).map_err(|e| halt(at(&prompt_file)(e)))?;
+    // Which run is behind which letter, for an answer that is read later. Never in the folder of the reviewer.
+    let letters_file = folder.join(format!("{name}.letters.json"));
+    write_json(&letters_file, &filled.labels).map_err(halt)?;
     let schema = answer::schema(&filled.labels);
     let input = ReviewInput {
         schema: &schema,
@@ -311,33 +378,31 @@ fn ask(
         .stderr(Stdio::from(File::create(&error_file).map_err(open)?));
 
     let program = provider.program();
-    // Looked at right before each session: a stop or a halt may have come since the last one.
-    if work.stopped() {
-        return Err(halt(STOPPED.into()));
-    }
-    if work.halted(provider) {
-        return Err(halt(format!(
-            "Not started: an earlier session of {program} halted"
-        )));
-    }
     // On disk before the session starts, so that a crash in it counts it too.
     review.sessions += 1;
     if let Err(e) = save(work, review) {
         review.sessions -= 1;
         return Err(halt(format!("Not started: {e}")));
     }
-    let tree = match Tree::spawn(&mut command) {
-        Ok(tree) => tree,
-        Err(e) => {
+    let tree = match work.launch(&mut command, provider) {
+        Ok(Some(tree)) => tree,
+        not_started => {
+            // `one` saves the count that is taken back.
             review.sessions -= 1;
-            return Err(halt(format!("{program} did not start: {e}")));
+            return Err(halt(match not_started {
+                Err(e) => e,
+                _ if work.stopped() => STOPPED.into(),
+                _ => format!("Not started: an earlier session of {program} halted"),
+            }));
         }
     };
     let (ended, ran) = tree
         .wait(LIMIT, &work.stop)
         .map_err(|e| halt(format!("{program}: {e}")))?;
     review.seconds += ran.as_secs_f64();
-    let log = build::read_lossy(&log_file);
+    // Not taken for empty when it cannot be read: the answer in it is paid for, and a later start takes it from there.
+    let log = kept(&log_file).map_err(halt)?.unwrap_or_default();
+    let log = String::from_utf8_lossy(&log);
     let errors = build::read_lossy(&error_file);
     let ending = agent::ending(&review.reviewer.model, &log, &errors).map_err(halt)?;
     review.cost_usd += ending.cost_usd;
@@ -351,9 +416,8 @@ fn ask(
         // A refusal or a full context would only come again.
         Verdict::Failed(reason) => return Err(halt(reason)),
         Verdict::Halt(reason) => {
-            // So that halts which spend nothing cannot use a review up. A log that cannot be read shows nothing.
-            let part = session::read(&log_file)
-                .and_then(|log| agent::part(&review.reviewer.model, &log, &errors));
+            // So that halts which spend nothing cannot use a review up.
+            let part = agent::part(&review.reviewer.model, &log, &errors);
             if part.is_ok_and(|part| part.unpaid) {
                 review.sessions -= 1;
             }
@@ -362,10 +426,9 @@ fn ask(
             return Err(halt(reason));
         }
     }
-    let answer = ending
-        .answer
-        .as_deref()
-        .and_then(result::json_in)
-        .unwrap_or_default();
-    answer::parse(&answer, &filled.labels).map_err(Trouble::Bad)
+    marks(ending.answer, &filled.labels).map_err(|why| {
+        // It stays bad: not looked at again.
+        let _ = fs::remove_file(&letters_file);
+        Trouble::Bad(why)
+    })
 }

@@ -511,6 +511,11 @@ impl Bench {
         self.root.join("stub")
     }
 
+    /// Where the stand-in keeps its records of Claude's sessions.
+    fn state_transcripts(&self) -> PathBuf {
+        self.root.join("state/claude/projects/work")
+    }
+
     fn hold(&self) {
         fs::write(self.stub().join("hold"), "").unwrap();
     }

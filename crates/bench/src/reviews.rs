@@ -10,7 +10,9 @@ use crate::figures::Counts;
 use crate::files::{at, entries, read_json, write_json};
 use crate::providers::provider_of;
 use crate::store::EFFORTS;
-use crate::{MODELS, OfferedReviewer, Result, Review, ReviewState, Reviewer, Store, agent, worker};
+use crate::{
+    MODELS, OfferedReviewer, Result, Review, ReviewState, Reviewer, Store, agent, runner, worker,
+};
 
 /// Sessions of one review. Each scores every result.
 pub const PASSES: u32 = 3;
@@ -63,7 +65,9 @@ pub fn folder(experiment: &Path, id: &str) -> PathBuf {
 /// `review-<n>`, so that they sort by when they were asked for.
 fn number(folder: &Path) -> Option<u32> {
     let name = folder.file_name()?.to_str()?;
-    name.strip_prefix("review-")?.parse().ok()
+    let n: u32 = name.strip_prefix("review-")?.parse().ok()?;
+    // Only as it is written here: `review-01` would be a second `review-1`.
+    (n > 0 && name == format!("review-{n}")).then_some(n)
 }
 
 /// Why a review that is spent waits. Also said of one of an older program, which did not count its sessions.
@@ -118,8 +122,15 @@ fn read_one(folder: &Path, file: &Path) -> Result<Review> {
         }
     }
     if review.state != ReviewState::Done && review.sessions >= MOST_SESSIONS {
-        // A crash can come before `review.json` counts the last pass, and then it is not spent.
-        review.passes = passes_on_disk(folder);
+        // A crash can come before `review.json` counts the last pass, and then it is not spent. Nor is it while the
+        // answer of a pass is only in the log of its session.
+        let model = &review.reviewer.model;
+        review.passes = (1..=PASSES)
+            .filter(|&n| {
+                folder.join(format!("pass-{n}.json")).is_file()
+                    || runner::may_have_answer(folder, model, n)
+            })
+            .count() as u32;
         if review.state == ReviewState::Waiting && review.is_spent() {
             review.reason = spent_reason();
         }
@@ -209,9 +220,16 @@ pub fn admit(experiment: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Gives a review whose request did not start a reason, so that only `Store::start` does it later. Called with the
-/// starting lock held.
-pub fn did_not_start(experiment: &Path, id: &str, why: &str) {
+fn remove(experiment: &Path, id: &str) {
+    let folder = folder(experiment, id);
+    if let Err(e) = fs::remove_dir_all(&folder) {
+        eprintln!("{}", at(&folder)(e));
+    }
+}
+
+/// Removes the review of a request that did not start, if nothing of it has begun, so that nothing pays for it later.
+/// False: it stays. Called with the starting lock held.
+pub fn withdraw(experiment: &Path, id: &str) -> bool {
     // Once admitted it may be at a worker, which holds this lock and alone writes it then. Taken before the read.
     let lock = File::options()
         .write(true)
@@ -220,20 +238,34 @@ pub fn did_not_start(experiment: &Path, id: &str, why: &str) {
         .open(experiment.join(worker::LOCK));
     let is_free = lock.as_ref().is_ok_and(|file| file.try_lock().is_ok());
     let Ok(Some(mut review)) = find(experiment, id) else {
-        return;
+        return false;
     };
-    if review.state == ReviewState::Waiting
-        && (review.reason == ASKED || review.reason.is_empty() && is_free)
+    if review.state != ReviewState::Waiting
+        || review.sessions > 0
+        || !(review.reason == ASKED || is_free)
     {
-        review.reason = if why == worker::STOPPED_START {
-            "Stopped".into()
-        } else {
-            format!("Did not start: {why}")
-        };
-        if let Err(e) = save(experiment, &review) {
-            eprintln!("{e}");
-        }
+        return false;
     }
+    // Marked first: what cannot be removed now is never done, and the next start removes it.
+    review.reason = ASKED.into();
+    if let Err(e) = save(experiment, &review) {
+        eprintln!("{e}");
+        return false;
+    }
+    remove(experiment, id);
+    true
+}
+
+/// Removes the reviews that were never admitted, as a starter that died leaves them, but not `asked`, which is about
+/// to be. For a worker that is admitted: no other request is under way then.
+pub fn remove_unadmitted(experiment: &Path, reviews: &mut Vec<Review>, asked: Option<&str>) {
+    reviews.retain(|review| {
+        let stays = review.reason != ASKED || Some(&*review.id) == asked;
+        if !stays {
+            remove(experiment, &review.id);
+        }
+        stays
+    });
 }
 
 /// A new review of a benchmark that is finished, held back until `admit`.
@@ -244,4 +276,28 @@ pub fn ask(store: &Store, id: &str, reviewer: &Reviewer, by: &str) -> Result<Str
         ));
     }
     publish(&store.experiment_dir(id), reviewer, by, ASKED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_written_another_way_is_no_second_review_of_one_number() {
+        let experiment = std::env::temp_dir().join(format!("bench-names-{}", std::process::id()));
+        add(&experiment, &Reviewer::default(), "x").unwrap();
+        for name in ["review-01", "review-0", "review-+1"] {
+            let other = experiment.join("reviews").join(name);
+            fs::create_dir_all(&other).unwrap();
+            let record = folder(&experiment, "review-1").join("review.json");
+            fs::copy(record, other.join("review.json")).unwrap();
+        }
+        let ids: Vec<String> = read(&experiment)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        fs::remove_dir_all(&experiment).unwrap();
+        assert_eq!(ids, ["review-1"]);
+    }
 }

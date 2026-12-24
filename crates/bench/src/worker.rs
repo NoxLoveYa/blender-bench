@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::figures::Counts;
-use crate::files::{at, write_text};
+use crate::files::{at, patiently, write_text};
 use crate::runner::{self, RUNNING, Start};
 use crate::store::check_id;
 use crate::{Experiment, Result, Review, ReviewState, Reviewer, Store, detach, reviews};
@@ -36,7 +36,8 @@ const IDLE: &str = "idle";
 /// When the latest stop that a later start removed was asked for, so that a start asked for before it still gives
 /// way.
 const STOPPED_AT: &str = "stopped-at";
-/// Held for a moment to write `STOP`, or to read it and then remove it, so that no newer one is lost in between.
+/// Held for a moment to write `STOP`, or to read it and then remove it, so that no newer one is lost in between; also
+/// while a session is started, and while the note of a start is claimed or taken back.
 const STOP_LOCK: &str = "stop.lock";
 /// A stop this far ahead of the clock is from before the clock was set back: no start gives way to it.
 const AHEAD: Duration = Duration::from_secs(60);
@@ -133,11 +134,15 @@ fn remove(file: &Path) -> Result<()> {
     }
 }
 
+pub fn lock_stop(folder: &Path) -> Result<File> {
+    let guard = folder.join(STOP_LOCK);
+    lock(&guard).map_err(at(&guard))
+}
+
 /// A start that a stop came after gives way to it, and that stop is then how the last work ended. With `admit`, for a
 /// start that goes ahead, an older stop is removed; when it was asked for stays.
 fn check_stop(folder: &Path, asked: SystemTime, admit: bool) -> Result<()> {
-    let guard = folder.join(STOP_LOCK);
-    let _guard = lock(&guard).map_err(at(&guard))?;
+    let _guard = lock_stop(folder)?;
     let now = SystemTime::now();
     let there = read_stop(folder)?;
     let record = folder.join(STOPPED_AT);
@@ -197,12 +202,18 @@ pub fn review(
     store.experiment(id)?;
     let folder = store.experiment_dir(id);
     let _starting = lock_starting(&folder)?;
+    let refused = |e: String| format!("No review of \"{id}\" was started: {e}. Ask for it again.");
+    // Before anything is written.
+    check_stop(&folder, asked, false).map_err(refused)?;
     let review = reviews::ask(store, id, reviewer, by)?;
     if let Err(e) = begin(store, id, Start::Review(&review), asked) {
-        reviews::did_not_start(&folder, &review, &e);
-        return Err(format!(
-            "{review} of \"{id}\" is asked for, but its start gave an error: {e}. Continuing the benchmark tries again."
-        ));
+        return Err(if reviews::withdraw(&folder, &review) {
+            refused(e)
+        } else {
+            format!(
+                "{review} of \"{id}\" is asked for, but its start gave an error: {e}. Continuing the benchmark tries again."
+            )
+        });
     }
     Ok(review)
 }
@@ -291,9 +302,25 @@ fn answered(note: &Path) -> PathBuf {
     note.with_extension("answer")
 }
 
+/// Where the note goes when the worker takes the request: from then on the starter cannot take it back.
+fn claimed(note: &Path) -> PathBuf {
+    note.with_extension("claim")
+}
+
+/// The worker's side of the note, before it changes anything. Under the lock under which the starter takes the note
+/// back, as a removal and a renaming of one file could else both succeed.
+fn claim(folder: &Path, note: &Path) -> Result<()> {
+    let _guard = lock_stop(folder)?;
+    patiently(|| fs::rename(note, claimed(note)))
+        .map_err(|e| format!("its starter no longer waits for it: {}", at(note)(e)))
+}
+
 /// Waits for the answer of the worker: empty when it has the benchmark, else why not.
 fn answer_of(pid: u32, note: &Path, log: &Path, patience: Duration) -> Result<()> {
     let answered = answered(note);
+    let claim = claimed(note);
+    let folder = note.parent().unwrap_or(note);
+    let take_back = || lock_stop(folder).is_ok_and(|_guard| fs::remove_file(note).is_ok());
     let end = Instant::now() + patience;
     loop {
         let gone = !alive(pid);
@@ -308,20 +335,30 @@ fn answer_of(pid: u32, note: &Path, log: &Path, patience: Duration) -> Result<()
             }
             Err(e) => e,
         };
-        // Once the note is taken back the worker cannot answer, so it does not work. When it is not there, the
-        // worker has answered this very moment, which the next round reads.
+        let said = || fs::read_to_string(log).unwrap_or_default();
+        // Once the note is taken back the worker cannot claim it, so it changes nothing. When it is not there, the
+        // worker has claimed it or has answered this very moment, which the next round sees.
         if (gone || Instant::now() >= end)
-            && (fs::remove_file(note).is_ok() || !note.exists() && !answered.exists())
+            && !claim.exists()
+            && (take_back() || !note.exists() && !claim.exists() && !answered.exists())
         {
             return Err(if gone {
-                let log = fs::read_to_string(log).unwrap_or_default();
-                format!("the background process ended at once. {}", log.trim())
+                format!("the background process ended at once. {}", said().trim())
             } else {
                 format!("the background process {pid} did not answer within 60 seconds")
             });
         }
+        // One that claimed the request may be changing things: it is waited for as long as it lives.
+        let taken = claim.exists();
+        if taken && gone {
+            return Err(format!(
+                "the background process ended while it prepared the work, which may be half done; continuing the \
+                 benchmark goes on with it. {}",
+                said().trim()
+            ));
+        }
         // Not for ever, while the caller holds back every other start. It may well be at work.
-        if Instant::now() >= end + UNREADABLE {
+        if !taken && Instant::now() >= end + UNREADABLE {
             return Err(format!(
                 "it is unknown whether it started: the answer of the background process {pid} cannot be read: {}",
                 at(&answered)(unread)
@@ -334,19 +371,22 @@ fn answer_of(pid: u32, note: &Path, log: &Path, patience: Duration) -> Result<()
 /// Answers the starter, once: fills its note and renames it. False when the starter has taken the note back, as it
 /// then says that nothing started.
 fn answer(note: &Path, text: &str) -> bool {
+    // Only this worker claims it, so it does not move in between.
+    let claim = claimed(note);
+    let from = if claim.exists() { &claim } else { note };
     for _ in 0..20 {
         // Never made anew here: only the starter makes it.
         let sent = File::options()
             .write(true)
             .truncate(true)
-            .open(note)
+            .open(from)
             .and_then(|mut file| file.write_all(text.as_bytes()))
-            .and_then(|()| fs::rename(note, answered(note)));
+            .and_then(|()| fs::rename(from, answered(note)));
         match sent {
             Ok(()) => return true,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
             // A virus scanner can hold the file for a moment.
-            Err(e) => eprintln!("{}", at(note)(e)),
+            Err(e) => eprintln!("{}", at(from)(e)),
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -364,8 +404,7 @@ pub fn stop(store: &Store, id: &str) -> Result<()> {
     // In this order: a starter lets go of its lock only once the worker has the other.
     let starting_or_at_work = || held(&folder.join(STARTING)) || held(&folder.join(LOCK));
     {
-        let guard = folder.join(STOP_LOCK);
-        let _guard = lock(&guard).map_err(at(&guard))?;
+        let _guard = lock_stop(&folder)?;
         let before = read_stop(&folder).ok().flatten();
         let ended = before.is_some_and(|stop| stop.ended)
             || starting_or_at_work()
@@ -448,6 +487,8 @@ fn work(store: &Store, id: &str, token: &str, why: Start) {
             return Err("its starter is gone".into());
         }
         keep_alive(&folder.join(ALIVE));
+        // Before anything is changed: a starter that gave up has said that nothing started.
+        claim(&folder, &note)?;
         check_stop(&folder, asked, true)
     };
     let ready = || {
@@ -549,6 +590,26 @@ mod tests {
         check_stop(&folder, later, true).unwrap();
         assert!(!folder.join(STOP).exists());
         assert_eq!(check_stop(&folder, before, true), stopped);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_claimed_start_is_never_said_to_have_not_started() {
+        let folder = env::temp_dir().join(format!("bench-claim-{}", process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let note = folder.join("start-1-1");
+        fs::write(&note, "").unwrap();
+        claim(&folder, &note).unwrap();
+        let (send, said) = std::sync::mpsc::channel();
+        let waiting = note.clone();
+        thread::spawn(move || {
+            let log = waiting.with_file_name(LOG);
+            send.send(answer_of(process::id(), &waiting, &log, Duration::ZERO))
+        });
+        // Far past its patience, and it still waits.
+        assert!(said.recv_timeout(Duration::from_millis(500)).is_err());
+        assert!(answer(&note, ""));
+        assert_eq!(said.recv_timeout(Duration::from_secs(30)), Ok(Ok(())));
         fs::remove_dir_all(&folder).unwrap();
     }
 

@@ -172,6 +172,13 @@ pub fn add_case(store: &Store, new: &NewCase) -> Result<Case> {
         if !file.is_file() {
             return Err(format!("{} is not a file", file.display()));
         }
+        // A symlink leads elsewhere than its path says. A file of OneDrive is none, though it is a reparse point.
+        if fs::symlink_metadata(file).is_ok_and(|m| m.is_symlink()) {
+            return Err(format!(
+                "{} is a link: give the file that it leads to",
+                file.display()
+            ));
+        }
         let name = file
             .file_name()
             .unwrap_or_default()

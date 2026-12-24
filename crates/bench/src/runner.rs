@@ -7,9 +7,12 @@ mod review;
 mod session;
 mod stagger;
 
+pub use review::may_have_answer;
+
 use std::collections::VecDeque;
 use std::fs::{File, TryLockError};
 use std::path::Path;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -17,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use crate::files::{at, write_json};
 use crate::places::Place;
+use crate::process::Tree;
 use crate::store::check_id;
 use crate::{
     Experiment, Outcome, Provider, Result, Run, Runner, State, Store, freeze, reviews, worker,
@@ -92,6 +96,22 @@ impl Work {
     fn halted(&self, provider: Provider) -> bool {
         self.unwritable.load(Ordering::SeqCst)
             || self.halted[provider as usize].load(Ordering::SeqCst)
+    }
+
+    /// Starts a session, unless a stop or a halt came first: None then. Looked at under the lock that `stop` writes
+    /// its file with, so that no stop falls between the look and the start.
+    fn launch(&self, command: &mut Command, provider: Provider) -> Result<Option<Tree>> {
+        let folder = self.store.experiment_dir(&self.experiment.id);
+        let _no_stop = worker::lock_stop(&folder)?;
+        if folder.join(worker::STOP).exists() {
+            self.stop.store(true, Ordering::SeqCst);
+        }
+        if self.stopped() || self.halted(provider) {
+            return Ok(None);
+        }
+        Tree::spawn(command)
+            .map(Some)
+            .map_err(|e| format!("{} did not start: {e}", provider.program()))
     }
 
     /// The next run whose provider is not halted.
@@ -175,8 +195,8 @@ impl Work {
     }
 }
 
-/// Nothing that the request asks for is changed before `admit`, which is called once all is checked. `ready` is
-/// called with those changes on disk and before any work. The error of either ends here.
+/// Nothing is changed before `admit`, which is called once all that can be is checked. `ready` is called with those
+/// changes on disk and before any work. The error of either ends here.
 pub fn start(
     store: Store,
     id: &str,
@@ -195,27 +215,33 @@ pub fn start(
     })?;
     let mut experiment = store.experiment(id)?;
     freeze::check_frozen(&experiment)?;
-    // Before the request is admitted only what a crash left at work or without its state: a session that was paid
-    // for is kept whoever asks.
-    for run in &mut experiment.runs {
-        if run.outcome.state == State::Building || !run.dir.join("outcome.json").is_file() {
-            recover::recover(&experiment.versions, run)?;
-        }
-    }
-    if let Start::Again(run) = why {
+    // Refused before the admission where the disk says enough. A run that a crash left is recovered first, which
+    // changes it: `forget_session` refuses that one later.
+    let crashed =
+        |r: &Run| r.outcome.state == State::Building || !r.dir.join("outcome.json").is_file();
+    if let Start::Again(run) = why
+        && !experiment.runs.iter().any(|r| r.id == run && crashed(r))
+    {
         with_session(&experiment, run)?;
     }
     admit()?;
+    let asked = match why {
+        Start::Review(review) => Some(review),
+        _ => None,
+    };
+    reviews::remove_unadmitted(&folder, &mut experiment.reviews, asked);
     for run in &mut experiment.runs {
         recover::recover(&experiment.versions, run)?;
+    }
+    // Before the reviews, so that a refused one wakes none.
+    if let Start::Again(run) = why {
+        forget_session(&mut experiment, run)?;
     }
     for review in &mut experiment.reviews {
         review::recover(&folder, review, why)?;
     }
-    match why {
-        Start::Again(run) => forget_session(&mut experiment, run)?,
-        Start::Review(review) => reviews::admit(&folder, review)?,
-        Start::Continue => {}
+    if let Some(review) = asked {
+        reviews::admit(&folder, review)?;
     }
     ready()?;
     // Set from the outset by a stop that is there: no session may begin before the watcher looks.

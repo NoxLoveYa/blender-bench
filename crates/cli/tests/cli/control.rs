@@ -34,7 +34,104 @@ pub const TESTS: &[(&str, fn())] = &[
         "a_benchmark_without_its_experiment_file_is_listed_and_stops",
         a_benchmark_without_its_experiment_file_is_listed_and_stops,
     ),
+    (
+        "a_stop_written_before_a_launch_prevents_the_build",
+        a_stop_written_before_a_launch_prevents_the_build,
+    ),
+    (
+        "an_again_whose_starter_gave_up_removes_nothing",
+        an_again_whose_starter_gave_up_removes_nothing,
+    ),
+    (
+        "a_refused_start_leaves_a_crashed_run_as_it_was",
+        a_refused_start_leaves_a_crashed_run_as_it_was,
+    ),
 ];
+
+/// Writes a stop while a session is about to start: `go_on` lets the runner get there, where it waits for `stop.lock`,
+/// which this holds.
+pub fn stop_before_the_launch(folder: &Path, go_on: impl FnOnce(), there: impl FnMut() -> bool) {
+    let guard = fs::File::create(folder.join("stop.lock")).unwrap();
+    guard.lock().unwrap();
+    go_on();
+    wait_until("session about to start", there);
+    fs::write(folder.join("stop"), "").unwrap();
+}
+
+fn a_stop_written_before_a_launch_prevents_the_build() {
+    let bench = Bench::new("stop-launch");
+    bench.hold();
+    let args = [
+        "start",
+        "--case",
+        "box",
+        "--versions",
+        "a",
+        "--builds",
+        "2",
+        "--parallel",
+        "1",
+        "--by",
+        "test",
+    ];
+    let id = bench.ok(&args)["id"].as_str().unwrap().to_string();
+    wait_until("build", || count(&bench.stub(), "build-") == 1);
+    let folder = bench.root.join("experiments").join(&id);
+    let about_to_start = folder.join("runs/a-2/stderr.log");
+    stop_before_the_launch(&folder, || bench.release(), || about_to_start.exists());
+    assert_eq!(bench.run(&["wait", &id]).0, 3);
+    assert_eq!(count(&bench.stub(), "call-"), 1);
+    assert_eq!(bench.states(&id)[1].0, "waiting");
+}
+
+fn an_again_whose_starter_gave_up_removes_nothing() {
+    let bench = Bench::new("late-again");
+    bench.hold();
+    let id = bench.start("a", "1");
+    wait_until("build", || count(&bench.stub(), "build-") == 1);
+    bench.ok(&["stop", &id]);
+    bench.release();
+    let folder = bench.root.join("experiments").join(&id);
+    let left = || {
+        let files = ["outcome.json", "session.txt", "log.jsonl", "prompt.md"]
+            .map(|name| fs::read(folder.join("runs/a-1").join(name)).ok());
+        (files, count(&bench.state_transcripts(), ""))
+    };
+    let before = left();
+    assert!(before.0.iter().all(Option::is_some) && before.1 > 0);
+    // The worker waits for this lock before it claims the request.
+    let alive = fs::File::create(folder.join("alive")).unwrap();
+    alive.lock().unwrap();
+    let token = format!("start-{}-{}", std::process::id(), nanos());
+    fs::write(folder.join(&token), "").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bbench"));
+    command
+        .arg("--bench-again")
+        .arg(&bench.root)
+        .args([&id, &token, "a-1"]);
+    bench.set_up(&mut command);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut worker = command.spawn().unwrap();
+    wait_until("worker under way", || is_held(&folder.join("lock")));
+    // As a starter that gives up does.
+    fs::remove_file(folder.join(&token)).unwrap();
+    alive.unlock().unwrap();
+    wait_until("end of the worker", || worker.try_wait().unwrap().is_some());
+    assert_eq!(left(), before);
+}
+
+fn a_refused_start_leaves_a_crashed_run_as_it_was() {
+    let bench = Bench::new("refused-crashed");
+    let (id, folder) = created(&bench);
+    let outcome = folder.join("runs/a-1/outcome.json");
+    let crashed = r#"{"state":"building"}"#;
+    fs::write(&outcome, crashed).unwrap();
+    stopped_on_the_way(&bench, &id, &["continue", &id]);
+    assert_eq!(fs::read_to_string(&outcome).unwrap(), crashed);
+}
 
 /// A benchmark of one build that nothing has started yet, and its folder.
 pub fn created(bench: &Bench) -> (String, PathBuf) {
