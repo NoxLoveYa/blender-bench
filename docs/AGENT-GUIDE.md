@@ -1,8 +1,8 @@
 # bbench: the guide for agents
 
-blender-bench gives one Blender modelling task (a **case**) to several **versions** (a Claude model, an effort and a
+blender-bench gives one Blender modelling task (a **case**) to several **versions** (a Claude or GPT model, an effort and a
 state of the Blender skills), builds each 1 to 5 times, renders every result with the same cameras and keeps times,
-costs and pictures. One such run is a **benchmark**. A **review** by a Claude model that does not know who made what
+costs and pictures. One such run is a **benchmark**. A **review** by a model that does not know who made what
 scores the results, and a **ranking** orders the versions by quality and time. The owner can also rank the results
 themselves and write notes ("The owner's ranking"). `bbench` does all that the window does, without a window, except
 writing that ranking and those notes.
@@ -16,16 +16,33 @@ ask the owner to run `tools\build.ps1`.
 
 ## Spending: read this first
 
-**Every build and every review spends the owner's Claude allowance.** A benchmark is versions × builds real Claude Code
-sessions, each with the whole time limit of the case at most. A review is 3 more sessions of the reviewer's model, each
+**Every build and every review spends one of the owner's accounts**: a `claude-` model runs in Claude Code on the Claude
+allowance, a `gpt-` model in Codex CLI on the ChatGPT plan. A benchmark is versions × builds real sessions, each with
+the whole time limit of the case at most. A review is 3 more sessions of the reviewer's model, each
 of which looks at every picture of every result (30 minutes at most each). Measured once, 4 results with Fable 5.2:
 about 3.5 minutes and $3.2 at list price.
 
-- Start only what the owner asked for. `plan` first, and tell them the number of builds, the longest time and the
-  review sessions.
+- Start only what the owner asked for. `plan` first, and tell them the number of builds, the longest time, the review
+  sessions and which account each goes to (`spends`).
 - Ask for a review only when the owner wants one. A second review costs as much again.
 - The smallest useful test first: 2 versions × 1 build. More builds only when the difference matters and they agree.
 - A stopped or failed benchmark has already spent what it built.
+
+## Models
+
+`models` lists the ones to offer: Fable 5.2, Opus 5.6, Sonnet 5.6, Haiku 5.5 (`claude-`) and GPT-6.3 Astra, GPT-6.2
+Sol, GPT-6.1 Terra, GPT-6 Luna (`gpt-`). Each takes the efforts `low`, `medium`, `high`, `xhigh` and `max`. Any other
+full id that starts with `claude-` or `gpt-` works too, for a version or a reviewer; other ids are refused.
+
+A `gpt-` build gets what a `claude-` build gets: the same prompt, references, time limit and frozen skills, a shell
+without questions, and no web. Not all can be equal (`docs/ARCHITECTURE.md`, "Codex"):
+
+- Codex reports tokens, not money: `cost_usd` is worked out from them at list price. It is `null` for a model without
+  a known price, which does not mean free.
+- `model_seconds` of a `gpt-` run is 0 (unknown), and the two programs count `turns` differently.
+- `outside` does not see pictures that Codex opens itself.
+- Builds and reviews of `gpt-` models do not start while `~/.codex/AGENTS.md` (or `AGENTS.override.md`) has text:
+  Codex would add it to every session.
 
 ## The output
 
@@ -70,7 +87,8 @@ with a stand-in for Claude, so its times and costs mean nothing. Paths are short
 
 ```json
 { "case": "try-crate", "builds": 4, "builds_per_version": 2, "parallel": 2,
-  "minutes_per_build": 10, "longest_minutes": 20, "places": 3, "human_first": false, "versions": [ ... ] }
+  "minutes_per_build": 10, "longest_minutes": 20, "places": 3, "human_first": false, "versions": [ ... ],
+  "spends": [ { "account": "Claude allowance", "builds": 4, "review_sessions": 0 } ] }
 ```
 
 ```powershell
@@ -213,18 +231,19 @@ Read the notes only when the owner asks you to.
 | --- | --- | --- |
 | `cases` | the cases | `root`, `cases[]`: `id`, `title`, `minutes`, `dir`, `prompt`, `views[]` (`name`, `yaw`, `pitch`, `reference`) |
 | `case add <id> --title --minutes --prompt <file> [--view name:yaw:pitch[:picture]]... [--ref <file>]...` | copies the files into a new case; never over one | `case` as above |
+| `models` | the models to offer | `models[]`: `id`, `title`, `provider` (the program), `account`, `efforts` |
 | `versions` | the versions | `versions[]`: `id`, `title`, `model`, `effort`, `skills`, `file` |
 | `version add <id> --title --model --effort --skills none\|working-copy\|<commit>` | a new version; never over one | `version` as above |
 | `commits [--limit n]` | commits of the skills repo, newest first (20) | `repo`, `commits[]`: `hash`, `date`, `subject` |
 | `plan` + options of `start` | checks and counts, starts nothing (`--by` not needed) | the fields of `start` without `id`, `dir` |
-| `start --case --versions "a,b" --builds 1-5 [--parallel 1-4] [--title] [--reviewer <model>[:<effort>]] [--human first\|later] --by <name>` | makes the benchmark and starts it (`--parallel` is 2; no review without `--reviewer`; `--human` is `later`) | `id`, `dir`, `case`, `versions[]`, `builds_per_version`, `parallel`, `builds`, `minutes_per_build`, `longest_minutes`, `places`, `human_first`, `reviewer`, `review_sessions` (3 or 0), `warning` |
+| `start --case --versions "a,b" --builds 1-5 [--parallel 1-4] [--title] [--reviewer <model>[:<effort>]] [--human first\|later] --by <name>` | makes the benchmark and starts it (`--parallel` is 2; no review without `--reviewer`; `--human` is `later`) | `id`, `dir`, `case`, `versions[]`, `builds_per_version`, `parallel`, `builds`, `minutes_per_build`, `longest_minutes`, `places`, `human_first`, `reviewer`, `review_sessions` (3 or 0), `spends[]` (`account`, `builds`, `review_sessions`), `warning` |
 | `list` | all benchmarks, newest first | `root`, `experiments[]` (summary), `damaged[]`: `id`, `error` |
 | `show <id>` | everything of one | see below |
 | `wait <id> [--minutes n]` | waits until finished (reviews too), only the owner is awaited, standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]`, `reviews[]` |
 | `stop <id>` | stops it, returns when its processes are gone | summary |
 | `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash | summary |
-| `reviewers` | the reviewers to offer | `reviewers[]`: `model`, `title`, `effort`, `default`; `review_sessions` |
-| `review <id> [--reviewer <model>[:<effort>]] --by <name>` | asks for a review of a finished benchmark, returns at once (default: Fable 5.2, effort `high`; any full Claude model id works) | `id`, `review`, `reviewer`, `review_sessions`, `warning` |
+| `reviewers` | the reviewers to offer | `reviewers[]`: `model`, `title`, `account`, `effort`, `default`; `review_sessions` |
+| `review <id> [--reviewer <model>[:<effort>]] --by <name>` | asks for a review of a finished benchmark, returns at once (default: Fable 5.2, effort `high`; any full `claude-` or `gpt-` model id works) | `id`, `review`, `reviewer`, `review_sessions`, `warning` |
 | `ranking <id> [--review <review id>] [--quality 0-100]` | ranks by the newest review that is done, or the one given; quality is 75 % of the score unless said | `id`, `review`, `reviewer`, `quality_share`, `warning`, `ranking[]` (below) |
 | `notes <id>` | the owner's ranking and notes, when the owner asks for them | above |
 | `compare <id> --view <name>\|--turn <degrees> [--runs "a,b"] --out <file.png>` | reference and results of one angle in one picture | as above, `turn` instead of `view` |
@@ -302,9 +321,9 @@ a newer edit, `start` again: a `working-copy` version file stays valid. `none` i
 
 ## What the numbers mean
 
-- `seconds`: the whole build, from the start of Claude Code to its end. `model_seconds`: the part spent waiting for
-  the model. `turns`: its steps.
-- `cost_usd`: at list price, also on a subscription.
+- `seconds`: the whole build, from the start of Claude Code or Codex to its end. `model_seconds`: the part spent
+  waiting for the model. `turns`: its steps.
+- `cost_usd`: at list price, also on a subscription. `null`: unknown, not free.
 - `triangles`, `objects`, `materials`, `textures`, `non_manifold_edges`, `size` (metres: width, depth, height):
   measured on what renders. More triangles is not better.
 - `outside`: paths outside the work folder that the log shows. Not empty: the build may have seen something it should
@@ -339,7 +358,8 @@ conclude. If a note names a result by a letter, `pass-<n>.json` in the review's 
 
 | What you see | What to do |
 | --- | --- |
-| `stands-still`, "You've hit your limit" or a sign-in or API reason | Nothing started after it. Tell the owner; `continue` when it is solved. |
+| `stands-still`, a `reason` that starts "Claude Code:" or "Codex:" (usage limit, sign-in, network, a model the plan or the program does not have) | No further build of that program started; the other's went on. Tell the owner; `continue` when it is solved. |
+| "Codex cannot be told to skip ...AGENTS.md" | Tell the owner: the file must be moved away while GPT models run. Then `continue`. |
 | `stands-still`, "Its background process ended early" or "Interrupted" | A crash or a restart of the PC. `continue`. |
 | "Waits for a free place" for a long time | Others build. `limit` shows `in_use`; wait. |
 | A run `built` with "The pictures failed" | Read `photograph.log` in the run's `dir`; `continue` tries again. |
@@ -349,5 +369,5 @@ conclude. If a note names a result by a letter, `pass-<n>.json` in the review's 
 | "The folder with the cases and versions was not found" | Set `BLENDER_BENCH_ROOT` to the blender-bench checkout. |
 
 **Environment.** The background process and its builds get the owner's own user environment, not your shell's:
-`ANTHROPIC_*`, `CLAUDE*` or `OPENCODE*` of your session do not reach them. Of your shell only `BENCH_*`,
+`ANTHROPIC_*`, `CLAUDE*`, `CODEX*` or `OPENCODE*` of your session do not reach them. Of your shell only `BENCH_*`,
 `BLENDER_EXE` and `BLENDER_BENCH_ROOT` are passed on.

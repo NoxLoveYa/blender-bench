@@ -1,6 +1,8 @@
 //! Runs a Blender case with several versions of a model and its skills, and keeps what came out. No UI.
 
+mod agent;
 mod claude;
+mod codex;
 mod detach;
 pub mod figures;
 mod files;
@@ -12,6 +14,7 @@ mod outside;
 mod places;
 mod process;
 mod prompt;
+mod providers;
 mod result;
 mod reviews;
 mod runner;
@@ -23,6 +26,7 @@ pub use freeze::skills_repo;
 pub use letters::letter;
 pub use model::*;
 pub use places::{DEFAULT_LIMIT, MOST_PLACES, jobs_at_work, limit, set_limit};
+pub use providers::{MODELS, OfferedModel, Provider};
 pub use reviews::{PASSES, reviewers};
 pub use store::EFFORTS;
 

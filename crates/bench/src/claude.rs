@@ -1,57 +1,28 @@
-//! How Claude Code is started for a build or for a pass of a review.
+//! How Claude Code is started for a build or for a pass of a review, and what its log says.
 
-use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::agent::{self, Ending};
+use crate::files::at;
+use crate::result::{self, ResultLine};
 use crate::{Result, Reviewer, Version};
-
-const BLENDER: &str = r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe";
 
 /// Tools that would ask a person, reach the web, or reach other sessions of the owner.
 const DENIED: &str = "WebSearch,WebFetch,AskUserQuestion,SendMessage,ListAgents,RemoteTrigger,PushNotification,\
 CronCreate,CronDelete,CronList,PublishPlugin,SavePlugin,ShareOnboardingGuide";
 
-/// Of the `CLAUDE*` variables, those that sign in or find the shell. All others can tell a child that it is nested.
-const KEPT: [&str; 6] = [
-    "CLAUDE_CONFIG_DIR",
-    "CLAUDE_CODE_OAUTH_TOKEN",
-    "CLAUDE_CODE_GIT_BASH_PATH",
-    "CLAUDE_CODE_USE_BEDROCK",
-    "CLAUDE_CODE_USE_VERTEX",
-    "CLAUDE_CODE_USE_FOUNDRY",
-];
-
-pub fn blender() -> PathBuf {
-    env::var_os("BLENDER_EXE").map_or_else(|| PathBuf::from(BLENDER), PathBuf::from)
-}
-
 /// The real program, not the npm shim: a `.cmd` or `.ps1` would add a shell between.
 fn program() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("BENCH_CLAUDE") {
-        return Ok(path.into());
-    }
-    // Only tests move the state: one that forgot its stand-in must not spend the owner's allowance.
-    if env::var_os("BENCH_STATE_DIR").is_some() {
-        return Err("BENCH_STATE_DIR is for tests: set BENCH_CLAUDE to a stand-in too".into());
-    }
-    let path = env::var_os("PATH").unwrap_or_default();
-    env::split_paths(&path)
-        .flat_map(|folder| {
-            [
-                folder.join(r"node_modules\@anthropic-ai\claude-code\bin\claude.exe"),
-                folder.join("claude.exe"),
-            ]
-        })
-        .find(|file| file.is_file())
-        .ok_or_else(|| "Claude Code (claude.exe) is not on PATH".into())
-}
-
-fn nested(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    (name.starts_with("CLAUDE") && !KEPT.contains(&name.as_str()))
-        || name.starts_with("OPENCODE")
-        || name == "AI_AGENT"
+    agent::program(
+        "BENCH_CLAUDE",
+        &[
+            r"node_modules\@anthropic-ai\claude-code\bin\claude.exe",
+            "claude.exe",
+        ],
+        "Claude Code (claude.exe) is not on PATH",
+    )
 }
 
 /// What every session gets: its folder, model and effort, no user settings and nothing of the caller's session.
@@ -66,11 +37,7 @@ fn session(model: &str, effort: &str, work: &Path) -> Result<Command> {
         "--no-session-persistence",
     ]);
     command.args(["--output-format", "stream-json", "--verbose"]);
-    for (name, _) in env::vars_os() {
-        if name.to_str().is_some_and(nested) {
-            command.env_remove(name);
-        }
-    }
+    agent::clear_caller(&mut command);
     // So that only the frozen skills and the prompt are in play.
     command.env("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", "1");
     command.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
@@ -78,8 +45,8 @@ fn session(model: &str, effort: &str, work: &Path) -> Result<Command> {
     Ok(command)
 }
 
-/// The command of one build, without its input and output. `agent` is the system prompt to add.
-pub fn command(version: &Version, work: &Path, agent: Option<&Path>) -> Result<Command> {
+/// The command of one build, without its input and output. `prompt` is the agent prompt to add to the system prompt.
+pub fn command(version: &Version, work: &Path, prompt: Option<&str>) -> Result<Command> {
     let mut command = session(&version.model, &version.effort, work)?;
     command.args([
         "--permission-mode",
@@ -87,10 +54,14 @@ pub fn command(version: &Version, work: &Path, agent: Option<&Path>) -> Result<C
         "--disallowedTools",
         DENIED,
     ]);
-    if let Some(file) = agent {
+    if let Some(prompt) = prompt {
+        let folder = work.join(".claude");
+        fs::create_dir_all(&folder).map_err(at(&folder))?;
+        let file = folder.join("agent-prompt.md");
+        fs::write(&file, prompt).map_err(at(&file))?;
         command.arg("--append-system-prompt-file").arg(file);
     }
-    command.env("BLENDER_EXE", blender());
+    command.env("BLENDER_EXE", agent::blender());
     Ok(command)
 }
 
@@ -109,4 +80,24 @@ pub fn review_command(reviewer: &Reviewer, work: &Path, schema: &str) -> Result<
         schema,
     ]);
     Ok(command)
+}
+
+pub fn ending(log: &str, stderr: &str) -> Ending {
+    let line = result::last(log);
+    let verdict = result::judge(line.as_ref(), stderr);
+    let numbers = line.as_ref().map_or((0.0, 0.0, 0), |line| {
+        (
+            line.duration_api_ms / 1000.0,
+            line.total_cost_usd,
+            line.num_turns,
+        )
+    });
+    let (model_seconds, cost_usd, turns) = numbers;
+    Ending {
+        verdict,
+        model_seconds,
+        cost_usd,
+        turns,
+        answer: line.and_then(ResultLine::answer),
+    }
 }

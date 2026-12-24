@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::files::{at, entries, read_json, write_json, write_new_json};
 use crate::freeze::{check_case, commit_files, skills_repo};
+use crate::providers::provider_of;
 use crate::{
     Case, Damaged, Experiment, NewCase, Outcome, Result, Run, Skills, Store, Version, View,
     judgement, reviews,
@@ -122,10 +123,7 @@ pub fn is_model_id(model: &str) -> bool {
 
 pub fn check_version(version: &Version) -> Result<()> {
     check_id(&version.id)?;
-    let model = &version.model;
-    if !is_model_id(model) {
-        return Err(format!("\"{model}\" is not a model id"));
-    }
+    provider_of(&version.model)?;
     if !EFFORTS.contains(&version.effort.as_str()) {
         return Err(format!("the effort is one of {}", EFFORTS.join(", ")));
     }

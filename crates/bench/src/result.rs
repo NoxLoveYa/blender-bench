@@ -1,4 +1,4 @@
-//! Reads the `result` line of a build's log and says whose fault an end was.
+//! Reads the `result` line of a Claude Code log and says whose fault an end was. `Verdict` is also that of Codex.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -22,16 +22,18 @@ pub struct ResultLine {
 impl ResultLine {
     /// The structured answer; else what the text holds as JSON, with or without a code fence.
     pub fn answer(self) -> Option<Value> {
-        self.structured_output.or_else(|| {
-            let text = self.result?;
-            serde_json::from_str(&text[text.find('{')?..=text.rfind('}')?]).ok()
-        })
+        self.structured_output.or_else(|| json_in(&self.result?))
     }
+}
+
+/// What a text holds as JSON, with or without a code fence.
+pub fn json_in(text: &str) -> Option<Value> {
+    serde_json::from_str(&text[text.find('{')?..=text.rfind('}')?]).ok()
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Verdict {
-    /// Claude ended by itself; the files say the rest.
+    /// The agent ended by itself; the files say the rest.
     Completed,
     /// The model's fault.
     Failed(String),
@@ -87,7 +89,7 @@ pub fn judge(line: Option<&ResultLine>, stderr: &str) -> Verdict {
     }
 }
 
-fn short(text: &str) -> String {
+pub fn short(text: &str) -> String {
     text.trim().chars().take(300).collect()
 }
 

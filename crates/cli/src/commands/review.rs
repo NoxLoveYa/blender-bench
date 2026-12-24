@@ -1,6 +1,6 @@
 //! Blind reviews of a finished benchmark, and the ranking from one.
 
-use bench::{Experiment, Result, Review, ReviewState, Reviewer, State, Store, figures};
+use bench::{Experiment, Provider, Result, Review, ReviewState, Reviewer, State, Store, figures};
 use serde_json::{Value, json};
 
 use super::experiment;
@@ -29,6 +29,7 @@ pub fn reviewers(args: Args) -> Result<Output> {
         .map(|offered| {
             let mut value = report::reviewer(&offered.reviewer);
             value["title"] = json!(offered.title);
+            value["account"] = json!(Provider::of(&offered.reviewer.model).map(Provider::account));
             value["default"] = json!(offered.reviewer == Reviewer::default());
             value
         })

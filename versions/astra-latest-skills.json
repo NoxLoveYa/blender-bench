@@ -1,0 +1,6 @@
+{
+  "title": "GPT-6.3 Astra, skills of 4b14dec",
+  "model": "gpt-6.3-astra",
+  "effort": "high",
+  "skills": { "commit": "4b14dec" }
+}

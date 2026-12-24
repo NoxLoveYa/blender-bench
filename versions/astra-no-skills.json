@@ -1,0 +1,6 @@
+{
+  "title": "GPT-6.3 Astra, no skills",
+  "model": "gpt-6.3-astra",
+  "effort": "high",
+  "skills": "none"
+}

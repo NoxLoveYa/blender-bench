@@ -18,7 +18,7 @@ the reference list below, as `.jpg` files.
 
 ## The pictures
 
-The paths are in your current folder. Open them with the Read tool. Angles are in degrees: yaw 0 looks at the front of
+{pictures} Angles are in degrees: yaw 0 looks at the front of
 the model, 90 at the model's left side; pitch is above the horizon.
 
 Reference, what the models should look like:
@@ -32,7 +32,7 @@ the reference; that is no fault of a model.
 {results}
 ## How to score
 
-1. Open EVERY picture listed above, all references and all results, at full size, before you give any mark.
+1. {look}, all references and all results, at full size, before you give any mark.
 2. Compare each result with the reference part by part: go through the parts that the task and the reference show.
 3. Give each result four marks from 0 to 10:
    - `shape`: shape and proportions.

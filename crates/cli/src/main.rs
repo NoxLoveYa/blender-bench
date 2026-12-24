@@ -18,6 +18,7 @@ const HELP: &str = "bbench: benchmarks of Blender skills and models. Prints JSON
   cases
   case add <id> --title <text> --minutes <n> --prompt <file>
            [--view name:yaw:pitch[:picture]]... [--ref <file>]...
+  models                         title, program, account and efforts; any other full claude- or gpt- id works too
   versions
   version add <id> --title <text> --model <model> --effort low|medium|high|xhigh|max
               --skills none|working-copy|<commit>
@@ -40,7 +41,8 @@ const HELP: &str = "bbench: benchmarks of Blender skills and models. Prints JSON
   limit [1-8]                    jobs at once on this PC
   guide                          the full guide
 
-Every build and every review spends the owner's Claude allowance: run plan first.
+A claude- model runs in Claude Code on the owner's Claude allowance, a gpt- model in Codex CLI on the owner's ChatGPT
+plan, as a builder and as a reviewer. Every build and every review spends one of them: run plan first.
 ";
 
 pub enum Output {
@@ -83,6 +85,7 @@ fn run(mut argv: Vec<String>) -> Result<Output> {
     match command.as_str() {
         "cases" => commands::setup::cases(args),
         "case add" => commands::setup::add_case(args),
+        "models" => commands::setup::models(args),
         "versions" => commands::setup::versions(args),
         "version add" => commands::setup::add_version(args),
         "commits" => commands::setup::commits(args),

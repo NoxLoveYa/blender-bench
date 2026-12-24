@@ -108,6 +108,66 @@ fn strings<'a>(value: &'a Value, key: &str, out: &mut Vec<(String, &'a str)>) {
     }
 }
 
+/// A command without the shell Codex runs it with, whose full path says nothing of what the command does.
+fn without_shell(command: &str) -> &str {
+    let (program, rest) = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"'),
+        None => command.split_once(' '),
+    }
+    .unwrap_or_default();
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = name.to_ascii_lowercase();
+    let shells = ["pwsh", "powershell", "cmd", "bash", "sh"];
+    if shells.contains(&name.trim_end_matches(".exe")) {
+        rest
+    } else {
+        command
+    }
+}
+
+/// What the tool calls of a log were given, each with whether it is one path, and the files they made.
+#[derive(Default)]
+struct Calls {
+    inputs: Vec<(bool, String)>,
+    written: BTreeSet<String>,
+}
+
+impl Calls {
+    /// The `tool_use` blocks of Claude Code.
+    fn claude(&mut self, line: &Value) {
+        let blocks = line["message"]["content"].as_array().into_iter().flatten();
+        for call in blocks.filter(|block| block["type"] == "tool_use") {
+            if call["name"] == "Write"
+                && let Some(file) = call["input"]["file_path"].as_str()
+            {
+                self.written.insert(plain(file));
+            }
+            let mut inputs = Vec::new();
+            strings(&call["input"], "", &mut inputs);
+            self.inputs.extend(inputs.into_iter().map(|(key, text)| {
+                let whole = matches!(key.as_str(), "file_path" | "path" | "notebook_path");
+                (whole, text.to_string())
+            }));
+        }
+    }
+
+    /// The commands and file changes of Codex.
+    fn codex(&mut self, item: &Value) {
+        if let Some(command) = item["command"].as_str() {
+            self.inputs
+                .push((false, without_shell(command).to_string()));
+        }
+        for change in item["changes"].as_array().into_iter().flatten() {
+            if let Some(file) = change["path"].as_str() {
+                if change["kind"] == "add" {
+                    self.written.insert(plain(file));
+                }
+                self.inputs.push((true, file.to_string()));
+            }
+        }
+    }
+}
+
 /// `allowed` are folders that do not count; a file in one of `temps` does not count when the run made it.
 pub fn scan(log: &str, work: &Path, temps: &[&Path], allowed: &[&Path]) -> Vec<String> {
     let work = plain(&work.to_string_lossy());
@@ -117,44 +177,34 @@ pub fn scan(log: &str, work: &Path, temps: &[&Path], allowed: &[&Path]) -> Vec<S
         .iter()
         .map(|p| plain(&p.to_string_lossy()))
         .collect();
-    let calls: Vec<Value> = log
+    let mut calls = Calls::default();
+    for line in log
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|line| line["type"] == "assistant")
-        .flat_map(|line| {
-            line["message"]["content"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .filter(|block| block["type"] == "tool_use")
-        .collect();
-    let written: BTreeSet<String> = calls
-        .iter()
-        .filter(|call| call["name"] == "Write")
-        .filter_map(|call| call["input"]["file_path"].as_str())
-        .map(plain)
-        .collect();
+    {
+        match line["type"].as_str() {
+            Some("assistant") => calls.claude(&line),
+            // A build that was cut off has only the start of its last call.
+            Some("item.started" | "item.completed") => calls.codex(&line["item"]),
+            _ => {}
+        }
+    }
+    let Calls { inputs, written } = calls;
 
     let mut outside = BTreeSet::new();
-    for call in &calls {
-        let mut inputs = Vec::new();
-        strings(&call["input"], "", &mut inputs);
-        for (key, text) in inputs {
-            let whole = matches!(key.as_str(), "file_path" | "path" | "notebook_path");
-            outside.extend(climbs(text, whole).map(|p| p.replace('\\', "/")));
-            for path in paths(text, whole) {
-                let p = plain(&path);
-                // A path with spaces and no quotes is cut at its first space.
-                let cut = format!("{p} ");
-                let fine = under(&p, &work)
-                    || under(&p, "c:/windows")
-                    || allowed.iter().any(|a| under(&p, a) || a.starts_with(&cut))
-                    || (temps.iter().any(|t| under(&p, t))
-                        && (p.contains(&work_name) || written.contains(&p)));
-                if !fine && p.len() > 1 {
-                    outside.insert(p);
-                }
+    for (whole, text) in &inputs {
+        outside.extend(climbs(text, *whole).map(|p| p.replace('\\', "/")));
+        for path in paths(text, *whole) {
+            let p = plain(&path);
+            // A path with spaces and no quotes is cut at its first space.
+            let cut = format!("{p} ");
+            let fine = under(&p, &work)
+                || under(&p, "c:/windows")
+                || allowed.iter().any(|a| under(&p, a) || a.starts_with(&cut))
+                || (temps.iter().any(|t| under(&p, t))
+                    && (p.contains(&work_name) || written.contains(&p)));
+            if !fine && p.len() > 1 {
+                outside.insert(p);
             }
         }
     }
@@ -169,6 +219,49 @@ mod tests {
     fn call(name: &str, input: Value) -> String {
         json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": input}]}})
             .to_string()
+    }
+
+    #[test]
+    fn codex_commands_and_file_changes_are_looked_at() {
+        let item = |kind: &str, item: Value| json!({ "type": kind, "item": item }).to_string();
+        let log = [
+            // The shell is no finding; what it was given is.
+            item(
+                "item.started",
+                json!({"type": "command_execution", "command": r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command 'Get-Content D:\other\notes.md'"#}),
+            ),
+            item(
+                "item.completed",
+                json!({"type": "command_execution", "command": r"C:\Windows\System32\cmd.exe /c type E:\more.txt"}),
+            ),
+            item(
+                "item.completed",
+                json!({"type": "file_change", "changes": [
+                    {"path": r"C:\Users\me\AppData\work\ab12\a.py", "kind": "add"},
+                    {"path": r"C:\Temp\made.py", "kind": "add"},
+                    {"path": r"C:\Users\me\My Files\x.txt", "kind": "update"},
+                ]}),
+            ),
+            item(
+                "item.completed",
+                json!({"type": "command_execution", "command": r"powershell.exe -Command 'python C:\Temp\made.py'"}),
+            ),
+        ]
+        .join("\n");
+        let found = scan(
+            &log,
+            Path::new(r"C:\Users\me\AppData\work\ab12"),
+            &[Path::new(r"C:\Temp")],
+            &[],
+        );
+        assert_eq!(
+            found,
+            [
+                "c:/users/me/my files/x.txt",
+                "d:/other/notes.md",
+                "e:/more.txt"
+            ]
+        );
     }
 
     #[test]

@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bench::{
-    Case, Experiment, Review, ReviewState, Reviewer, Run, Score, Skills, State, Version, figures,
+    Case, Experiment, Provider, Review, ReviewState, Reviewer, Run, Score, Skills, State, Version,
+    figures,
 };
 use serde_json::{Map, Value, json};
 
@@ -66,6 +67,30 @@ pub fn reviewer(reviewer: &Reviewer) -> Value {
     json!({ "model": reviewer.model, "effort": reviewer.effort })
 }
 
+/// What a benchmark takes from the owner's accounts: builds and review sessions, per account that gets any.
+pub fn spends(
+    versions: &[Version],
+    builds_per_version: u32,
+    reviewer: Option<&Reviewer>,
+) -> Vec<Value> {
+    [Provider::Claude, Provider::OpenAi]
+        .into_iter()
+        .filter_map(|provider| {
+            let of = |model: &str| Provider::of(model) == Some(provider);
+            let builds =
+                versions.iter().filter(|v| of(&v.model)).count() as u32 * builds_per_version;
+            let sessions = if reviewer.is_some_and(|r| of(&r.model)) {
+                bench::PASSES
+            } else {
+                0
+            };
+            (builds + sessions > 0).then(|| {
+                json!({ "account": provider.account(), "builds": builds, "review_sessions": sessions })
+            })
+        })
+        .collect()
+}
+
 /// Said when the reviewer may favour its own work.
 pub fn warning(versions: &[Version], reviewer: &Reviewer) -> Option<String> {
     figures::may_favour_own(versions, reviewer).then(|| {
@@ -116,7 +141,7 @@ fn review(review: &Review, experiment: &Experiment, running: bool) -> Value {
         ("by", json!(review.by)),
         ("started", json!(review.started)),
         ("seconds", json!(review.seconds)),
-        ("cost_usd", json!(review.cost_usd)),
+        ("cost_usd", json!(known(review.cost_usd))),
         (
             "scores",
             // Kept from the owner until their blind ranking, so that it does not sway them.
@@ -139,6 +164,11 @@ fn review(review: &Review, experiment: &Experiment, running: bool) -> Value {
         value[name] = field;
     }
     value
+}
+
+/// A cost of 0 is unknown: null, so that it does not look free.
+fn known(cost: f64) -> Option<f64> {
+    (cost > 0.0).then_some(cost)
 }
 
 /// How a benchmark stands.
@@ -267,7 +297,7 @@ fn run(run: &Run, case: &Case, running: bool) -> Value {
         ("number", json!(run.number)),
         ("started", json!(outcome.started)),
         ("model_seconds", json!(outcome.model_seconds)),
-        ("cost_usd", json!(outcome.cost_usd)),
+        ("cost_usd", json!(known(outcome.cost_usd))),
         ("turns", json!(outcome.turns)),
         ("checks", json!(checks)),
         ("outside", json!(outcome.outside)),
