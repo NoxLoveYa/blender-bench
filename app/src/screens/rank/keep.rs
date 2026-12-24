@@ -271,13 +271,25 @@ pub fn rest(app: &App) {
     }
 }
 
-/// The benchmark is gone, and its ranking with it.
-pub fn forget(app: &App) {
+/// The folder of the benchmark is gone. There is nowhere to save to, but it may come back: what is not saved is kept.
+/// True: there is such a text.
+pub fn gone(app: &App) -> bool {
+    let page = take(app).filter(Page::is_dirty);
+    let has_text = page.is_some();
+    let kept = page.map(|page| (page.id.clone(), page));
+    app.rank().keep.lost.borrow_mut().extend(kept);
+    has_text
+}
+
+/// Nothing more is written on the page that was open.
+fn take(app: &App) -> Option<Page> {
     let state = &app.rank().keep;
     state.timer.stop();
     state.waiting.stop();
     state.opening.take();
-    state.page.take();
+    let mut page = state.page.take()?;
+    page.settle_all();
+    Some(page)
 }
 
 fn save_in(app: &App, pause: Duration) {
@@ -408,17 +420,10 @@ pub fn refreshed(app: &App, theirs: Option<&Judgement>) {
 
 /// The screen is left, or the window goes: what is not saved is saved now, and of two texts both are kept.
 pub fn leave(app: &App) {
-    let state = &app.rank().keep;
-    state.timer.stop();
-    state.waiting.stop();
-    state.opening.take();
-    let Some(mut page) = state.page.take() else {
+    let Some(page) = take(app).filter(Page::is_dirty) else {
         return;
     };
-    page.settle_all();
-    if !page.is_dirty() {
-        return;
-    }
+    let state = &app.rank().keep;
     state.open.set(state.open.get() + 1);
     app.look_after(
         move |source| save_all(source, page),

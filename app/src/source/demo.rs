@@ -1,5 +1,6 @@
 //! Invented data, for a look at the app without a store: nothing is built and nothing is written.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
@@ -34,6 +35,8 @@ struct Data {
     /// The ids of those whose files do not read.
     damaged: Vec<String>,
     running: Vec<String>,
+    /// When each one was stopped last.
+    stopped: HashMap<String, SystemTime>,
     changes: u64,
     now: u64,
 }
@@ -148,6 +151,13 @@ fn lost() -> Outcome {
         reason: "Its session was cut off and cannot be gone on with: the program does not know it any more. Building \
                  it again spends one more session."
             .into(),
+        ..Outcome::default()
+    }
+}
+
+fn left_out() -> Outcome {
+    Outcome {
+        state: State::LeftOut,
         ..Outcome::default()
     }
 }
@@ -529,7 +539,7 @@ impl Demo {
         let review = reviews::finished(&mixed, reviews::of_the_mixed_one(), now - 90_000);
         mixed.reviews.push(review);
 
-        // One build was stopped twice and went on, and one could not.
+        // One build was stopped twice and went on, and two could not: one of those is left out.
         let cut_off = experiment(
             "15-stool",
             "One stool, a longer brief",
@@ -546,8 +556,9 @@ impl Demo {
                         turns: 0,
                         ..done(1012.0, 0.0, 1902)
                     },
+                    done(716.0, 1.55, 1846),
                 ],
-                vec![done(571.0, 0.66, 1688), lost()],
+                vec![done(571.0, 0.66, 1688), lost(), left_out()],
             ],
         );
         let mut spent = experiment(
@@ -597,6 +608,7 @@ impl Demo {
                 ]
                 .map(String::from)
                 .to_vec(),
+                stopped: HashMap::new(),
                 changes: 0,
                 now,
             }),
@@ -625,6 +637,39 @@ impl Demo {
             }
         }
         drop(state);
+        demo
+    }
+
+    /// Of "6-crate" and "11-crate", which have their places, every build of "Opus alone" is left out, and one of
+    /// Sonnet; of "2-crate" every build.
+    pub fn with_left_out(now: u64) -> Self {
+        let demo = Self::new(now);
+        for experiment in &mut demo.state().experiments {
+            let is_ranked = ["6-crate", "11-crate"].contains(&experiment.id.as_str());
+            for run in &mut experiment.runs {
+                let is_out = run.version == "opus-alone" || run.id == "sonnet-skills-2";
+                if experiment.id == "2-crate" || is_ranked && is_out {
+                    run.outcome = left_out();
+                }
+            }
+            let runs = &experiment.runs;
+            let counts = |id: &String| {
+                let mut runs = runs.iter();
+                runs.any(|r| r.id == *id && r.outcome.state != State::LeftOut)
+            };
+            for review in &mut experiment.reviews {
+                review.scores.retain(|s| counts(&s.run));
+            }
+            if let Some(judgement) = &mut experiment.judgement {
+                judgement.labels.retain(counts);
+                judgement.runs.retain(|n| counts(&n.run));
+                judgement
+                    .order
+                    .iter_mut()
+                    .for_each(|tie| tie.retain(counts));
+                judgement.order.retain(|tie| !tie.is_empty());
+            }
+        }
         demo
     }
 
@@ -783,8 +828,11 @@ impl Source for Demo {
     }
 
     /// Its next builds seem to begin, or its review, and stay so.
-    fn start(&self, id: &str, _asked: SystemTime) -> Result<()> {
+    fn start(&self, id: &str, asked: SystemTime) -> Result<()> {
         let mut state = self.state();
+        if state.stopped.get(id).is_some_and(|stop| *stop >= asked) {
+            return Err("it was stopped before it began".into());
+        }
         state.changes += 1;
         let started = Some(state.now);
         if let Some(experiment) = state.experiments.iter_mut().find(|e| e.id == id) {
@@ -825,6 +873,17 @@ impl Source for Demo {
         }
         drop(state);
         self.start(id, asked)
+    }
+
+    fn leave_out(&self, id: &str, run: &str) -> Result<()> {
+        let mut state = self.state();
+        state.changes += 1;
+        let mut experiments = state.experiments.iter_mut();
+        let experiment = experiments.find(|e| e.id == id).ok_or("It is not there.")?;
+        let mut runs = experiment.runs.iter_mut();
+        let lost = runs.find(|r| r.id == run && r.outcome.lost);
+        lost.ok_or("It can go on, or has ended.")?.outcome = left_out();
+        Ok(())
     }
 
     fn review(&self, id: &str, reviewer: &Reviewer, asked: SystemTime) -> Result<String> {
@@ -874,6 +933,7 @@ impl Source for Demo {
         let mut state = self.state();
         state.changes += 1;
         state.running.retain(|r| r != id);
+        state.stopped.insert(id.into(), SystemTime::now());
         let mut experiments = state.experiments.iter_mut().filter(|e| e.id == id);
         for review in experiments.by_ref().flat_map(|e| &mut e.reviews) {
             if review.state == ReviewState::Reviewing {

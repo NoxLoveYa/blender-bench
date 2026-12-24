@@ -198,7 +198,7 @@ fn a_lost_build_is_built_again_only_after_a_question_and_continue_is_not_offered
     let question = opened.window.global::<Question>();
     let runs = opened.window.global::<Runs>();
     let row = opened.window.global::<Home>().get_rows();
-    assert_eq!(row.row_data(0).unwrap().held, "1 to build again");
+    assert_eq!(row.row_data(0).unwrap().held, "1 build cut off");
     opened.app.open_at("a", Screen::Runs);
     opened.settle();
     // Nor a review: a build is missing.
@@ -228,6 +228,94 @@ fn a_lost_build_is_built_again_only_after_a_question_and_continue_is_not_offered
     bench.set_running("a", false);
     a_second_later(&opened);
     assert!(benchmark.get_unfinished());
+}
+
+#[test]
+fn a_lost_build_is_left_out_only_after_a_question_and_then_its_review_can_go_on() {
+    use blender_bench::ui::{Answer, Details, RowMenu};
+    let bench = Bench::new("left-out");
+    bench.add("a", "Cut off", "", 100, false);
+    bench.write_outcome("a", "opus-1", r#"{"state":"done","seconds":60}"#);
+    bench.write_outcome("a", "opus-2", r#"{"state":"waiting","lost":true}"#);
+    bench.write_review(
+        "a",
+        r#"{"reviewer":{"model":"claude-fable-5-2","effort":"high"},"state":"waiting"}"#,
+    );
+    let opened = open_with(bench.clone(), 1280, 800);
+    let window = &opened.window;
+    let benchmark = window.global::<Benchmark>();
+    let question = window.global::<Question>();
+    let runs = window.global::<Runs>();
+    let details = window.global::<Details>();
+    opened.app.open_at("a", Screen::Runs);
+    opened.settle();
+    assert!(!benchmark.get_unfinished());
+
+    // From its menu, from its details and from its row.
+    let menu = window.global::<RowMenu>();
+    menu.invoke_opening("runs".into(), 2);
+    let rows = menu.get_rows();
+    let at = rows.iter().position(|r| r.text == "Leave it out");
+    let at = at.unwrap();
+    menu.invoke_picked(at as i32);
+    assert!(question.get_open());
+    question.invoke_answered(Answer::Cancel);
+    opened.settle();
+    runs.invoke_clicked(2);
+    opened.settle();
+    assert!(details.get_again());
+    details.invoke_leave_asked();
+    assert!(question.get_open() && !details.get_open());
+    question.invoke_answered(Answer::Cancel);
+    opened.settle();
+    assert!(bench.left_out.lock().unwrap().is_empty());
+    runs.invoke_leave_asked(2);
+    assert_eq!(question.get_title(), "Leave it out?");
+    question.invoke_answered(Answer::Main);
+    opened.settle();
+    let asked = [("a".to_owned(), "opus-2".to_owned())];
+    assert_eq!(*bench.left_out.lock().unwrap(), asked);
+
+    // Nothing started, and what is left is the review.
+    assert!(bench.running.lock().unwrap().is_empty());
+    let row = runs.get_rows().row_data(2).unwrap();
+    assert_eq!(
+        (row.line.as_str(), row.time.as_str(), row.again),
+        ("Left out", "", false)
+    );
+    assert!(benchmark.get_built() && benchmark.get_unfinished());
+    let sub = benchmark.get_sub();
+    assert!(sub.contains("1 of 2 done, 1 left out"), "{sub}");
+}
+
+/// Making a benchmark takes a while, and it is in the list before it starts.
+#[test]
+fn a_stop_between_the_making_of_a_benchmark_and_its_start_wins() {
+    use blender_bench::source::Demo;
+    use blender_bench::ui::New;
+    let demo = std::sync::Arc::new(Demo::new(crate::support::NOW));
+    let before = demo.ids().unwrap().len();
+    let opened = open_with(demo.clone(), 1280, 800);
+    opened.app.go(Screen::New);
+    opened.settle();
+    let new = opened.window.global::<New>();
+    new.invoke_version_toggled(0);
+    new.invoke_started();
+    // Another thread makes it. What comes back from there waits for this one.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while demo.ids().unwrap().len() == before {
+        assert!(std::time::Instant::now() < until, "it was not made");
+        std::thread::yield_now();
+    }
+    let id = demo.ids().unwrap()[0].clone();
+    demo.stop(&id).unwrap();
+    opened.settle();
+    assert_eq!(opened.app.screen(), Screen::Runs);
+    assert!(!demo.is_running(&id));
+    // A later click starts it.
+    opened.window.global::<Benchmark>().invoke_continued();
+    opened.settle();
+    assert!(demo.is_running(&id));
 }
 
 #[test]

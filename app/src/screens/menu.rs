@@ -2,13 +2,14 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use slint::{ComponentHandle as _, ModelRc};
 
 use crate::App;
 use crate::reviews;
 use crate::screens::{compare, home, rank, runs};
-use crate::ui::{CardMenu, Icons, MenuRow, RowMenu, Screen};
+use crate::ui::{CardMenu, Glyphs, Icons, MenuRow, RowMenu, Screen};
 
 #[derive(Clone)]
 enum Act {
@@ -20,6 +21,8 @@ enum Act {
     Start(String),
     /// This lost run of the open benchmark.
     BuildAgain(String),
+    /// The other way out of a lost run.
+    LeaveOut(String),
     Stop(String),
     Folder(PathBuf),
     Details(usize),
@@ -188,6 +191,8 @@ fn of_run(app: &App, icons: &Icons, index: usize) -> Vec<(MenuRow, Act)> {
         d.opened()
             .is_some_and(|e| runs::can_build_again(d, e, &run))
     }) {
+        let left_out = app.window().global::<Glyphs>().get_left_out();
+        rows.push((row("Leave it out", left_out), Act::LeaveOut(run.id.clone())));
         rows.push((
             row("Build again", icons.get_play()),
             Act::BuildAgain(run.id.clone()),
@@ -206,8 +211,9 @@ fn pick(app: &App, index: i32) {
         Some(Act::Open(id, screen)) => app.open_at(&id, screen),
         Some(Act::Window(id)) => app.open_window(Some(id), None),
         Some(Act::ThisWindow) => app.open_this_in_a_window(),
-        Some(Act::Start(id)) => app.start(id),
+        Some(Act::Start(id)) => app.start(id, SystemTime::now()),
         Some(Act::BuildAgain(run)) => app.ask_to_build_again(run),
+        Some(Act::LeaveOut(run)) => app.ask_to_leave_out(run),
         Some(Act::Stop(id)) => app.ask_to_stop(id),
         Some(Act::Folder(folder)) => app.open_folder(folder),
         Some(Act::Details(index)) => runs::show_details(app, index),

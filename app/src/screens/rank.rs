@@ -8,7 +8,7 @@ mod order;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use bench::figures::{Counts, HumanRank, human_ranking};
+use bench::figures::{Counts, HumanRank};
 use bench::{Experiment, Judgement, Run, State as RunState, View, letter};
 use slint::{ComponentHandle as _, ModelRc, SharedString, VecModel};
 
@@ -17,6 +17,7 @@ use super::{shot, update, update_by};
 use crate::App;
 use crate::app::Ask;
 use crate::pictures::Want;
+use crate::reviews;
 use crate::ui::{
     Benchmark, Choice, Keep, MenuRow, Note, NoteText, OrderLetter, Rank, RankPicture, RankTile,
     RankView, Screen, VersionNotes,
@@ -223,9 +224,9 @@ pub fn has_lost(app: &App) -> bool {
     app.rank().keep.has_lost()
 }
 
-/// Somebody deleted the open benchmark.
-pub fn gone(app: &App) {
-    keep::forget(app);
+/// Somebody deleted the open benchmark. True: it had texts that are not saved, and they are kept.
+pub fn gone(app: &App) -> bool {
+    keep::gone(app)
 }
 
 /// One step back: from the large results to all of them. False: the screen itself is left.
@@ -931,7 +932,7 @@ fn versions(
     page: &Page,
     tile: impl Fn(usize) -> RankTile,
 ) -> Vec<VersionNotes> {
-    let ranks = human_ranking(experiment, &page.mine);
+    let ranks = reviews::own_ranks(experiment, &page.mine);
     let mut builds = app.rank().builds.borrow_mut();
     builds.resize_with(experiment.versions.len(), Rc::default);
     let one = |(version, model): (&bench::Version, &Rc<VecModel<RankTile>>)| {
@@ -945,7 +946,11 @@ fn versions(
         VersionNotes {
             title: version.title.as_str().into(),
             line: words::version_then(version).into(),
-            standing: standing(&ranks, &version.id).into(),
+            standing: if reviews::is_out(experiment, &version.id) {
+                "Left out".into()
+            } else {
+                standing(&ranks, &version.id).into()
+            },
             better: note(page, &Field::Version(version.id.clone(), Side::Better)),
             worse: note(page, &Field::Version(version.id.clone(), Side::Worse)),
             builds: ModelRc::from(model.clone()),

@@ -3,10 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use bench::figures::{
-    Averages, Counts, HumanRank, QUALITY_SHARE, Rank, averages, human_ranking, may_favour_own,
-    ranking,
-};
+use bench::figures::{Averages, Counts, HumanRank, QUALITY_SHARE, Rank, averages, may_favour_own};
 use bench::{Experiment, PASSES, Review, ReviewState, Run, State as RunState, Version};
 use slint::{ComponentHandle as _, ModelRc, VecModel};
 
@@ -14,7 +11,7 @@ use super::{first_shot, runs, update};
 use crate::App;
 use crate::pictures::Want;
 use crate::reviews;
-use crate::ui::{Icons, MenuRow, OwnRanking, RankRow, Ranking, ReviewNow};
+use crate::ui::{Glyphs, Icons, MenuRow, OwnRanking, RankRow, Ranking, ReviewNow};
 use crate::words::{self, NONE, duration, money, number, version_then};
 
 pub struct State {
@@ -109,7 +106,7 @@ pub fn chosen<'a>(app: &App, experiment: &'a Experiment) -> Option<&'a Review> {
 fn own_ranks(experiment: &Experiment) -> Vec<HumanRank> {
     let judgement = experiment.judgement.as_ref();
     let submitted = judgement.filter(|j| j.ranked.is_some());
-    submitted.map_or_else(Vec::new, |j| human_ranking(experiment, j))
+    submitted.map_or_else(Vec::new, |j| reviews::own_ranks(experiment, j))
 }
 
 fn title_of<'a>(experiment: &'a Experiment, id: &str) -> &'a str {
@@ -155,7 +152,7 @@ fn own(
     }
 }
 
-/// The run that stands for a version: its best result, else the first one, else any run.
+/// The run that stands for a version: its best result, else the first one that is not left out, else any run.
 fn best<'a>(experiment: &'a Experiment, review: Option<&Review>, version: &str) -> Option<&'a Run> {
     let runs = || experiment.runs.iter().filter(|r| r.version == version);
     let quality = |run: &Run| {
@@ -170,7 +167,8 @@ fn best<'a>(experiment: &'a Experiment, review: Option<&Review>, version: &str) 
         .rev()
         .copied()
         .max_by(|a, b| quality(a).total_cmp(&quality(b)));
-    best.or_else(|| runs().next())
+    best.or_else(|| runs().find(|r| r.outcome.state != RunState::LeftOut))
+        .or_else(|| runs().next())
 }
 
 fn want(app: &App, experiment: &Experiment, run: Option<&Run>) -> Option<Want> {
@@ -214,7 +212,7 @@ pub fn draw(app: &App) {
             return;
         };
         let review = chosen(app, experiment);
-        let ranks = review.map_or_else(Vec::new, |r| ranking(experiment, r, share));
+        let ranks = review.map_or_else(Vec::new, |r| reviews::ranks(experiment, r, share));
         let running = data.is_running(&experiment.id);
         let mine = own_ranks(experiment);
         let placed = !ranks.is_empty() || !mine.is_empty();
@@ -246,14 +244,17 @@ pub fn draw(app: &App) {
             global.set_favour(line.unwrap_or_default().into());
         }
 
+        global.set_some_out(Counts::of(experiment).left_out > 0);
+        // The versions without a place go last, in their own order.
+        let mut last = if ranks.is_empty() {
+            mine.len()
+        } else {
+            ranks.len()
+        }..;
+        let left_out = window.global::<Glyphs>().get_left_out();
         let places = reviews::places(&ranks);
         let leaders = reviews::leaders(&ranks);
-        // A version with all its runs left out is in neither ranking: its row goes below the ranked ones.
-        let listed = |id: &str| match ranks.is_empty() {
-            true => mine.iter().any(|r| r.version == id),
-            false => ranks.iter().any(|r| r.version == id),
-        };
-        let row = |(i, version): (usize, &Version)| {
+        let row = |version: &Version| {
             let at = ranks.iter().position(|r| r.version == version.id);
             // Alone it gives the order.
             let of_mine = mine.iter().position(|r| r.version == version.id);
@@ -262,20 +263,19 @@ pub fn draw(app: &App) {
             let shown = want(app, experiment, of)
                 .and_then(|w| app.picture(&w))
                 .unwrap_or_default();
+            let out = reviews::is_out(experiment, &version.id);
+            let stands = at.or(of_mine.filter(|_| ranks.is_empty()));
             let row = RankRow {
-                at: at
-                    .or(of_mine.filter(|_| ranks.is_empty()))
-                    .unwrap_or_else(|| {
-                        let others = experiment.versions.iter();
-                        let above = others.filter(|v| listed(&v.id)).count();
-                        above
-                            + experiment.versions[..i]
-                                .iter()
-                                .filter(|v| !listed(&v.id))
-                                .count()
-                    }) as i32,
+                at: stands.or_else(|| last.next()).unwrap_or_default() as i32,
+                out,
+                blank: if out {
+                    left_out.clone()
+                } else {
+                    icons.get_clock()
+                },
                 picture: shown.image,
                 ground: shown.ground,
+                quality: if out { NONE } else { "" }.into(),
                 place: place.map_or(String::new(), |p| p.to_string()).into(),
                 leads: place == Some(1),
                 own: place
@@ -286,7 +286,7 @@ pub fn draw(app: &App) {
                         format!("{} %", words::whole(mine[at].wins))
                     })
                     .into(),
-                ..averages_row(version, &averages(experiment, &version.id))
+                ..averages_row(experiment, version)
             };
             let Some(at) = at else {
                 return if ranks.is_empty() {
@@ -301,22 +301,26 @@ pub fn draw(app: &App) {
             };
             ranked(row, &ranks[at], places[at], at < leaders, share)
         };
-        let rows = experiment.versions.iter().enumerate().map(row).collect();
+        let rows = experiment.versions.iter().map(row).collect();
         update(&app.ranking().rows, rows);
     });
 }
 
-fn averages_row(version: &Version, averages: &Averages) -> RankRow {
+fn averages_row(experiment: &Experiment, version: &Version) -> RankRow {
+    let averages: Averages = averages(experiment, &version.id);
+    let left_out = reviews::left_out(experiment, &version.id);
     let text = |value: Option<f64>, say: fn(f64) -> String| value.map_or(NONE.into(), say);
     // With one build there is nothing between.
     let range = averages.time.filter(|t| t.fastest < t.slowest);
     RankRow {
         name: version.title.as_str().into(),
         line: version_then(version).into(),
-        builds: words::ended(averages.done, averages.failed).into(),
-        failed: match averages.failed {
-            0 => String::new(),
-            n => format!("{n} failed"),
+        builds: words::ended(averages.done, averages.failed, left_out).into(),
+        // Without a quality to stand beside, `builds` says it.
+        missing: if reviews::is_out(experiment, &version.id) {
+            String::new()
+        } else {
+            words::missing(averages.failed, left_out)
         }
         .into(),
         time: text(averages.time.map(|t| t.average), duration).into(),
@@ -351,18 +355,24 @@ fn now(
     running: bool,
     is_placed: bool,
 ) -> ReviewNow {
-    let is_built = Counts::of(experiment).is_finished();
+    let counts = Counts::of(experiment);
+    let is_built = counts.is_finished();
     let Some(review) = reviews::pending(experiment, running) else {
         if is_placed {
             return ReviewNow::default();
         }
-        let (title, text) = words::no_review(is_built);
+        let (title, text) = words::no_review(counts);
         return ReviewNow {
             there: true,
             invites: is_built,
             title: title.into(),
             text: text.into(),
-            action: if is_built { "Review the results" } else { "" }.into(),
+            action: if is_built && counts.done > 0 {
+                "Review the results"
+            } else {
+                ""
+            }
+            .into(),
             ..ReviewNow::default()
         };
     };
@@ -376,7 +386,7 @@ fn now(
         invites: false,
         icon: if live {
             icons.get_eye()
-        } else if halted {
+        } else if halted && !reviews::is_new(review) {
             icons.get_alert()
         } else {
             icons.get_clock()

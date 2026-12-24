@@ -195,6 +195,26 @@ export component DetailsDialog inherits Dialog {
                             text: Details.text;
                             wrap: word-wrap;
                         }
+
+                        if Details.again: HorizontalLayout {
+                            padding-top: 8px;
+                            alignment: start;
+                            spacing: 8px;
+
+                            Button {
+                                text: "Leave it out";
+                                small: true;
+                                on: Ground.pop;
+                                clicked => { Details.leave-asked(); }
+                            }
+
+                            Button {
+                                text: "Build again";
+                                small: true;
+                                on: Ground.pop;
+                                clicked => { Details.again-asked(); }
+                            }
+                        }
                     }
 
                     if Details.outside != "": VerticalLayout {

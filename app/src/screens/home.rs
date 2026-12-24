@@ -11,7 +11,7 @@ use crate::App;
 use crate::app::Data;
 use crate::pictures::Want;
 use crate::reviews;
-use crate::ui::{CardMenu, Home, HomeRow, Icons, Screen};
+use crate::ui::{CardMenu, Glyphs, Home, HomeRow, Icons, Screen};
 use crate::watch::Damaged;
 use crate::words;
 use bench::figures::Counts;
@@ -91,9 +91,9 @@ fn wants(app: &App, experiment: &Experiment) -> Vec<Option<Want>> {
             padded: false,
         })
     };
-    experiment
-        .versions
-        .iter()
+    let versions = experiment.versions.iter();
+    versions
+        .filter(|v| !reviews::is_out(experiment, &v.id))
         .take(PICTURES)
         .map(|v| of_version(&v.id))
         .collect()
@@ -167,6 +167,7 @@ fn damaged_row(data: &Data, icons: &Icons, damaged: &Damaged) -> HomeRow {
         icon,
         action: action.into(),
         changing: data.is_changing(&damaged.id),
+        blank: icons.get_alert(),
         pictures: 1,
         ..HomeRow::default()
     }
@@ -187,7 +188,7 @@ fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRo
         ("Running", icons.get_play())
     } else if counts.is_finished() {
         ("Finished", icons.get_check_circle())
-    } else if counts.done + counts.failed + counts.left_out + reviews::lost(experiment) == 0 {
+    } else if reviews::ended(counts) + reviews::lost(experiment) == 0 {
         ("Not started", icons.get_clock())
     } else {
         ("Stopped", icons.get_pause())
@@ -239,7 +240,13 @@ fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRo
         .into(),
         held: words::held(experiment).into(),
         when: words::ago(app.now().saturating_sub(experiment.created)).into(),
-        pictures: shown.len() as i32,
+        // Where every build is left out there is no picture to wait for.
+        blank: if shown.is_empty() {
+            app.window().global::<Glyphs>().get_left_out()
+        } else {
+            icons.get_clock()
+        },
+        pictures: shown.len().max(1) as i32,
         first: picture(0),
         second: picture(1),
         third: picture(2),

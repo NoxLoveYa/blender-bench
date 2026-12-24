@@ -20,6 +20,8 @@ pub struct Bench {
     pub stopped: Mutex<Vec<String>>,
     /// The benchmark and the run of each `build_again`.
     pub built_again: Mutex<Vec<(String, String)>>,
+    /// The same of each `leave_out`.
+    pub left_out: Mutex<Vec<(String, String)>>,
     /// The experiments that were read.
     pub read: Mutex<Vec<String>>,
     /// Why nothing can be saved now; "" when it can.
@@ -37,6 +39,7 @@ impl Bench {
             running: Mutex::default(),
             stopped: Mutex::default(),
             built_again: Mutex::default(),
+            left_out: Mutex::default(),
             read: Mutex::default(),
             refuses: Mutex::default(),
         })
@@ -134,7 +137,12 @@ impl Source for Bench {
         Ok(Vec::new())
     }
     fn ids(&self) -> Result<Vec<String>> {
-        self.disk.ids()
+        // As the engine does it: also one whose main file is gone.
+        let folders = fs::read_dir(self.root.join("experiments"));
+        let folders = folders.into_iter().flatten().flatten();
+        Ok(folders
+            .map(|f| f.file_name().to_string_lossy().into_owned())
+            .collect())
     }
     fn mark(&self, id: &str) -> u64 {
         self.disk.mark(id)
@@ -157,6 +165,12 @@ impl Source for Bench {
         let again = (id.into(), run.into());
         self.built_again.lock().unwrap().push(again);
         self.start(id, asked)
+    }
+    fn leave_out(&self, id: &str, run: &str) -> Result<()> {
+        let out = (id.into(), run.into());
+        self.left_out.lock().unwrap().push(out);
+        self.write_outcome(id, run, r#"{"state":"left-out"}"#);
+        Ok(())
     }
     fn review(&self, id: &str, _reviewer: &Reviewer, asked: SystemTime) -> Result<String> {
         self.start(id, asked)?;

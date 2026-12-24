@@ -4,6 +4,11 @@ import { Choice, MenuRow, Pick } from "@nuk/nuk.slint";
 
 export enum Screen { home, new, compare, runs, ranking, rank, settings }
 
+// What the kit has no icon for.
+export global Glyphs {
+    out property <string> left-out: "M6 12h12";
+}
+
 export global Nav {
     in-out property <Screen> screen;
     callback go(Screen);
@@ -39,9 +44,11 @@ export struct HomeRow {
     share: float,
     // What the review came to, in place of the bar; "" without one.
     outcome: string,
-    // "Codex halted, 1 to build again"; "" when nothing is held up.
+    // "Codex halted, 1 build cut off"; "" when nothing is held up.
     held: string,
     when: string,
+    // The icon where a picture is missing.
+    blank: string,
     // One result of each of the first versions.
     pictures: int,
     first: image,
@@ -164,7 +171,7 @@ export global Benchmark {
     in property <bool> unfinished;
     // Every build ended.
     in property <bool> built;
-    // A build was cut off and can only be built again, and nothing is at work.
+    // A build was cut off and can only be built again or left out, and nothing is at work.
     in property <bool> again;
     // It has a finished review.
     in property <bool> reviewed;
@@ -186,6 +193,7 @@ export global Benchmark {
     callback stopped();
     callback continued();
     callback again-asked();
+    callback leave-asked();
 }
 
 export struct RunItem {
@@ -200,7 +208,7 @@ export struct RunItem {
     cost: string,
     triangles: string,
     outside: bool,
-    // It was cut off and can only be built again.
+    // It was cut off and can only be built again or left out.
     again: bool,
     picture: image,
     ground: color,
@@ -213,6 +221,7 @@ export global Runs {
     callback clicked(int);
     callback outside-asked(int);
     callback again-asked(int);
+    callback leave-asked(int);
     callback sized(int, int);
 }
 
@@ -241,6 +250,8 @@ export global Details {
     in property <[QualityMark]> marks;
     in property <[string]> notes;
     in property <string> text;
+    // It was cut off, and can be built again or left out now.
+    in property <bool> again;
     in property <string> outside;
     // What the user wrote on it, and the way to write: "Edit your notes". "" when there is nothing to rank.
     in property <string> own-action;
@@ -248,6 +259,8 @@ export global Details {
     in property <string> own-better;
     in property <string> own-worse;
     callback own-asked();
+    callback again-asked();
+    callback leave-asked();
     callback sized(int, int);
     callback sibling-picked(int);
     callback closed();
@@ -261,6 +274,8 @@ export struct Tile {
     line: string,
     // "Quality 86"; "" without a review.
     quality: string,
+    // The icon in place of a picture that will not come.
+    blank: string,
     picture: image,
     ground: color,
 }
@@ -293,7 +308,12 @@ export struct RankRow {
     line: string,
     // "3 done, 1 failed"
     builds: string,
-    failed: string,
+    // Of those only the ones without a result, a line for each kind.
+    missing: string,
+    // Every build of it is left out: it has no place and no numbers.
+    out: bool,
+    // The icon where a picture is missing.
+    blank: string,
     time: string,
     range: string,
     cost: string,
@@ -310,7 +330,7 @@ export struct RankRow {
     // The two parts of the score, together at most 1.
     by-quality: float,
     by-speed: float,
-    // In the user's own ranking: "1st", "83 %".
+    // In the user's own ranking: "1st", "83 %"; "-" and "" without a place.
     own: string,
     wins: string,
 }
@@ -356,6 +376,8 @@ export global Ranking {
     in property <string> reviewer;
     in property <[MenuRow]> reviews;
     in property <string> favour;
+    // A build is left out.
+    in property <bool> some-out;
     // A build has no known cost.
     in property <bool> cost-unknown;
     in-out property <length> at;

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use bench::{Case, Experiment, NewExperiment, Reviewer, Version};
+use bench::{Case, Experiment, NewExperiment, Reviewer, Run, Version};
 use nuk::Kit;
 use slint::{ComponentHandle as _, Timer, TimerMode};
 
@@ -217,18 +217,19 @@ impl App {
         let app = self.clone();
         benchmark.on_continued(move || {
             if let Some(id) = app.data(|d| d.open.clone()) {
-                app.start(id);
+                app.start(id, SystemTime::now());
             }
         });
         let app = self.clone();
         benchmark.on_again_asked(move || {
-            let lost = app.data(|d| {
-                let mut runs = d.opened()?.runs.iter();
-                runs.find(|r| reviews::is_lost(&r.outcome))
-                    .map(|r| r.id.clone())
-            });
-            if let Some(run) = lost {
+            if let Some(run) = app.first_lost() {
                 app.ask_to_build_again(run);
+            }
+        });
+        let app = self.clone();
+        benchmark.on_leave_asked(move || {
+            if let Some(run) = app.first_lost() {
+                app.ask_to_leave_out(run);
             }
         });
     }
@@ -442,12 +443,13 @@ impl App {
     fn close(&self, gone: &Experiment) {
         let (title, is_damaged) = (&gone.title, self.data(|d| d.damaged(&gone.id).is_some()));
         self.window().global::<crate::ui::Details>().set_open(false);
-        if is_damaged {
-            // What was written is kept, also when it can't be saved now.
+        // What was written is kept, also when it can't be saved now.
+        let has_notes = if is_damaged {
             rank::left(self);
+            false
         } else {
-            rank::gone(self);
-        }
+            rank::gone(self)
+        };
         self.0.data.borrow_mut().open = None;
         if shows_one(self.screen()) {
             self.go(Screen::Home);
@@ -457,8 +459,13 @@ impl App {
                     "The files of \"{title}\" are damaged. The list has it as {id}."
                 ));
             } else {
+                let notes = if has_notes {
+                    " This window keeps your last notes, in case it comes back."
+                } else {
+                    ""
+                };
                 self.kit()
-                    .toast(&format!("\"{title}\" is not there any more."));
+                    .toast(&format!("\"{title}\" is not there any more.{notes}"));
             }
         }
     }
@@ -680,31 +687,64 @@ impl App {
         question.set_open(true);
     }
 
-    // `asked` is the moment of the click, not the one at which a thread gets to it.
-    pub fn start(&self, id: String) {
-        let asked = SystemTime::now();
+    /// `asked` is the moment of the click, not the one at which a thread gets to it: a stop that came between wins.
+    pub fn start(&self, id: String, asked: SystemTime) {
         self.change(id, move |source, id| source.start(id, asked));
+    }
+
+    /// The one that stands for all while nothing tells them apart.
+    fn first_lost(&self) -> Option<String> {
+        self.data(|d| {
+            let mut runs = d.opened()?.runs.iter();
+            let lost = runs.find(|r| reviews::is_lost(&r.outcome))?;
+            Some(lost.id.clone())
+        })
     }
 
     /// This lost run of the open benchmark.
     pub fn ask_to_build_again(&self, run: String) {
+        self.ask_about_lost(
+            run,
+            ["Build it again?", "Build again"],
+            words::build_again,
+            |source, id, run, asked| source.build_again(id, run, asked),
+        );
+    }
+
+    /// The other way out of a lost run.
+    pub fn ask_to_leave_out(&self, run: String) {
+        self.ask_about_lost(
+            run,
+            ["Leave it out?", "Leave it out"],
+            words::leave_out,
+            |source, id, run, _| source.leave_out(id, run),
+        );
+    }
+
+    fn ask_about_lost(
+        &self,
+        run: String,
+        [title, main]: [&str; 2],
+        text: fn(&Experiment, &Run) -> String,
+        act: fn(&dyn Source, &str, &str, SystemTime) -> bench::Result<()>,
+    ) {
         let Some((id, text)) = self.data(|d| {
             let experiment = d.opened()?;
             let run = experiment.runs.iter().find(|r| r.id == run)?;
-            Some((experiment.id.clone(), words::build_again(experiment, run)))
+            Some((experiment.id.clone(), text(experiment, run)))
         }) else {
             return;
         };
         let ask = Ask {
-            title: "Build it again?",
+            title,
             text: &text,
-            main: "Build again",
+            main,
             cancel: "Cancel",
             ..Ask::default()
         };
         self.ask(&ask, move |app, _| {
             let asked = SystemTime::now();
-            app.change(id, move |source, id| source.build_again(id, &run, asked));
+            app.change(id, move |source, id| act(source, id, &run, asked));
         });
     }
 

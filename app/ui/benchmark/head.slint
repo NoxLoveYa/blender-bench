@@ -40,7 +40,7 @@ export component BenchmarkHead inherits Head {
         clicked => { Nav.go(Screen.rank); }
     }
 
-    if !Benchmark.running && Benchmark.built && !Benchmark.unfinished && !root.invited && !Benchmark.hidden: Button {
+    if !Benchmark.running && Benchmark.rankable && !Benchmark.unfinished && !root.invited && !Benchmark.hidden: Button {
         text: Benchmark.reviewed ? "Review again" : "Review";
         kind: Benchmark.reviewed ? ButtonKind.plain : ButtonKind.main;
         enabled: !Benchmark.changing;

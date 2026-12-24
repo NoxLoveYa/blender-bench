@@ -12,7 +12,7 @@ use crate::App;
 use crate::app::Data;
 use crate::pictures::Want;
 use crate::reviews;
-use crate::ui::{Choice, Details, Icons, QualityMark, RunItem, Runs, Screen};
+use crate::ui::{Choice, Details, Glyphs, Icons, QualityMark, RunItem, Runs, Screen};
 use crate::words;
 
 #[derive(Default)]
@@ -37,6 +37,12 @@ pub fn connect(app: &App) {
     runs.on_again_asked(move |i| {
         if let Some(run) = at(&this, i as usize) {
             this.ask_to_build_again(run.id);
+        }
+    });
+    let this = app.clone();
+    runs.on_leave_asked(move |i| {
+        if let Some(run) = at(&this, i as usize) {
+            this.ask_to_leave_out(run.id);
         }
     });
     let this = app.clone();
@@ -71,18 +77,24 @@ pub fn connect(app: &App) {
             show_run(&this, &run);
         }
     });
-    let this = app.clone();
-    details.on_own_asked(move || {
-        let folder = this.runs().folder.borrow().clone();
-        let run = this.data(|d| {
-            let run = d.revealed()?.runs.iter().find(|r| r.dir == folder)?;
-            Some(run.id.clone())
-        });
-        if let Some(run) = run {
-            this.window().global::<Details>().set_open(false);
-            rank::open_run(&this, run);
+    // Closes them and goes on with their run.
+    let go_on = |act: fn(&App, String)| {
+        let this = app.clone();
+        move || {
+            let folder = this.runs().folder.borrow().clone();
+            let run = this.data(|d| {
+                let run = d.revealed()?.runs.iter().find(|r| r.dir == folder)?;
+                Some(run.id.clone())
+            });
+            if let Some(run) = run {
+                this.window().global::<Details>().set_open(false);
+                act(&this, run);
+            }
         }
-    });
+    };
+    details.on_own_asked(go_on(rank::open_run));
+    details.on_again_asked(go_on(App::ask_to_build_again));
+    details.on_leave_asked(go_on(App::ask_to_leave_out));
     let this = app.clone();
     details.on_folder_asked(move || this.open_folder(this.runs().folder.borrow().clone()));
 }
@@ -108,7 +120,7 @@ pub fn at(app: &App, index: usize) -> Option<Run> {
     app.data(|data| listed(data.revealed()?).nth(index)?.1.cloned())
 }
 
-/// It was cut off for good, and nothing else is built now.
+/// It was cut off for good, and nothing else is built now. Then it can be left out too.
 pub fn can_build_again(data: &Data, experiment: &Experiment, run: &Run) -> bool {
     reviews::is_lost(&run.outcome)
         && !data.is_running(&experiment.id)
@@ -217,7 +229,7 @@ pub fn draw(app: &App) {
 fn row(app: &App, icons: &Icons, experiment: &Experiment, run: &Run, running: bool) -> RunItem {
     let outcome = &run.outcome;
     let live = outcome.state == RunState::Building;
-    let has_ended = !matches!(outcome.state, RunState::Waiting | RunState::Building);
+    let has_ended = reviews::counts(outcome);
     let time = match outcome.started {
         Some(started) if live => words::duration(app.now().saturating_sub(started) as f64),
         _ if has_ended => words::duration(outcome.seconds),
@@ -235,7 +247,8 @@ fn row(app: &App, icons: &Icons, experiment: &Experiment, run: &Run, running: bo
             RunState::Waiting => icons.get_clock(),
             RunState::Building => icons.get_play(),
             RunState::Built | RunState::Photographing | RunState::Done => icons.get_check(),
-            RunState::Failed | RunState::LeftOut => icons.get_alert(),
+            RunState::Failed => icons.get_alert(),
+            RunState::LeftOut => app.window().global::<Glyphs>().get_left_out(),
         },
         live,
         time: time.into(),
@@ -329,6 +342,7 @@ fn write_details(app: &App, run: Run) {
 
         let running = data.is_running(&experiment.id);
         details.set_text(words::details(experiment, &run, running).into());
+        details.set_again(can_build_again(data, experiment, &run));
 
         let own = rank::of_run(experiment, &run);
         details.set_own_action(own.action.into());

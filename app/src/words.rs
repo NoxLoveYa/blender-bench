@@ -50,7 +50,7 @@ pub fn cost(usd: f64) -> String {
 
 pub fn has_unknown_cost(experiment: &Experiment) -> bool {
     let mut outcomes = experiment.runs.iter().map(|r| &r.outcome);
-    outcomes.any(|o| !matches!(o.state, State::Waiting | State::Building) && o.cost_usd <= 0.0)
+    outcomes.any(|o| reviews::counts(o) && o.cost_usd <= 0.0)
 }
 
 /// "8,412"
@@ -84,14 +84,21 @@ pub fn builds(count: u32) -> String {
     }
 }
 
-/// "9 of 15 done, 3 failed"
+/// "9 of 15 done, 3 failed, 1 left out"
 pub fn progress(counts: Counts) -> String {
     let done = format!("{} of {} done", counts.done, counts.all);
-    if counts.failed > 0 {
-        format!("{done}, {} failed", counts.failed)
-    } else {
-        done
-    }
+    let parts = Some(done).into_iter();
+    let parts: Vec<_> = parts
+        .chain(not_done(counts.failed, counts.left_out))
+        .collect();
+    parts.join(", ")
+}
+
+/// Those that ended without a result: "1 failed", "1 left out".
+fn not_done(failed: usize, left_out: usize) -> impl Iterator<Item = String> {
+    let parts = [(failed, "failed"), (left_out, "left out")];
+    let parts = parts.into_iter().filter(|(count, _)| *count > 0);
+    parts.map(|(count, how)| format!("{count} {how}"))
 }
 
 pub fn state(state: State) -> &'static str {
@@ -189,7 +196,7 @@ pub fn run_line(experiment: &Experiment, run: &Run, running: bool) -> String {
     let of = &run.outcome;
     if reviews::is_lost(of) {
         return if running {
-            "Cut off. You can build it again when the others have ended.".into()
+            "Cut off. When the others have ended you can build it again or leave it out.".into()
         } else {
             "Cut off. It cannot go on where it was.".into()
         };
@@ -284,18 +291,18 @@ pub fn benchmark_line(experiment: &Experiment, running: bool) -> String {
     }
 }
 
-/// What the user has to do for the builds that were cut off and cannot go on. `None` while others are built: then
-/// nothing can be done yet.
+/// That builds were cut off and cannot go on, so that the user says what becomes of them. `None` while others are
+/// built: then nothing can be done yet.
 fn lost(experiment: &Experiment, running: bool) -> Option<String> {
     match reviews::lost(experiment) {
         _ if running => None,
         0 => None,
-        1 => Some("1 build has to start again.".into()),
-        n => Some(format!("{n} builds have to start again.")),
+        1 => Some("1 build was cut off.".into()),
+        n => Some(format!("{n} builds were cut off.")),
     }
 }
 
-/// On a row of the list, what does not go on by itself: "Codex halted, 1 to build again".
+/// On a row of the list, what does not go on by itself: "Codex halted, 1 build cut off".
 pub fn held(experiment: &Experiment) -> String {
     let halted = match experiment.hides_names() {
         // Which program it was could tell whose results are there already.
@@ -304,7 +311,7 @@ pub fn held(experiment: &Experiment) -> String {
     };
     let lost = match reviews::lost(experiment) {
         0 => String::new(),
-        n => format!("{n} to build again"),
+        n => format!("{} cut off", builds(n as u32)),
     };
     let parts = [halted, lost];
     let parts: Vec<_> = parts.into_iter().filter(|p| !p.is_empty()).collect();
@@ -346,6 +353,35 @@ pub fn build_again(experiment: &Experiment, run: &Run) -> String {
     };
     format!(
         "{which} was cut off and cannot go on where it was. It starts from the beginning and takes {takes}.{rest}"
+    )
+}
+
+/// Before a build that was cut off is left out: what that means for the comparison.
+pub fn leave_out(experiment: &Experiment, run: &Run) -> String {
+    let mut versions = experiment.versions.iter();
+    let version = versions.find(|v| v.id == run.version);
+    let (which, then) = match version.filter(|_| !experiment.hides_names()) {
+        Some(version) => {
+            let title = &version.title;
+            let runs = experiment.runs.iter().filter(|r| r.version == run.version);
+            let now = runs.count() - reviews::left_out(experiment, &run.version);
+            let then = match now - 1 {
+                0 => format!("No build of {title} is left then, so it is not compared at all."),
+                left => format!(
+                    "{title} is then compared with {} instead of {now}.",
+                    builds(left as u32)
+                ),
+            };
+            (format!("{} of {title}", self::run(run.number)), then)
+        }
+        None => (
+            "A build".into(),
+            "Its version is then compared with fewer builds, or not at all if this was its last one."
+                .into(),
+        ),
+    };
+    format!(
+        "{which} was cut off and cannot go on where it was. Left out, it does not count: not as failed, and not in times, costs or places. {then} You cannot undo this."
     )
 }
 
@@ -469,12 +505,12 @@ pub fn hidden(experiment: &Experiment, running: bool) -> (&'static str, &'static
     } else if !running && !reviews::can_continue(experiment) && reviews::lost(experiment) > 1 {
         (
             "Some builds were cut off",
-            "They cannot go on where they were. Build them again, one after the other, and rank the results here once every build has ended.",
+            "They cannot go on where they were. Build them again or leave them out, one after the other. Once every build has ended you rank the results here.",
         )
     } else if !running && !reviews::can_continue(experiment) {
         (
             "A build was cut off",
-            "It cannot go on where it was. Build it again, and rank the results here once every build has ended.",
+            "It cannot go on where it was. Build it again or leave it out. Once every build has ended you rank the results here.",
         )
     } else if running {
         (
@@ -682,17 +718,28 @@ pub fn small(text: &str) -> String {
 }
 
 /// "3 done, 1 failed"
-pub fn ended(done: usize, failed: usize) -> String {
-    match (done, failed) {
-        (0, 0) => "No build has ended yet".into(),
-        (_, 0) => format!("{done} done"),
-        _ => format!("{done} done, {failed} failed"),
+pub fn ended(done: usize, failed: usize, left_out: usize) -> String {
+    if done + failed + left_out == 0 {
+        return "No build has ended yet".into();
     }
+    let done = (done + failed > 0).then(|| format!("{done} done"));
+    let parts: Vec<_> = done.into_iter().chain(not_done(failed, left_out)).collect();
+    parts.join(", ")
+}
+
+/// Beside the quality of a version, a line for each: "1 failed".
+pub fn missing(failed: usize, left_out: usize) -> String {
+    not_done(failed, left_out).collect::<Vec<_>>().join("\n")
 }
 
 /// In place of the ranking, a title and a text.
-pub fn no_review(is_built: bool) -> (&'static str, &'static str) {
-    if is_built {
+pub fn no_review(counts: Counts) -> (&'static str, &'static str) {
+    if counts.is_finished() && counts.done == 0 {
+        (
+            "There is nothing to review",
+            "No build of this benchmark has a result.",
+        )
+    } else if counts.is_finished() {
         (
             "Which version is best?",
             "A model scores every result without knowing which version made it. Then the versions are ranked here by quality and time.",
@@ -739,6 +786,12 @@ pub fn pending_review(review: &Review, running: bool, is_built: bool) -> (String
             1 => format!("1 of {PASSES} passes is kept, and Continue goes on from there."),
             n => format!("{n} of {PASSES} passes are kept, and Continue goes on from there."),
         };
+        if reviews::is_new(review) {
+            return (
+                format!("The review by {model} has not started"),
+                "Every build has ended. Continue starts it.".into(),
+            );
+        }
         let reason = review.reason.trim_end_matches('.');
         // A review at work that nobody works on: its process is gone.
         return if reason.is_empty() || reason == STOPPED || reason == FREE_PLACE {
@@ -802,6 +855,10 @@ pub fn outcome(outcome: &Outcome) -> String {
     if waits_for_place(outcome) {
         return FREE_PLACE.into();
     }
+    if outcome.state == State::LeftOut {
+        // Its reason is still that of the cut, with what could be done then.
+        return state(outcome.state).into();
+    }
     let mut state = state(outcome.state).to_owned();
     if outcome.state != State::Waiting && outcome.resumed > 0 {
         state = format!("{state}, resumed{}", times(outcome.resumed));
@@ -838,12 +895,15 @@ fn count(number: u32, one: &str, more: &str) -> String {
 /// All there is to know about a run, a line for each kind.
 pub fn details(experiment: &Experiment, run: &Run, running: bool) -> String {
     let of = &run.outcome;
+    if of.state == State::LeftOut {
+        return "Left out. It was cut off, could not go on where it was and was not built again. It does not count: not as failed, and not in times, costs or places.".into();
+    }
     let mut lines = vec![if reviews::is_lost(of) && !of.reason.is_empty() {
         sentence(&of.reason)
     } else {
         sentence(&run_line(experiment, run, running))
     }];
-    let has_ended = !matches!(of.state, State::Waiting | State::Building);
+    let has_ended = reviews::counts(of);
     if of.resumed > 0 && !of.lost {
         let what = match has_ended {
             false => "",
@@ -1000,6 +1060,33 @@ mod tests {
         let mut behind = running("Wooden crate", "");
         behind.runs[0].outcome.reason = SAME_VERSION.into();
         assert_eq!(benchmark_line(&behind, false), "0 of 1 done");
+    }
+
+    #[test]
+    fn leaving_a_build_out_says_what_it_does_and_names_nothing_that_is_blind() {
+        let mut one = running("Wooden crate", "");
+        one.versions.push(Version {
+            id: "a".into(),
+            title: "Opus".into(),
+            model: "claude-opus-5-6".into(),
+            effort: "high".into(),
+            skills: Skills::None,
+        });
+        let mut second = one.runs[0].clone();
+        second.number = 2;
+        one.runs.push(second);
+        let text = leave_out(&one, &one.runs[0]);
+        assert!(text.starts_with("Run 1 of Opus was cut off"), "{text}");
+        assert!(text.contains("with 1 build instead of 2"), "{text}");
+        assert!(text.ends_with("You cannot undo this."), "{text}");
+        one.runs[1].outcome.state = State::LeftOut;
+        let text = leave_out(&one, &one.runs[0]);
+        assert!(text.contains("No build of Opus is left"), "{text}");
+        assert_eq!(progress(Counts::of(&one)), "0 of 2 done, 1 left out");
+        one.human_first = true;
+        let text = leave_out(&one, &one.runs[0]);
+        assert!(!text.contains("Opus") && !text.contains("Run"), "{text}");
+        assert!(text.contains("cannot undo"), "{text}");
     }
 
     #[test]
