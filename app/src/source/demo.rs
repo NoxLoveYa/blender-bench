@@ -78,6 +78,7 @@ fn experiment(
         id: id.into(),
         title: title.into(),
         created,
+        by: String::new(),
         parallel: 2,
         case: case.clone(),
         versions: versions.iter().map(|v| (*v).clone()).collect(),

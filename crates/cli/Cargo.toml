@@ -1,0 +1,17 @@
+[package]
+name = "bbench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bench.workspace = true
+# The same as the app: decodes and scales the pictures of `compare`.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+serde_json.workspace = true
+
+[[test]]
+name = "cli"
+# The test program is also the stand-in for Claude and Blender.
+harness = false

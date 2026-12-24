@@ -2,7 +2,8 @@
 
 It gives the same Blender case to several versions (a Claude model, an effort and a commit of the skills), up to five
 times each, then renders every result with the same cameras. `crates/bench` does the work and knows no UI. `app` is the
-window (native-ui-kit). They share the types in `crates/bench/src/model.rs` and the calls in `lib.rs`.
+window (native-ui-kit), `crates/cli` is `bbench`, the same for agents (`docs/AGENT-GUIDE.md`). Both share the types in
+`crates/bench/src/model.rs` and the calls in `lib.rs`.
 
 ## Files
 
@@ -13,6 +14,7 @@ blender/photograph.py                      checks and renders one result
 experiments/<id>/                          not tracked
   experiment.json                          title, created, parallel, order of the runs; written last
   lock                                     held by the runner at work, so there is only one
+  alive, stop, worker.log                  the background process: see below
   case/                                    frozen copy of the case
   versions/<id>/version.json, skills/, agent.md     frozen; no skills or agent.md for `none`
   runs/<version>-<n>/outcome.json, prompt.md, log.jsonl, stderr.log, photograph.log, work.txt,
@@ -24,6 +26,31 @@ names) are letters, digits, `-`, `_` and `.`.
 
 A video in `refs/` (mp4, webm, mov) becomes 24 frames, evenly spaced from its first to its last (all of them if it has
 fewer), in `refs/<file>-frames/` when the experiment is made. A build gets the frames, not the video.
+
+## The background process
+
+`Store::start` starts the calling program again (`is_worker` in its `main` sees the hidden argument) as the worker of
+one experiment, which runs a `Runner` to its end. It returns when the worker holds `lock`, or with its error: the
+worker answers in a `start-*` note.
+
+- Windows makes the worker through WMI (`Win32_Process.Create`, run by PowerShell: `detach.rs`). So it is in no job
+  object and no process tree of its starter and holds none of its pipes: an agent's shell that ends all it started
+  leaves it alone. A plain `CreateProcess` cannot promise that, breakaway or not.
+- Its environment is the user's own (`CreateEnvironmentBlock`), plus `BENCH_*`, `BLENDER_EXE` and
+  `BLENDER_BENCH_ROOT` of the starter. So a build is the same whoever asked: nothing of an agent's shell, such as
+  `ANTHROPIC_*`, reaches it. A sign-in must be in `~/.claude` or in the user's own variables.
+- It has no console; `stderr` goes to `worker.log`. It holds `alive` until its process ends.
+- `Store::stop` writes `stop`, which every runner watches, and waits until `lock` and `alive` are free. The next start
+  removes the file. Runs go back to `waiting`.
+- A worker that dies frees its locks and takes its builds with it (job objects). The next start recovers its runs.
+
+## Places
+
+At most `limit` jobs run on the PC at once (`bbench limit`, 4; 1 to 8), over all experiments and processes: a build
+takes a place, a picture job takes one too, and only one picture job runs at a time. A place is a locked file in
+`%LOCALAPPDATA%\blender-bench\` (`places.rs`), so Windows frees it when its process dies. A run without a place stays
+`waiting` (a built one `built`) with "Waits for a free place"; `started` and its clock begin after. Places are not
+given out in the order they were asked for. `BENCH_STATE_DIR` moves the folder, for tests.
 
 ## A build
 
@@ -39,7 +66,7 @@ fewer), in `refs/<file>-frames/` when the experiment is made. A build gets the f
 - No prompts for permission. Denied: the web, asking the user, and what reaches the owner's other sessions or the
   outside (messages, agent list, schedules, notifications, publishing): `claude.rs`.
 - Inherited `CLAUDE*` and `OPENCODE*` variables are removed, except those of the sign-in.
-- Claude runs in a Windows job object: all that it starts ends with the build, a stop, or the death of the app.
+- Claude runs in a Windows job object: all that it starts ends with the build, a stop, or the death of its runner.
 - The model must write `out/model.blend` and `out/model.glb`: front towards -Y, standing on z = 0, textures packed.
 - Nobody answers: a question from the model ends the build.
 
@@ -60,7 +87,7 @@ went.
 
 ## Pictures
 
-They start when no build is left. Yaw 0 looks at the front, 90 at the model's left. One picture width per model, from its
+They start when no build of the experiment is left. Yaw 0 looks at the front, 90 at the model's left. One picture width per model, from its
 bounding box, for all views and the turntable, so a wrong size does not change the picture; the size is in the checks.
 Orthographic, grey surroundings, three suns that turn with the camera, EEVEE, `Standard` view transform. 768 px views,
 512 px turntable at pitch 10. A render shows what the file renders, without its cameras and lights; a boolean cutter
@@ -72,9 +99,11 @@ Any other failure leaves the run `Built`, and the next start tries again.
 ## Environment
 
 `BENCH_SKILLS_REPO` (default `D:\Project\blender-dev-agents`), `BLENDER_EXE` (default Blender 5.3 in Program Files),
-`BENCH_CLAUDE` (a stand-in for `claude.exe`, to try the runner without a model).
+`BENCH_CLAUDE` (a stand-in for `claude.exe`, to try the runner without a model), `BLENDER_BENCH_ROOT` (the folder
+with `cases` and `versions`; without it, the nearest one over the exe or the current folder: `Store::find`),
+`BENCH_STATE_DIR` (places and limit, for tests).
 
-    cargo run -p bench --example run -- <case> <repeats> <version>...
+`tools/build.ps1` builds `bin/bbench.exe` and `bin/blender-bench.exe`, also while they run.
 
 ## Later
 

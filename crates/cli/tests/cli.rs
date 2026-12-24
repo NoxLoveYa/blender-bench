@@ -1,0 +1,749 @@
+//! `bbench` and its background processes, as agents use them. This program is also the stand-in for Claude and for
+//! Blender, so no model and no Blender runs. Each test has its own store and its own places of the "PC".
+//!
+//! The stand-in's build waits while `<stub>/hold` is there, so that no test depends on timing.
+
+use std::ffi::c_void;
+use std::fs;
+use std::io::Write;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+/// Far longer than anything here takes: only a hang reaches it.
+const PATIENCE: Duration = Duration::from_secs(90);
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("-p") => stand_in_claude(&args),
+        Some("-b") => stand_in_blender(&args),
+        Some("--shell") => stand_in_shell(&args[1..]),
+        Some("--linger") => linger(Path::new(&args[1])),
+        Some("--window") => stand_in_window(&args),
+        _ => run_tests(args.iter().find(|a| !a.starts_with('-'))),
+    }
+}
+
+fn run_tests(filter: Option<&String>) {
+    let tests: [(&str, fn()); 5] = [
+        (
+            "bad_arguments_are_errors_and_change_nothing",
+            bad_arguments_are_errors_and_change_nothing,
+        ),
+        (
+            "places_are_shared_by_all_processes",
+            places_are_shared_by_all_processes,
+        ),
+        (
+            "a_worker_outlives_its_starter_and_any_process_stops_it",
+            a_worker_outlives_its_starter_and_any_process_stops_it,
+        ),
+        (
+            "wait_says_time_up_finished_or_stands_still",
+            wait_says_time_up_finished_or_stands_still,
+        ),
+        (
+            "compare_and_open_get_what_was_asked",
+            compare_and_open_get_what_was_asked,
+        ),
+    ];
+    let chosen: Vec<_> = tests
+        .into_iter()
+        .filter(|(name, _)| filter.is_none_or(|f| name.contains(f.as_str())))
+        .collect();
+    println!("running {} tests", chosen.len());
+    let running: Vec<_> = chosen
+        .into_iter()
+        .map(|(name, test)| (name, thread::spawn(test)))
+        .collect();
+    let mut failed = 0;
+    for (name, test) in running {
+        let ok = test.join().is_ok();
+        failed += i32::from(!ok);
+        println!("test {name} ... {}", if ok { "ok" } else { "FAILED" });
+    }
+    if failed > 0 {
+        println!("test result: FAILED. {failed} failed");
+        std::process::exit(101);
+    }
+    println!("test result: ok");
+}
+
+// The stand-ins.
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + PATIENCE;
+    while !done() {
+        assert!(Instant::now() < end, "no {what} after {PATIENCE:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn count(folder: &Path, start: &str) -> usize {
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(start))
+        .count()
+}
+
+/// Says how many of its kind run now, itself included, for as long as `work` takes.
+fn counted(kind: &str, work: impl FnOnce()) {
+    let stub = PathBuf::from(std::env::var_os("BENCH_STUB_DIR").unwrap());
+    let id = std::process::id();
+    let marker = stub.join(format!("{kind}-{id}"));
+    fs::write(&marker, "").unwrap();
+    let at_once = count(&stub, &format!("{kind}-"));
+    fs::write(stub.join(format!("seen-{kind}-{id}")), at_once.to_string()).unwrap();
+    work();
+    fs::remove_file(marker).unwrap();
+}
+
+/// The model `claude-limit` hits its usage limit; all others deliver.
+fn stand_in_claude(args: &[String]) {
+    let stub = PathBuf::from(std::env::var_os("BENCH_STUB_DIR").unwrap());
+    if args.iter().any(|a| a == "claude-limit") {
+        println!(
+            r#"{{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"You've hit your limit"}}"#
+        );
+        return;
+    }
+    counted("build", || {
+        wait_until("release", || !stub.join("hold").exists());
+        let names: Vec<String> = std::env::vars_os()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        fs::write("env.txt", names.join("\n")).unwrap();
+        fs::create_dir_all("out").unwrap();
+        fs::write("out/model.blend", "BLENDER stand-in").unwrap();
+        fs::write("out/model.glb", "glTF stand-in").unwrap();
+    });
+    println!(
+        r#"{{"type":"result","subtype":"success","is_error":false,"duration_api_ms":1000,"total_cost_usd":0.5,"num_turns":3}}"#
+    );
+}
+
+/// The red of the pictures of a run, so that a test can tell them apart.
+fn shade(run: &str) -> u8 {
+    run.bytes()
+        .fold(7u8, |a, b| a.wrapping_mul(31).wrapping_add(b))
+}
+
+fn picture(path: &Path, red: u8) {
+    image::RgbImage::from_pixel(16, 16, image::Rgb([red, 0, 0]))
+        .save(path)
+        .unwrap();
+}
+
+/// `... -- model.blend model.glb shots case.json`, as `photograph.py` takes them.
+fn stand_in_blender(args: &[String]) {
+    let after = args.iter().position(|a| a == "--").unwrap();
+    let [blend, _, shots, case] = &args[after + 1..] else {
+        panic!("{args:?}");
+    };
+    let run = Path::new(blend).ancestors().nth(2).unwrap();
+    let red = shade(&run.file_name().unwrap().to_string_lossy());
+    let shots = Path::new(shots);
+    counted("picture", || {
+        let case: Value = serde_json::from_slice(&fs::read(case).unwrap()).unwrap();
+        for view in case["views"].as_array().unwrap() {
+            picture(
+                &shots.join(format!("{}.png", view["name"].as_str().unwrap())),
+                red,
+            );
+        }
+        fs::create_dir_all(shots.join("turn")).unwrap();
+        for frame in 0..36 {
+            picture(&shots.join("turn").join(format!("{frame:02}.png")), red);
+        }
+        fs::write(
+            shots.join("checks.json"),
+            r#"{"triangles":12,"objects":1,"materials":1,"textures":0,"non_manifold_edges":0,"size":[1,1,1]}"#,
+        )
+        .unwrap();
+    });
+}
+
+/// Keeps what `open` gave it, next to itself.
+fn stand_in_window(args: &[String]) {
+    let me = std::env::current_exe().unwrap();
+    let root = std::env::var("BLENDER_BENCH_ROOT").unwrap_or_default();
+    let got = serde_json::json!({ "arguments": args, "root": root });
+    fs::write(me.with_extension("part"), got.to_string()).unwrap();
+    fs::rename(me.with_extension("part"), me.with_extension("json")).unwrap();
+}
+
+/// Holds a lock for as long as it lives.
+fn linger(lock: &Path) {
+    let file = fs::File::create(lock).unwrap();
+    file.lock().unwrap();
+    thread::sleep(PATIENCE * 2);
+}
+
+fn is_held(lock: &Path) -> bool {
+    fs::File::open(lock).is_ok_and(|file| file.try_lock_shared().is_err())
+}
+
+/// An agent's shell: waits for the gate, runs `bbench`, keeps what it said and then stays until it is killed. A
+/// plain child of it stays too, to show what ends with the job.
+fn stand_in_shell(args: &[String]) {
+    let [gate, said, bbench @ ..] = args else {
+        panic!("{args:?}");
+    };
+    wait_until("gate", || Path::new(gate).exists());
+    let child = Path::new(said).with_extension("child");
+    let mut lingering = Command::new(std::env::current_exe().unwrap())
+        .arg("--linger")
+        .arg(&child)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("child that holds its lock", || is_held(&child));
+    let output = Command::new(env!("CARGO_BIN_EXE_bbench"))
+        .args(bbench)
+        .output()
+        .unwrap();
+    let all = [output.stdout, output.stderr].concat();
+    fs::write(format!("{said}.part"), all).unwrap();
+    fs::rename(format!("{said}.part"), said).unwrap();
+    lingering.wait().unwrap();
+}
+
+// A store of its own.
+
+struct Bench {
+    root: PathBuf,
+}
+
+impl Bench {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("bbench-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for folder in ["versions", "blender", "stub", "state", "cases/box/refs"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let case = r#"{"title":"Box","minutes":5,"views":[{"name":"front","yaw":0,"pitch":10,"reference":"refs/r.png"}]}"#;
+        fs::write(root.join("cases/box/case.json"), case).unwrap();
+        fs::write(root.join("cases/box/prompt.md"), "A box.").unwrap();
+        picture(&root.join("cases/box/refs/r.png"), 255);
+        fs::write(root.join("blender/photograph.py"), "").unwrap();
+        let bench = Self { root };
+        for (id, model) in [
+            ("a", "claude-a"),
+            ("b", "claude-b"),
+            ("limit", "claude-limit"),
+        ] {
+            bench.ok(&[
+                "version", "add", id, "--title", id, "--model", model, "--effort", "low",
+                "--skills", "none",
+            ]);
+        }
+        bench
+    }
+
+    fn stub(&self) -> PathBuf {
+        self.root.join("stub")
+    }
+
+    fn hold(&self) {
+        fs::write(self.stub().join("hold"), "").unwrap();
+    }
+
+    fn release(&self) {
+        let _ = fs::remove_file(self.stub().join("hold"));
+    }
+
+    /// The most jobs of one kind that ran at once.
+    fn most(&self, kind: &str) -> u32 {
+        let start = format!("seen-{kind}-");
+        fs::read_dir(self.stub())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&start))
+            .filter_map(|e| fs::read_to_string(e.path()).ok()?.parse().ok())
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn set_up(&self, command: &mut Command) {
+        let me = std::env::current_exe().unwrap();
+        command
+            .env("BLENDER_BENCH_ROOT", &self.root)
+            .env("BENCH_STATE_DIR", self.root.join("state"))
+            .env("BENCH_STUB_DIR", self.stub())
+            .env("BENCH_CLAUDE", &me)
+            .env("BLENDER_EXE", &me)
+            // What an agent's shell carries, and no build may get.
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
+            .env("OPENCODE_SESSION_ID", "x");
+    }
+
+    /// Exit code and what it said on the stream that is used. A `bbench` that does not return is a failure: a
+    /// background process that holds the pipes of its starter would make it so.
+    fn run(&self, args: &[&str]) -> (i32, Value) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bbench"));
+        command.args(args);
+        self.set_up(&mut command);
+        let (send, output) = mpsc::channel();
+        thread::spawn(move || send.send(command.output().unwrap()));
+        let output = output
+            .recv_timeout(PATIENCE)
+            .unwrap_or_else(|_| panic!("bbench {args:?} did not return"));
+        let code = output.status.code().unwrap();
+        let (said, silent) = if code == 1 {
+            (output.stderr, output.stdout)
+        } else {
+            (output.stdout, output.stderr)
+        };
+        assert!(
+            silent.is_empty(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&silent)
+        );
+        let said = serde_json::from_slice(&said)
+            .unwrap_or_else(|e| panic!("{args:?}: {e}: {}", String::from_utf8_lossy(&said)));
+        (code, said)
+    }
+
+    fn ok(&self, args: &[&str]) -> Value {
+        let (code, said) = self.run(args);
+        assert_eq!(code, 0, "{args:?}: {said}");
+        said
+    }
+
+    fn start(&self, versions: &str, builds: &str) -> String {
+        let args = [
+            "start",
+            "--case",
+            "box",
+            "--versions",
+            versions,
+            "--builds",
+            builds,
+            "--by",
+            "test",
+        ];
+        self.ok(&args)["id"].as_str().unwrap().into()
+    }
+
+    fn states(&self, id: &str) -> Vec<(String, String)> {
+        self.ok(&["show", id])["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["state"].as_str().unwrap().into(),
+                    r["reason"].as_str().unwrap().into(),
+                )
+            })
+            .collect()
+    }
+}
+
+impl Drop for Bench {
+    /// Leaves no process behind, also after a failed test.
+    fn drop(&mut self) {
+        self.release();
+        if let Ok(store) = bench::Store::open(&self.root) {
+            for experiment in store.experiments().unwrap_or_default() {
+                let _ = store.stop(&experiment.id);
+            }
+        }
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+// The tests.
+
+fn bad_arguments_are_errors_and_change_nothing() {
+    let bench = Bench::new("arguments");
+    let start = [
+        "start",
+        "--case",
+        "box",
+        "--versions",
+        "a",
+        "--builds",
+        "1",
+        "--by",
+        "test",
+    ];
+    let with = |from: &str, to: &str| -> Vec<String> {
+        start
+            .iter()
+            .map(|a| if *a == from { to } else { a }.to_string())
+            .collect()
+    };
+    let wrong: Vec<Vec<String>> = vec![
+        vec![],
+        vec!["fly".into()],
+        vec!["list".into(), "--all".into(), "1".into()],
+        start[..7].iter().map(|a| a.to_string()).collect(),
+        with("box", "none"),
+        with("a", "nobody"),
+        with("a", "a,a"),
+        with("1", "6"),
+        with("--by", "--bye"),
+        vec!["show".into(), "nothing".into()],
+        vec!["stop".into()],
+        vec!["limit".into(), "9".into()],
+        [
+            "case",
+            "add",
+            "box",
+            "--title",
+            "t",
+            "--minutes",
+            "1",
+            "--prompt",
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .chain([bench.root.join("cases/box/prompt.md").display().to_string()])
+        .collect(),
+        [
+            "version", "add", "a", "--title", "t", "--model", "m", "--effort", "low", "--skills",
+            "none",
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .collect(),
+    ];
+    for args in &wrong {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (code, said) = bench.run(&args);
+        assert_eq!(code, 1, "{args:?}: {said}");
+        assert!(said["error"].is_string(), "{args:?}: {said}");
+    }
+    assert!(!bench.root.join("experiments").exists());
+    let plan = bench.ok(&[
+        "plan",
+        "--case",
+        "box",
+        "--versions",
+        "a,b",
+        "--builds",
+        "5",
+        "--parallel",
+        "3",
+    ]);
+    assert_eq!(plan["builds"], 10);
+    assert_eq!(plan["longest_minutes"], 4 * 5);
+    assert!(!bench.root.join("experiments").exists());
+
+    // A new case is copied in, with its pictures.
+    let source = bench
+        .root
+        .join("cases/box/refs/r.png")
+        .display()
+        .to_string();
+    let added = bench.ok(&[
+        "case",
+        "add",
+        "ball",
+        "--title",
+        "Ball",
+        "--minutes",
+        "2",
+        "--prompt",
+        &bench.root.join("cases/box/prompt.md").display().to_string(),
+        "--view",
+        &format!("side:90:0:{source}"),
+        "--ref",
+        &source,
+    ]);
+    assert_eq!(added["case"]["views"][0]["yaw"], 90.0);
+    assert!(bench.root.join("cases/ball/refs/r.png").is_file());
+}
+
+fn places_are_shared_by_all_processes() {
+    let bench = Bench::new("places");
+    bench.ok(&["limit", "2"]);
+    bench.hold();
+    // Two benchmarks with two builds at once each: four builders for two places.
+    let first = bench.start("a,b", "2");
+    let second = bench.start("a,b", "2");
+    assert_ne!(first, second);
+    let waiting = |id: &str| {
+        bench
+            .states(id)
+            .iter()
+            .filter(|(state, reason)| state == "waiting" && reason == "Waits for a free place")
+            .count()
+    };
+    wait_until("two builds and two builders that wait", || {
+        count(&bench.stub(), "build-") == 2 && waiting(&first) + waiting(&second) == 2
+    });
+    assert_eq!(bench.ok(&["limit"])["in_use"], 2);
+    // A run that waits has no clock yet.
+    let shown = bench.ok(&["show", &first]);
+    let started = shown["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| !r["started"].is_null())
+        .count();
+    assert_eq!(
+        started,
+        bench
+            .states(&first)
+            .iter()
+            .filter(|s| s.0 == "building")
+            .count()
+    );
+    bench.release();
+    for id in [&first, &second] {
+        let (code, said) = bench.run(&["wait", id]);
+        assert_eq!((code, &said["result"]), (0, &"finished".into()), "{said}");
+        assert_eq!(said["counts"]["done"], 4, "{said}");
+    }
+    assert_eq!(bench.most("build"), 2);
+    assert_eq!(bench.most("picture"), 1);
+    assert_eq!(bench.ok(&["limit"])["in_use"], 0);
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Limits {
+    times: [i64; 2],
+    flags: u32,
+    rest: [usize; 2],
+    active: u32,
+    affinity: usize,
+    classes: [u32; 2],
+    io: [u64; 6],
+    memory: [usize; 4],
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> *mut c_void;
+    fn SetInformationJobObject(
+        job: *mut c_void,
+        class: i32,
+        info: *const c_void,
+        length: u32,
+    ) -> i32;
+    fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+    fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
+}
+
+/// Ends the job that the child is in, and all that is in it: what an agent's shell tool does to its commands.
+struct Job(*mut c_void);
+
+impl Job {
+    /// Kill on close, and no breakaway.
+    fn around(child: &Child) -> Self {
+        let limits = Limits {
+            flags: 0x2000,
+            ..Limits::default()
+        };
+        // SAFETY: `limits` has the layout of JOBOBJECT_EXTENDED_LIMIT_INFORMATION; the handles are open.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            assert!(!job.is_null());
+            let size = size_of::<Limits>() as u32;
+            assert_ne!(
+                SetInformationJobObject(job, 9, (&raw const limits).cast(), size),
+                0
+            );
+            assert_ne!(AssignProcessToJobObject(job, child.as_raw_handle()), 0);
+            Self(job)
+        }
+    }
+
+    fn end(self) {
+        // SAFETY: the handle is ours and is closed once.
+        unsafe {
+            assert_ne!(TerminateJobObject(self.0, 1), 0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
+fn a_worker_outlives_its_starter_and_any_process_stops_it() {
+    let bench = Bench::new("stop");
+    bench.ok(&["limit", "1"]);
+    bench.hold();
+
+    // Started from a shell in a job that is then ended.
+    let gate = bench.root.join("gate");
+    let said = bench.root.join("said.json");
+    let mut shell = Command::new(std::env::current_exe().unwrap());
+    shell
+        .arg("--shell")
+        .args([&gate, &said])
+        .args([
+            "start",
+            "--case",
+            "box",
+            "--versions",
+            "a",
+            "--builds",
+            "2",
+            "--by",
+            "test",
+        ])
+        .stdin(Stdio::null());
+    bench.set_up(&mut shell);
+    let mut shell = shell.spawn().unwrap();
+    let job = Job::around(&shell);
+    fs::File::create(&gate).unwrap().flush().unwrap();
+    wait_until("answer of the shell", || said.exists());
+    let answer: Value = serde_json::from_slice(&fs::read(&said).unwrap()).unwrap();
+    let id = answer["id"].as_str().expect("an id").to_string();
+    wait_until("build", || count(&bench.stub(), "build-") == 1);
+    let child = said.with_extension("child");
+    assert!(is_held(&child));
+    job.end();
+    shell.wait().unwrap();
+    wait_until("end of the shell's plain child", || !is_held(&child));
+
+    let store = bench::Store::open(&bench.root).unwrap();
+    assert!(store.is_running(&id), "the worker died with its starter");
+    // Starting what runs is no error and no second worker.
+    assert_eq!(bench.ok(&["continue", &id])["running"], true);
+
+    // A second benchmark waits for the only place, and stops while it waits.
+    let second = bench.start("b", "1");
+    wait_until("second that waits", || {
+        bench.states(&second)[0].1 == "Waits for a free place"
+    });
+    let stopped = bench.ok(&["stop", &second]);
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(stopped["running"], false);
+    assert_eq!(
+        bench.states(&second),
+        [("waiting".into(), "Stopped".into())]
+    );
+    assert!(store.is_running(&id), "the other one was disturbed");
+
+    let stopped = bench.ok(&["stop", &id]);
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert!(!store.is_running(&id));
+    assert!(
+        bench
+            .states(&id)
+            .iter()
+            .all(|(state, _)| state == "waiting")
+    );
+    assert_eq!(bench.ok(&["limit"])["in_use"], 0);
+    let (code, waited) = bench.run(&["wait", &id]);
+    assert_eq!(
+        (code, &waited["status"]),
+        (3, &"stopped".into()),
+        "{waited}"
+    );
+    // Nothing at work is no error.
+    bench.ok(&["stop", &id]);
+
+    bench.release();
+    bench.ok(&["continue", &id]);
+    let (code, said) = bench.run(&["wait", &id]);
+    assert_eq!((code, &said["result"]), (0, &"finished".into()), "{said}");
+}
+
+fn wait_says_time_up_finished_or_stands_still() {
+    let bench = Bench::new("wait");
+    bench.hold();
+    let id = bench.start("a", "1");
+    let (code, said) = bench.run(&["wait", &id, "--minutes", "0"]);
+    assert_eq!((code, &said["result"]), (4, &"time-up".into()), "{said}");
+    assert_eq!(said["status"], "running");
+    bench.release();
+    let (code, said) = bench.run(&["wait", &id]);
+    assert_eq!((code, &said["result"]), (0, &"finished".into()), "{said}");
+
+    // The build got what the caller may set, and nothing of an agent's shell.
+    let shown = bench.ok(&["show", &id]);
+    let run = &shown["runs"][0];
+    assert_eq!(run["cost_usd"], 0.5);
+    assert_eq!(shown["versions"][0]["averages"]["done"], 1);
+    let work = Path::new(run["dir"].as_str().unwrap()).join("work");
+    let names = fs::read_to_string(work.join("env.txt")).unwrap();
+    assert!(names.lines().any(|n| n == "BENCH_STUB_DIR"), "{names}");
+    assert!(
+        !names
+            .lines()
+            .any(|n| n.starts_with("ANTHROPIC") || n.starts_with("OPENCODE")),
+        "{names}"
+    );
+
+    let id = bench.start("limit", "2");
+    let (code, said) = bench.run(&["wait", &id]);
+    assert_eq!(
+        (code, &said["result"]),
+        (3, &"stands-still".into()),
+        "{said}"
+    );
+    assert_eq!(said["reason"], "You've hit your limit");
+    assert_eq!(said["counts"]["waiting"], 2);
+}
+
+fn compare_and_open_get_what_was_asked() {
+    let bench = Bench::new("compare");
+    let id = bench.start("a,b", "1");
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    let out = bench.root.join("out.png");
+    let out_text = out.display().to_string();
+    let said = bench.ok(&[
+        "compare", &id, "--view", "front", "--runs", "b-1,a-1", "--out", &out_text,
+    ]);
+    let pictures: Vec<_> = said["pictures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["run"].as_str().unwrap_or("reference"))
+        .collect();
+    assert_eq!(pictures, ["reference", "b-1", "a-1"]);
+    // The middle of each square, left to right.
+    let all = image::open(&out).unwrap().to_rgb8();
+    assert_eq!((all.width(), all.height()), (3 * 512 + 2 * 8, 512));
+    let red = |column: u32| all.get_pixel(column * 520 + 256, 256).0[0];
+    assert_eq!([red(0), red(1), red(2)], [255, shade("b-1"), shade("a-1")]);
+    let said = bench.ok(&["compare", &id, "--turn", "90", "--out", &out_text]);
+    assert_eq!(said["turn"], 90);
+    assert_eq!(said["pictures"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        bench
+            .run(&["compare", &id, "--view", "top", "--out", &out_text])
+            .0,
+        1
+    );
+
+    // `open` starts the window that lies next to it; here this program, which only keeps what it got.
+    let folder = bench.root.join("bin");
+    fs::create_dir_all(&folder).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_bbench"), folder.join("bbench.exe")).unwrap();
+    fs::copy(
+        std::env::current_exe().unwrap(),
+        folder.join("blender-bench.exe"),
+    )
+    .unwrap();
+    let mut command = Command::new(folder.join("bbench.exe"));
+    command.args(["open", &id, "--screen", "compare"]);
+    bench.set_up(&mut command);
+    let output = command.output().unwrap();
+    let said: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        said["arguments"],
+        serde_json::json!(["--window", "--benchmark", id, "--screen", "compare"])
+    );
+    assert!(said["pid"].as_u64().is_some(), "{said}");
+    let got = folder.join("blender-bench.json");
+    wait_until("window", || got.exists());
+    let got: Value = serde_json::from_slice(&fs::read(&got).unwrap()).unwrap();
+    assert_eq!(got["arguments"], said["arguments"]);
+    assert_eq!(got["root"], bench.root.display().to_string());
+}

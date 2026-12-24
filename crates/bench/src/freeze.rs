@@ -11,6 +11,11 @@ use crate::store::{self, ExperimentFile, check_id};
 use crate::{Case, NewExperiment, Outcome, Result, SkillCommit, Skills, Store, Version};
 
 const SKILLS_REPO: &str = r"D:\Project\blender-dev-agents";
+
+/// Where the skills come from: `BENCH_SKILLS_REPO`, else the owner's repo.
+pub fn skills_repo() -> PathBuf {
+    std::env::var_os("BENCH_SKILLS_REPO").map_or_else(|| PathBuf::from(SKILLS_REPO), PathBuf::from)
+}
 const FRAMES: u64 = 24;
 
 pub fn is_video(path: &Path) -> bool {
@@ -50,7 +55,8 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
     process::output(Command::new("git").arg("-C").arg(repo).args(args))
 }
 
-pub fn create(store: &Store, new: &NewExperiment) -> Result<String> {
+/// Whether an experiment can be made as asked; gives its case and versions.
+pub fn check(store: &Store, new: &NewExperiment) -> Result<(Case, Vec<Version>)> {
     if !(1..=5).contains(&new.repeats) {
         return Err("each version is built 1 to 5 times".into());
     }
@@ -69,9 +75,16 @@ pub fn create(store: &Store, new: &NewExperiment) -> Result<String> {
         }
         let version = store::version(store, id)?;
         store::check_version(&version)?;
+        if let Skills::Commit(commit) = &version.skills {
+            commit_files(&skills_repo(), commit)?;
+        }
         versions.push(version);
     }
+    Ok((case, versions))
+}
 
+pub fn create(store: &Store, new: &NewExperiment) -> Result<String> {
+    let (case, versions) = check(store, new)?;
     let created = now();
     let all = store.root().join("experiments");
     fs::create_dir_all(&all).map_err(at(&all))?;
@@ -101,7 +114,7 @@ fn new_folder(store: &Store, stem: &str) -> Result<(String, PathBuf)> {
     unreachable!()
 }
 
-fn check_case(case: &Case, folder: &Path) -> Result<()> {
+pub fn check_case(case: &Case, folder: &Path) -> Result<()> {
     let wrong = |what: String| Err(format!("case \"{}\": {what}", case.id));
     if case.minutes == 0 {
         return wrong("the time limit is 0 minutes".into());
@@ -152,8 +165,7 @@ fn fill(
             extract_frames(&file)?;
         }
     }
-    let repo = std::env::var_os("BENCH_SKILLS_REPO")
-        .map_or_else(|| PathBuf::from(SKILLS_REPO), PathBuf::from);
+    let repo = skills_repo();
     for version in versions {
         let target = folder.join("versions").join(&version.id);
         fs::create_dir_all(&target).map_err(at(&target))?;
@@ -180,6 +192,7 @@ fn fill(
         &ExperimentFile {
             title: title.clone(),
             created,
+            by: new.by.clone(),
             parallel: new.parallel,
             case: case.id.clone(),
             versions: new.versions.clone(),
@@ -244,8 +257,8 @@ fn copy_working(repo: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The same from a commit, with `git archive`: it only reads the repo.
-fn archive_commit(repo: &Path, commit: &str, target: &Path) -> Result<()> {
+/// What of the skills and the agent prompt a commit holds.
+pub fn commit_files(repo: &Path, commit: &str) -> Result<String> {
     if commit.len() < 4 || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(format!("\"{commit}\" is not a commit hash"));
     }
@@ -262,6 +275,12 @@ fn archive_commit(repo: &Path, commit: &str, target: &Path) -> Result<()> {
     if !listed.lines().any(|l| l == "skills") {
         return Err(format!("commit {commit} has no skills folder"));
     }
+    Ok(listed)
+}
+
+/// The same from a commit, with `git archive`: it only reads the repo.
+fn archive_commit(repo: &Path, commit: &str, target: &Path) -> Result<()> {
+    let listed = commit_files(repo, commit)?;
     let tar = target.join("skills.tar");
     let mut archive = Command::new("git");
     archive
@@ -328,6 +347,7 @@ mod tests {
             versions: vec!["bare".into()],
             repeats: 6,
             parallel: 1,
+            by: String::new(),
         };
         assert!(store.create(&new).is_err());
         new.repeats = 2;

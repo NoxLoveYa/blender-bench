@@ -3,9 +3,9 @@
 use slint::{ComponentHandle as _, ModelRc};
 
 use crate::App;
-use crate::figures::averages;
 use crate::ui::{AverageRow, VersionTable};
 use crate::words::{duration, money, number, version_then};
+use bench::figures::averages;
 
 /// Where there is no number.
 const NONE: &str = "–";

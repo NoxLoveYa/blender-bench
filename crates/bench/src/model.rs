@@ -68,6 +68,30 @@ pub struct NewExperiment {
     pub repeats: u32,
     /// Builds at the same time.
     pub parallel: u32,
+    /// Who asks for it, such as the name of an agent. Empty: the user, in the window.
+    pub by: String,
+}
+
+/// A case to be added to the store.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewCase {
+    pub id: String,
+    pub title: String,
+    /// The time limit of one build.
+    pub minutes: u32,
+    /// A file with the prompt; it is copied.
+    pub prompt: PathBuf,
+    /// `reference` of a view is a file anywhere; it is copied into `refs/`.
+    pub views: Vec<View>,
+    /// More reference files; they are copied into `refs/`.
+    pub refs: Vec<PathBuf>,
+}
+
+/// A folder of an experiment that does not read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Damaged {
+    pub id: String,
+    pub error: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +100,8 @@ pub struct Experiment {
     pub title: String,
     /// Unix seconds.
     pub created: u64,
+    /// Who asked for it; empty for the user.
+    pub by: String,
     pub parallel: u32,
     /// Both as they were at the start.
     pub case: Case,

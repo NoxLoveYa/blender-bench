@@ -1,0 +1,275 @@
+//! What the JSON of the commands is made of. `docs/AGENT-GUIDE.md` names every field.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bench::{Case, Experiment, Run, Skills, State, Version, figures};
+use serde_json::{Map, Value, json};
+
+pub fn path(path: &Path) -> String {
+    // `refs/x` from a case file gets the separators of the rest.
+    path.components().collect::<PathBuf>().display().to_string()
+}
+
+pub fn case(case: &Case, folder: &Path) -> Value {
+    let views: Vec<Value> = case
+        .views
+        .iter()
+        .map(|v| {
+            json!({
+                "name": v.name,
+                "yaw": v.yaw,
+                "pitch": v.pitch,
+                "reference": v.reference.as_ref().map(|r| path(&folder.join(r))),
+            })
+        })
+        .collect();
+    json!({
+        "id": case.id,
+        "title": case.title,
+        "minutes": case.minutes,
+        "dir": path(folder),
+        "prompt": path(&folder.join("prompt.md")),
+        "views": views,
+    })
+}
+
+pub fn version(version: &Version) -> Value {
+    let skills = match &version.skills {
+        Skills::None => "none",
+        Skills::WorkingCopy => "working-copy",
+        Skills::Commit(commit) => commit,
+    };
+    json!({
+        "id": version.id,
+        "title": version.title,
+        "model": version.model,
+        "effort": version.effort,
+        "skills": skills,
+    })
+}
+
+pub fn state_name(state: State) -> &'static str {
+    match state {
+        State::Waiting => "waiting",
+        State::Building => "building",
+        State::Built => "built",
+        State::Photographing => "photographing",
+        State::Done => "done",
+        State::Failed => "failed",
+    }
+}
+
+/// How a benchmark stands.
+pub struct Status {
+    /// `running`, `finished`, `stopped` or `stands-still`.
+    pub name: &'static str,
+    pub reason: String,
+    pub running: bool,
+}
+
+impl Status {
+    pub fn of(experiment: &Experiment, running: bool, stopped: bool) -> Self {
+        let finished = figures::Counts::of(experiment).is_finished();
+        let outcomes = || experiment.runs.iter().map(|r| &r.outcome);
+        let open = || outcomes().filter(|o| matches!(o.state, State::Waiting | State::Built));
+        let reason_of_one = || {
+            open()
+                .map(|o| o.reason.clone())
+                .find(|reason| !reason.is_empty())
+        };
+        let (name, reason) = if running {
+            // Why nothing happens, when nothing does.
+            let busy =
+                outcomes().any(|o| matches!(o.state, State::Building | State::Photographing));
+            (
+                "running",
+                reason_of_one().filter(|_| !busy).unwrap_or_default(),
+            )
+        } else if finished {
+            ("finished", String::new())
+        } else if stopped {
+            ("stopped", "Stopped".into())
+        } else {
+            let reason = reason_of_one().unwrap_or_else(|| {
+                "Its background process ended early: `continue` does the rest".into()
+            });
+            ("stands-still", reason)
+        };
+        Self {
+            name,
+            reason,
+            running,
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// State and reason of a run. Without a process, what was at work was interrupted.
+fn state_of(run: &Run, running: bool) -> (State, &str) {
+    let interrupted = "Interrupted: `continue` does it again";
+    match run.outcome.state {
+        State::Building if !running => (State::Waiting, interrupted),
+        State::Photographing if !running => (State::Built, interrupted),
+        state => (state, &run.outcome.reason),
+    }
+}
+
+fn short_run(run: &Run, running: bool) -> Map<String, Value> {
+    let (state, reason) = state_of(run, running);
+    let elapsed = run
+        .outcome
+        .started
+        .filter(|_| state == State::Building)
+        .map(|started| now().saturating_sub(started));
+    let mut map = Map::new();
+    map.insert("id".into(), json!(run.id));
+    map.insert("state".into(), json!(state_name(state)));
+    map.insert("reason".into(), json!(reason));
+    map.insert("seconds".into(), json!(run.outcome.seconds));
+    map.insert("elapsed_seconds".into(), json!(elapsed));
+    map
+}
+
+fn run(run: &Run, case: &Case, running: bool) -> Value {
+    let outcome = &run.outcome;
+    let mut map = short_run(run, running);
+    let file = |name: &str| {
+        let file = run.dir.join("out").join(name);
+        file.is_file().then(|| path(&file))
+    };
+    let pictures = (outcome.state == State::Done).then(|| {
+        let shots = run.dir.join("shots");
+        let views: Map<String, Value> = case
+            .views
+            .iter()
+            .map(|v| {
+                let file = shots.join(format!("{}.png", v.name));
+                (v.name.clone(), json!(path(&file)))
+            })
+            .collect();
+        json!({ "views": views, "turn_dir": path(&shots.join("turn")) })
+    });
+    let checks = outcome.checks.as_ref().map(|c| {
+        json!({
+            "triangles": c.triangles,
+            "objects": c.objects,
+            "materials": c.materials,
+            "textures": c.textures,
+            "non_manifold_edges": c.non_manifold_edges,
+            "size": c.size,
+        })
+    });
+    for (name, value) in [
+        ("version", json!(run.version)),
+        ("number", json!(run.number)),
+        ("started", json!(outcome.started)),
+        ("model_seconds", json!(outcome.model_seconds)),
+        ("cost_usd", json!(outcome.cost_usd)),
+        ("turns", json!(outcome.turns)),
+        ("checks", json!(checks)),
+        ("outside", json!(outcome.outside)),
+        ("dir", json!(path(&run.dir))),
+        ("model_blend", json!(file("model.blend"))),
+        ("model_glb", json!(file("model.glb"))),
+        ("pictures", json!(pictures)),
+    ] {
+        map.insert(name.into(), value);
+    }
+    Value::Object(map)
+}
+
+fn counts(experiment: &Experiment, running: bool) -> Value {
+    let count = |state| {
+        experiment
+            .runs
+            .iter()
+            .filter(|r| state_of(r, running).0 == state)
+            .count()
+    };
+    let mut map = Map::new();
+    map.insert("all".into(), json!(experiment.runs.len()));
+    for state in [
+        State::Waiting,
+        State::Building,
+        State::Built,
+        State::Photographing,
+        State::Done,
+        State::Failed,
+    ] {
+        map.insert(state_name(state).into(), json!(count(state)));
+    }
+    Value::Object(map)
+}
+
+/// The folder of an experiment, which holds its frozen case.
+fn folder(experiment: &Experiment) -> &Path {
+    experiment.case_dir.parent().unwrap_or(&experiment.case_dir)
+}
+
+/// One benchmark in a few fields, as in `list`.
+pub fn summary(experiment: &Experiment, status: &Status) -> Value {
+    json!({
+        "id": experiment.id,
+        "title": experiment.title,
+        "by": experiment.by,
+        "created": experiment.created,
+        "case_id": experiment.case.id,
+        "version_ids": experiment.versions.iter().map(|v| &v.id).collect::<Vec<_>>(),
+        "status": status.name,
+        "reason": status.reason,
+        "running": status.running,
+        "counts": counts(experiment, status.running),
+        "dir": path(folder(experiment)),
+    })
+}
+
+/// With the state of each run, as `wait` gives it.
+pub fn brief(experiment: &Experiment, status: &Status) -> Value {
+    let mut value = summary(experiment, status);
+    value["runs"] = experiment
+        .runs
+        .iter()
+        .map(|r| Value::Object(short_run(r, status.running)))
+        .collect();
+    value
+}
+
+/// Everything, as `show` gives it.
+pub fn whole(experiment: &Experiment, status: &Status) -> Value {
+    let versions: Vec<Value> = experiment
+        .versions
+        .iter()
+        .map(|v| {
+            let averages = figures::averages(experiment, &v.id);
+            let mut value = version(v);
+            value["averages"] = json!({
+                "done": averages.done,
+                "failed": averages.failed,
+                "seconds": averages.time.map(|t| json!({
+                    "average": t.average,
+                    "fastest": t.fastest,
+                    "slowest": t.slowest,
+                })),
+                "cost_usd": averages.cost,
+                "triangles": averages.triangles,
+            });
+            value
+        })
+        .collect();
+    let mut value = summary(experiment, status);
+    value["parallel"] = json!(experiment.parallel);
+    value["case"] = case(&experiment.case, &experiment.case_dir);
+    value["versions"] = json!(versions);
+    value["runs"] = experiment
+        .runs
+        .iter()
+        .map(|r| run(r, &experiment.case, status.running))
+        .collect();
+    value
+}
