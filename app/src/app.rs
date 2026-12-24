@@ -66,6 +66,11 @@ impl Data {
         self.experiment(self.open.as_deref()?)
     }
 
+    /// The open one, unless nobody is to be told who made its results. Every screen that names them asks here.
+    pub fn revealed(&self) -> Option<&Experiment> {
+        self.opened().filter(|e| !e.hides_names())
+    }
+
     pub fn is_running(&self, id: &str) -> bool {
         self.running.iter().any(|r| r == id)
     }

@@ -1,23 +1,19 @@
 //! The reference beside the results, all at one angle. The slider turns all of them.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
-use bench::{Experiment, Run, State as RunState, View};
+use bench::{Experiment, Run, State as RunState};
 use slint::{ComponentHandle as _, ModelRc, VecModel};
 
+use super::turn::{Camera, FRAMES, Held};
 use super::{ranking, shot, update};
 use crate::App;
-use crate::pictures::{Shown, Want};
+use crate::pictures::Want;
 use crate::reviews;
 use crate::ui::{Choice, Compare, MenuRow, Pick, Tile};
 use crate::words;
 
-/// Around the model in steps of 10°, from its front.
-pub const FRAMES: i32 = 36;
-/// How far above the horizon the camera of the turntable is.
-const TURN_PITCH: f32 = 10.0;
 /// So many results fit beside each other.
 const MOST: usize = 4;
 
@@ -36,12 +32,10 @@ struct Now {
     runs: Vec<String>,
     /// The user chose them; else they follow the results as these come.
     chosen: bool,
-    /// The angle of the case that is shown; `None` while it is turned.
-    view: Option<usize>,
-    frame: i32,
+    camera: Camera,
     size: (u32, u32),
-    /// The last picture of each tile, by its run ("" for the reference): it stays until the next one is there.
-    last: Vec<(String, Shown)>,
+    /// By the run; "" for the reference.
+    held: Held,
 }
 
 pub fn connect(app: &App) {
@@ -60,23 +54,18 @@ pub fn connect(app: &App) {
         }
     });
     let this = app.clone();
-    compare.on_turned(move |frame| turn(&this, frame, None));
+    compare.on_turned(move |frame| turn(&this, Camera::turned(frame)));
     let this = app.clone();
     compare.on_angle_picked(move |i| {
-        let view = i as usize;
-        let yaw = this.data(|d| {
-            d.opened()
-                .and_then(|e| e.case.views.get(view))
-                .map(|v| v.yaw)
-        });
-        if let Some(yaw) = yaw {
-            turn(&this, nearest_frame(yaw), Some(view));
+        let at = this.data(|d| Camera::at_angle(&d.revealed()?.case.views, i as usize));
+        if let Some(camera) = at {
+            turn(&this, camera);
         }
     });
     let this = app.clone();
     compare.on_result_toggled(move |i| {
         if let Some(id) = this.data(|d| {
-            d.opened()
+            d.revealed()
                 .and_then(|e| results(e).nth(i as usize))
                 .map(|r| r.id.clone())
         }) {
@@ -102,12 +91,11 @@ pub fn connect(app: &App) {
 
 /// Another benchmark is open now: one result of every version, from the first angle of the case.
 pub fn opened(app: &App) {
-    let first = app.data(|d| d.opened().and_then(|e| e.case.views.first()).map(|v| v.yaw));
+    let camera = app.data(|d| d.opened().map(|e| Camera::first(&e.case.views)));
     let mut now = app.compare().now.borrow_mut();
     let size = now.size;
     *now = Now {
-        view: first.map(|_| 0),
-        frame: first.map_or(0, nearest_frame),
+        camera: camera.unwrap_or_default(),
         size,
         ..Now::default()
     };
@@ -121,10 +109,6 @@ pub fn show_run(app: &App, id: String) {
         runs.push(id);
     }
     choose(app, runs);
-}
-
-fn nearest_frame(yaw: f32) -> i32 {
-    ((yaw / 10.0).round() as i32).rem_euclid(FRAMES)
 }
 
 /// The runs with a result, by version.
@@ -170,7 +154,7 @@ fn choose(app: &App, runs: Vec<String>) {
 /// The other results of the version on this tile.
 fn siblings(app: &App, tile: usize) -> (Vec<Run>, String) {
     app.data(|data| {
-        let Some(experiment) = data.opened() else {
+        let Some(experiment) = data.revealed() else {
             return (Vec::new(), String::new());
         };
         let now = app.compare().now.borrow();
@@ -223,19 +207,14 @@ fn pick_run(app: &App, tile: usize, index: usize) {
     choose(app, runs);
 }
 
-fn turn(app: &App, frame: i32, view: Option<usize>) {
-    {
-        let mut now = app.compare().now.borrow_mut();
-        let frame = frame.rem_euclid(FRAMES);
-        if (now.frame, now.view) == (frame, view) {
-            return;
-        }
-        (now.frame, now.view) = (frame, view);
+fn turn(app: &App, camera: Camera) {
+    if std::mem::replace(&mut app.compare().now.borrow_mut().camera, camera) == camera {
+        return;
     }
     let window = app.window();
     let compare = window.global::<Compare>();
-    compare.set_frame(frame);
-    compare.set_angle(view.map_or(-1, |v| v as i32));
+    compare.set_frame(camera.frame);
+    compare.set_angle(camera.view.map_or(-1, |v| v as i32));
     load(app);
     draw_tiles(app);
 }
@@ -245,7 +224,8 @@ pub fn draw(app: &App) {
     let window = app.window();
     let compare = window.global::<Compare>();
     app.data(|data| {
-        let Some(experiment) = data.opened() else {
+        let Some(experiment) = data.revealed() else {
+            update(&app.compare().picks, Vec::new());
             return;
         };
         let mut now = app.compare().now.borrow_mut();
@@ -277,8 +257,8 @@ pub fn draw(app: &App) {
             ..Choice::default()
         });
         update(&app.compare().angles, angles.collect());
-        compare.set_angle(now.view.map_or(-1, |v| v as i32));
-        compare.set_frame(now.frame);
+        compare.set_angle(now.camera.view.map_or(-1, |v| v as i32));
+        compare.set_frame(now.camera.frame);
         let is_same =
             now.runs.len() == one_of_each.len() && one_of_each.iter().all(|r| now.runs.contains(r));
         compare.set_one_of_each(is_same);
@@ -298,59 +278,10 @@ fn has_reference(experiment: &Experiment) -> bool {
     experiment.case.views.iter().any(|v| v.reference.is_some())
 }
 
-/// The camera now: around the model and above the horizon.
-fn camera(now: &Now, views: &[View]) -> (f32, f32) {
-    let view = now.view.and_then(|i| views.get(i));
-    view.map_or((now.frame as f32 * 10.0, TURN_PITCH), |v| (v.yaw, v.pitch))
-}
-
-/// The reference picture taken from nearest to the camera, and whether it is the very same angle.
-fn reference(now: &Now, views: &[View]) -> Option<(usize, bool)> {
-    if let Some(view) = now
-        .view
-        .filter(|i| views.get(*i).is_some_and(|v| v.reference.is_some()))
-    {
-        return Some((view, true));
-    }
-    let towards = |yaw: f32, pitch: f32| {
-        let ((sy, cy), (sp, cp)) = (yaw.to_radians().sin_cos(), pitch.to_radians().sin_cos());
-        [sy * cp, cy * cp, sp]
-    };
-    let (yaw, pitch) = camera(now, views);
-    let here = towards(yaw, pitch);
-    let near = |v: &View| {
-        towards(v.yaw, v.pitch)
-            .iter()
-            .zip(here)
-            .map(|(a, b)| a * b)
-            .sum::<f32>()
-    };
-    let with_picture = views
-        .iter()
-        .enumerate()
-        .filter(|(_, v)| v.reference.is_some());
-    with_picture
-        .max_by(|a, b| near(a.1).total_cmp(&near(b.1)))
-        .map(|(i, _)| (i, false))
-}
-
-fn turned(run: &Run, frame: i32) -> PathBuf {
-    run.dir
-        .join("shots")
-        .join("turn")
-        .join(format!("{:02}.png", frame.rem_euclid(FRAMES)))
-}
-
-/// What the tile of this run shows now.
-fn current(now: &Now, views: &[View], run: &Run) -> PathBuf {
-    let view = now.view.and_then(|i| views.get(i));
-    view.map_or_else(|| turned(run, now.frame), |v| shot(run, &v.name))
-}
-
 /// Asks for what is shown now, then for the rest of the turn from here outwards, so that turning finds all in memory.
 fn load(app: &App) {
     let wants = app.data(|data| {
-        let Some(experiment) = data.opened() else {
+        let Some(experiment) = data.revealed() else {
             return Vec::new();
         };
         let now = app.compare().now.borrow();
@@ -360,14 +291,11 @@ fn load(app: &App) {
         }
         let views = &experiment.case.views;
         let runs = shown(&now, experiment);
-        let picture = |v: &View| v.reference.as_ref().map(|r| experiment.case_dir.join(r));
-        let first = reference(&now, views).and_then(|(i, _)| picture(&views[i]));
+        let picture = |v: &bench::View| v.reference.as_ref().map(|r| experiment.case_dir.join(r));
+        let first = now.camera.reference(experiment).map(|r| r.path);
         let mut paths: Vec<_> = first.into_iter().collect();
-        paths.extend(runs.iter().map(|run| current(&now, views, run)));
-        for step in 0..=FRAMES / 2 {
-            paths.extend(runs.iter().map(|run| turned(run, now.frame + step)));
-            paths.extend(runs.iter().map(|run| turned(run, now.frame - step)));
-        }
+        paths.extend(runs.iter().map(|run| now.camera.picture(views, run)));
+        paths.extend(now.camera.around(&runs, FRAMES));
         paths.extend(views.iter().filter_map(picture));
         paths.extend(
             views
@@ -390,66 +318,44 @@ fn load(app: &App) {
 }
 
 pub fn draw_tiles(app: &App) {
-    let yaw = app
-        .data(|d| Some(camera(&app.compare().now.borrow(), &d.opened()?.case.views).0))
-        .unwrap_or_default();
-    app.window()
-        .global::<Compare>()
-        .set_degrees(format!("{:.0}°", yaw.rem_euclid(360.0)).into());
     let tiles = app.data(|data| {
-        let Some(experiment) = data.opened() else {
+        let Some(experiment) = data.revealed() else {
             return Vec::new();
         };
         let mut now = app.compare().now.borrow_mut();
+        let now = &mut *now;
         let (width, height) = now.size;
         let views = &experiment.case.views;
-        let mut tiles = Vec::new();
-        let mut last = Vec::new();
-        let mut add = |id: &str, path: PathBuf, tile: Tile| {
-            let there = app.picture(&Want {
+        app.window()
+            .global::<Compare>()
+            .set_degrees(now.camera.degrees(views).into());
+        let runs = shown(now, experiment);
+        now.held
+            .keep(|place| place.is_empty() || runs.iter().any(|r| r.id == place));
+        let mut add = |id: &str, path, tile: Tile| {
+            let want = Want {
                 path,
                 width,
                 height,
                 padded: false,
-            });
-            let old = || {
-                now.last
-                    .iter()
-                    .find(|(of, _)| of == id)
-                    .map(|(_, shown)| shown.clone())
             };
-            let shown = there.or_else(old).unwrap_or_default();
-            tiles.push(Tile {
-                picture: shown.image.clone(),
+            let shown = now.held.show(app, id, &want);
+            Tile {
+                picture: shown.image,
                 ground: shown.ground,
                 ..tile
-            });
-            last.push((id.to_owned(), shown));
+            }
         };
+        let mut tiles = Vec::new();
         // Alone it would say nothing.
-        let runs = shown(&now, experiment);
-        if let Some((i, exact)) = reference(&now, views).filter(|_| !runs.is_empty()) {
-            let view = &views[i];
-            let angle = words::angle(view);
-            let line = if exact {
-                angle
-            } else {
-                format!("Nearest picture: {}", angle.to_lowercase())
+        let reference = now.camera.reference(experiment);
+        if let Some(reference) = reference.filter(|_| !runs.is_empty()) {
+            let tile = Tile {
+                name: "Reference".into(),
+                line: reference.line.into(),
+                ..Tile::default()
             };
-            let path = view
-                .reference
-                .as_ref()
-                .map(|r| experiment.case_dir.join(r))
-                .unwrap_or_default();
-            add(
-                "",
-                path,
-                Tile {
-                    name: "Reference".into(),
-                    line: line.into(),
-                    ..Tile::default()
-                },
-            );
+            tiles.push(add("", reference.path, tile));
         }
         let review = ranking::chosen(app, experiment);
         for run in runs {
@@ -465,51 +371,9 @@ pub fn draw_tiles(app: &App) {
                     .into(),
                 ..Tile::default()
             };
-            add(&run.id, current(&now, views, run), tile);
+            tiles.push(add(&run.id, now.camera.picture(views, run), tile));
         }
-        now.last = last;
         tiles
     });
     update(&app.compare().tiles, tiles);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn view(yaw: f32, pitch: f32, has_reference: bool) -> View {
-        View {
-            name: "v".into(),
-            yaw,
-            pitch,
-            reference: has_reference.then(PathBuf::new),
-        }
-    }
-
-    #[test]
-    fn the_reference_is_the_one_from_nearest_to_the_camera() {
-        let views = [
-            view(0.0, 5.0, true),
-            view(90.0, 5.0, true),
-            view(180.0, 5.0, false),
-            view(0.0, 80.0, true),
-        ];
-        let at = |view, frame| {
-            reference(
-                &Now {
-                    view,
-                    frame,
-                    ..Now::default()
-                },
-                &views,
-            )
-        };
-        assert_eq!(at(Some(1), 0), Some((1, true)));
-        assert_eq!(at(None, 35), Some((0, false)));
-        assert_eq!(at(None, 11), Some((1, false)));
-        // From the back only a picture from the side or the top is left.
-        assert_ne!(at(Some(2), 18), Some((0, false)));
-        assert_eq!(reference(&Now::default(), &views[2..3]), None);
-        assert_eq!((nearest_frame(357.0), nearest_frame(-10.0)), (0, 35));
-    }
 }

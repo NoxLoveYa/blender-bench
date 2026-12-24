@@ -54,7 +54,7 @@ pub fn connect(app: &App) {
     details.on_sibling_picked(move |i| {
         let folder = this.runs().folder.borrow().clone();
         let run = this.data(|d| {
-            let experiment = d.opened()?;
+            let experiment = d.revealed()?;
             let now = experiment.runs.iter().find(|r| r.dir == folder)?;
             siblings(experiment, now)
                 .nth(i as usize)
@@ -87,7 +87,7 @@ fn listed(experiment: &Experiment) -> impl Iterator<Item = (&bench::Version, Opt
 /// The run on this row, and whether it has a result.
 pub fn at(app: &App, index: usize) -> Option<(Run, bool)> {
     app.data(|data| {
-        let run = listed(data.opened()?).nth(index)?.1?;
+        let run = listed(data.revealed()?).nth(index)?.1?;
         Some((run.clone(), run.outcome.state == RunState::Done))
     })
 }
@@ -126,7 +126,7 @@ fn details_want(app: &App, experiment: &Experiment, run: &Run) -> Option<Want> {
 pub fn ask_for_pictures(app: &App) {
     let folder = app.runs().folder.borrow().clone();
     let of_details = app.data(|data| {
-        let experiment = data.opened()?;
+        let experiment = data.revealed()?;
         let run = experiment.runs.iter().find(|r| r.dir == folder)?;
         details_want(app, experiment, run)
     });
@@ -140,7 +140,7 @@ pub fn ask_for_pictures(app: &App) {
 
 fn wants(app: &App) -> Vec<Want> {
     app.data(|data| {
-        let Some(experiment) = data.opened() else {
+        let Some(experiment) = data.revealed() else {
             return Vec::new();
         };
         experiment
@@ -163,7 +163,8 @@ pub fn redraw_details(app: &App) {
     let folder = app.runs().folder.borrow().clone();
     let window = app.window();
     if window.global::<Details>().get_open()
-        && let Some(run) = app.data(|d| d.opened()?.runs.iter().find(|r| r.dir == folder).cloned())
+        && let Some(run) =
+            app.data(|d| d.revealed()?.runs.iter().find(|r| r.dir == folder).cloned())
     {
         write_details(app, run);
     }
@@ -173,7 +174,7 @@ pub fn draw(app: &App) {
     let window = app.window();
     let icons = window.global::<Icons>();
     let rows = app.data(|data| {
-        let Some(experiment) = data.opened() else {
+        let Some(experiment) = data.revealed() else {
             return Vec::new();
         };
         let row = |(version, run): (&bench::Version, Option<&Run>)| match run {
@@ -238,7 +239,7 @@ pub fn show_details(app: &App, index: usize) {
 }
 
 pub fn show_run(app: &App, id: &str) {
-    let Some(run) = app.data(|d| d.opened()?.runs.iter().find(|r| r.id == id).cloned()) else {
+    let Some(run) = app.data(|d| d.revealed()?.runs.iter().find(|r| r.id == id).cloned()) else {
         return;
     };
     app.runs().folder.replace(run.dir.clone());
@@ -251,7 +252,7 @@ fn write_details(app: &App, run: Run) {
     let window = app.window();
     let details = window.global::<Details>();
     app.data(|data| {
-        let Some(experiment) = data.opened() else {
+        let Some(experiment) = data.revealed() else {
             return;
         };
         let mut versions = experiment.versions.iter();

@@ -50,7 +50,7 @@ pub fn connect(app: &App) {
     let this = app.clone();
     global.on_review_picked(move |i| {
         let id = this.data(|d| {
-            let mut done = finished(d.opened()?);
+            let mut done = finished(d.revealed()?);
             done.nth(i as usize).map(|r| r.id.clone())
         });
         this.ranking().picked.replace(id);
@@ -60,7 +60,7 @@ pub fn connect(app: &App) {
     let this = app.clone();
     global.on_clicked(move |i| {
         let best = this.data(|d| {
-            let experiment = d.opened()?;
+            let experiment = d.revealed()?;
             let version = experiment.versions.get(i as usize)?;
             best(experiment, chosen(&this, experiment), &version.id).map(|r| r.id.clone())
         });
@@ -131,7 +131,7 @@ fn want(app: &App, experiment: &Experiment, run: Option<&Run>) -> Option<Want> {
 
 pub fn wants(app: &App) -> Vec<Want> {
     app.data(|data| {
-        let Some(experiment) = data.opened() else {
+        let Some(experiment) = data.revealed() else {
             return Vec::new();
         };
         let review = chosen(app, experiment);
@@ -155,7 +155,7 @@ pub fn draw(app: &App) {
     let icons = window.global::<Icons>();
     let share = app.ranking().share.get();
     app.data(|data| {
-        let Some(experiment) = data.opened() else {
+        let Some(experiment) = data.revealed() else {
             return;
         };
         let review = chosen(app, experiment);
