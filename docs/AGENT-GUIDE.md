@@ -360,7 +360,10 @@ conclude. If a note names a result by a letter, `pass-<n>.json` in the review's 
 | --- | --- |
 | `stands-still`, a `reason` that starts "Claude Code:" or "Codex:" (usage limit, sign-in, network, a model the plan or the program does not have) | No further build of that program started; the other's went on. Tell the owner; `continue` when it is solved. |
 | "Codex cannot be told to skip ...AGENTS.md" | Tell the owner: the file must be moved away while GPT models run. Then `continue`. |
-| `stands-still`, "Its background process ended early" or "Interrupted" | A crash or a restart of the PC. `continue`. |
+| `stands-still`, "Its background process ended early" or "Interrupted" | A crash or a restart of the PC, or a disk that could not be written. `continue`: a build whose session had ended is finished, not built again. |
+| `continue` fails: a run "is built but cannot be finished" | Its files could not be moved. Remove what the error names, then `continue`. |
+| `continue` fails: "outcome.json is missing" | The run's state was lost and its log shows no finished session. Tell the owner: only moving the run's folder away builds it again. |
+| `continue` fails and names a case, a version or two runs | The benchmark's frozen files are damaged. Tell the owner. |
 | "Waits for a free place" for a long time | Others build. `limit` shows `in_use`; wait. |
 | A run `built` with "The pictures failed" | Read `photograph.log` in the run's `dir`; `continue` tries again. |
 | A run `failed` | `reason` says why. `log.jsonl` and `stderr.log` in its `dir` say more; `work/` holds its scripts. |

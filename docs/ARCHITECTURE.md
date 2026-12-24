@@ -46,7 +46,10 @@ worker answers in a `start-*` note.
 - It has no console; `stderr` goes to `worker.log`. It holds `alive` until its process ends.
 - `Store::stop` writes `stop`, which every runner watches, and waits until `lock` and `alive` are free. The next start
   removes the file. Runs go back to `waiting`.
-- A worker that dies frees its locks and takes its builds with it (job objects). The next start recovers its runs.
+- A worker that dies frees its locks and takes its builds with it (job objects). The next start recovers its runs
+  (`runner/recover.rs`).
+- A start first asks of the frozen case, versions and reviewers what was asked when they were made, and refuses two run
+  folders that Windows takes for one. Looking at such an experiment still works.
 
 ## Windows
 
@@ -81,6 +84,8 @@ other field. `agent.rs` is the one `match` between them. `providers::MODELS` is 
 - The program runs in an empty folder `%LOCALAPPDATA%\blender-bench\work\<random>\<random>`, moved into the run when it
   ends. The names and content never tell the version or that other runs exist, and `..` holds only the build's own
   folder. The parent goes with it, also after a crash.
+- `work.txt`, of a run or a review, holds the two random names only, and nothing but such a folder under `work` is ever
+  removed. Junctions and symlinks, as a folder itself or left in it by the model, are never followed.
 - It holds the prompt's references in `refs/` and the frozen skills in `.claude/skills/` or `.agents/skills/`. The
   prompt comes on stdin: the case's `prompt.md` and a footer that depends on the case only. The agent prompt is
   `agent.md` without its frontmatter, added to the program's own instructions.
@@ -138,6 +143,17 @@ The log says it: for Claude Code its last `result` line (`result.rs`), for Codex
 - All else, usage limit, network, sign-in, API, a model the account or program does not have, an unknown error or no
   result: `Waiting` with a reason that names the program, and no other build of that program starts. Those of the other
   go on. A stop by the user also goes back to `Waiting`.
+
+A session is paid for once:
+
+- No session starts unless `Building` got to disk. After any state that cannot be written, no new session of either
+  program starts; those at work go on.
+- As soon as a session has ended, its numbers are saved, still as `Building`; then its files move into the run.
+- The next start finishes a `Building` run whose session ended (saved numbers, or an end in the log): it moves the
+  files and saves `Built` or `Failed`. If they cannot be moved, it says why and starts nothing. Only a session that was
+  cut, or ended as `Waiting` does, is built again.
+- A run without `outcome.json` but with files of a session is finished the same way. If its log shows no end, the start
+  refuses and deletes nothing.
 
 `outside` lists absolute paths in the tool calls (of Codex: its commands, without the shell that runs them, and its file
 changes) that are not in the work folder, Blender's folder, Windows, or a temp file of the run, after `..` is resolved.

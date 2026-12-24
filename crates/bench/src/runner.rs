@@ -2,6 +2,7 @@
 
 mod build;
 mod photograph;
+mod recover;
 mod review;
 
 use std::collections::VecDeque;
@@ -11,12 +12,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::files::{at, write_json};
 use crate::places::Place;
 use crate::store::check_id;
-use crate::{Experiment, Outcome, Provider, Result, Run, Runner, State, Store, worker};
+use crate::{Experiment, Outcome, Provider, Result, Run, Runner, State, Store, freeze, worker};
 
 /// The name of every thread of a runner.
 pub const THREAD: &str = "bench-runner";
@@ -26,6 +27,8 @@ const NO_PLACE: &str = "Waits for a free place";
 const STOPPED: &str = "Stopped";
 /// How often the stop file and a taken place are looked at again.
 const LOOK: Duration = Duration::from_millis(200);
+/// How long the end of a build is tried to be written.
+const LAST_WRITE: Duration = Duration::from_secs(5);
 
 type Changed = Box<dyn Fn() + Send + Sync>;
 
@@ -37,6 +40,8 @@ struct Work {
     stop: Arc<AtomicBool>,
     /// Per provider: no more builds of its models start, after something that is not the model's fault.
     halted: [AtomicBool; 2],
+    /// A state did not get to disk: no new session of either provider starts, as its end might not be kept.
+    unwritable: AtomicBool,
     queue: Mutex<VecDeque<Run>>,
 }
 
@@ -61,8 +66,13 @@ impl Work {
             .unwrap_or(Provider::Claude)
     }
 
-    fn halted(&self, provider: Provider) -> &AtomicBool {
-        &self.halted[provider as usize]
+    fn halt(&self, provider: Provider) {
+        self.halted[provider as usize].store(true, Ordering::SeqCst);
+    }
+
+    fn halted(&self, provider: Provider) -> bool {
+        self.unwritable.load(Ordering::SeqCst)
+            || self.halted[provider as usize].load(Ordering::SeqCst)
     }
 
     /// The next run whose provider is not halted.
@@ -70,16 +80,33 @@ impl Work {
         let mut queue = self.queue();
         let at = queue
             .iter()
-            .position(|run| !self.halted(self.provider(run)).load(Ordering::SeqCst))?;
+            .position(|run| !self.halted(self.provider(run)))?;
         queue.remove(at)
     }
 
-    fn save(&self, run: &Run, outcome: &Outcome) {
-        // The next start does the run again, so a full disk must not stop the others.
-        if let Err(e) = write_json(&run.dir.join("outcome.json"), outcome) {
+    fn save(&self, run: &Run, outcome: &Outcome) -> Result<()> {
+        self.saved(write_json(&run.dir.join("outcome.json"), outcome))
+    }
+
+    /// `save` for the end of a build, tried for a few seconds: a scanner or a sync tool can hold the file that long.
+    fn save_end(&self, run: &Run, outcome: &Outcome) -> Result<()> {
+        let end = Instant::now() + LAST_WRITE;
+        loop {
+            let written = write_json(&run.dir.join("outcome.json"), outcome);
+            if written.is_ok() || Instant::now() >= end {
+                return self.saved(written);
+            }
+            thread::sleep(LOOK);
+        }
+    }
+
+    fn saved(&self, written: Result<()>) -> Result<()> {
+        if let Err(e) = &written {
             eprintln!("{e}");
+            self.unwritable.store(true, Ordering::SeqCst);
         }
         (self.changed)();
+        written
     }
 
     /// Waits for a place among the jobs of the whole PC; `waits` saves why the job waits. None: a stop or
@@ -122,8 +149,9 @@ pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
         return Err(at(&stop_file)(e));
     }
     let mut experiment = store.experiment(id)?;
+    freeze::check_frozen(&experiment)?;
     for run in &mut experiment.runs {
-        recover(run)?;
+        recover::recover(&experiment.versions, run)?;
     }
     for review in &mut experiment.reviews {
         review::recover(&folder, review)?;
@@ -142,6 +170,7 @@ pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
         changed,
         stop: stop.clone(),
         halted: Default::default(),
+        unwritable: AtomicBool::new(false),
         queue: Mutex::new(queue),
     };
     let done = running.clone();
@@ -165,10 +194,14 @@ pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
             let mut held = Some(held);
             let mut tried = Vec::new();
             loop {
-                review::reviews(&work, &mut tried);
+                // A review is a paid session too.
+                let unwritable = || work.unwritable.load(Ordering::SeqCst);
+                if !unwritable() {
+                    review::reviews(&work, &mut tried);
+                }
                 drop(held.take());
                 // A review asked for while this one ended: who asked saw the lock held and started nothing.
-                if work.stopped() || !review::waits(&work, &tried) {
+                if work.stopped() || unwritable() || !review::waits(&work, &tried) {
                     break;
                 }
                 match lock(&lock_file) {
@@ -203,28 +236,6 @@ fn lock(path: &Path) -> Result<File> {
         }
     }
     Err("this experiment is already running".into())
-}
-
-/// Puts a run that a crash left half done back to the step before, and drops the reason it waited for.
-fn recover(run: &mut Run) -> Result<()> {
-    let state = match run.outcome.state {
-        State::Building => State::Waiting,
-        State::Photographing => State::Built,
-        state @ (State::Waiting | State::Built) if !run.outcome.reason.is_empty() => state,
-        _ => return Ok(()),
-    };
-    if run.outcome.state == State::Building
-        // Its work folder stayed behind, where a later build could read it.
-        && let Ok(folder) = fs::read_to_string(run.dir.join(build::WORK_NOTE))
-    {
-        build::remove_work(folder.trim().as_ref());
-    }
-    if state == State::Waiting {
-        run.outcome = Outcome::default();
-    }
-    run.outcome.reason.clear();
-    run.outcome.state = state;
-    write_json(&run.dir.join("outcome.json"), &run.outcome)
 }
 
 fn run(work: &Work) {

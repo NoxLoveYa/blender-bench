@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -87,9 +88,16 @@ pub fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Renames a folder, or copies it when it goes to another drive.
+/// Whether it is a junction, a symlink or another reparse point: what is behind it is somewhere else.
+pub fn is_link(path: &Path) -> bool {
+    const REPARSE_POINT: u32 = 0x400;
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & REPARSE_POINT != 0)
+}
+
+/// Renames a folder, or copies it when it goes to another drive. A link in its place is left where it is: the copy
+/// would go through it.
 pub fn move_dir(from: &Path, to: &Path) -> Result<()> {
-    if fs::rename(from, to).is_ok() {
+    if is_link(from) || fs::rename(from, to).is_ok() {
         return Ok(());
     }
     copy_dir(from, to)?;

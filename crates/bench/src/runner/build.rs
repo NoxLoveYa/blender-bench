@@ -3,22 +3,21 @@
 use std::env;
 use std::fs::{self, File};
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use super::Work;
-use crate::files::{at, copy_dir, entries, move_dir};
+use super::{STOPPED, Work};
+use crate::files::{at, copy_dir, entries, is_link, move_dir};
 use crate::freeze::{frames_dir, is_video, now};
 use crate::process::{Ended, Tree};
 use crate::providers::provider_of;
 use crate::result::Verdict;
 use crate::{Outcome, Provider, Result, Run, State, Version, agent, outside, places, prompt};
 
-/// The file in a run that says where its work folder is.
-pub const WORK_NOTE: &str = "work.txt";
+/// The file in a run or a review that says where its work folder is: the two random names under the work root.
+const WORK_NOTE: &str = "work.txt";
 
 fn work_root() -> PathBuf {
     env::var_os("LOCALAPPDATA")
@@ -32,25 +31,92 @@ fn random_name() -> String {
     format!("{:016x}", RandomState::new().build_hasher().finish())
 }
 
+fn is_random_name(name: &str) -> bool {
+    name.len() == 16 && name.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+}
+
 /// A new work folder, not yet made, with a parent of its own: `..` shows the session no other one.
 pub fn new_work() -> PathBuf {
     work_root().join(random_name()).join(random_name())
 }
 
+/// The work folder under `root` that a note names, if it names one that `new_work` can have made: nothing else is
+/// taken from a file, as that folder gets removed. Notes used to hold the full path.
+fn named(root: &Path, note: &str) -> Option<PathBuf> {
+    let note = note.trim();
+    let names = Path::new(note)
+        .strip_prefix(root)
+        .ok()
+        .and_then(Path::to_str)
+        .unwrap_or(note);
+    let (parent, folder) = names.split_once('\\')?;
+    (is_random_name(parent) && is_random_name(folder)).then(|| root.join(parent).join(folder))
+}
+
+/// Notes in `dir` where the work folder of its session is.
+pub fn note_work(dir: &Path, folder: &Path) -> Result<()> {
+    let names = folder
+        .strip_prefix(work_root())
+        .map_err(|e| format!("{}: {e}", folder.display()))?;
+    let note = dir.join(WORK_NOTE);
+    fs::write(&note, names.to_string_lossy().as_bytes()).map_err(at(&note))
+}
+
+/// The work folder that the note in `dir` leads to; none without a note, or with one that names none.
+pub fn noted_work(dir: &Path) -> Result<Option<PathBuf>> {
+    let note = dir.join(WORK_NOTE);
+    match fs::read(&note) {
+        Ok(text) => Ok(named(&work_root(), &String::from_utf8_lossy(&text))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(at(&note)(e)),
+    }
+}
+
+/// Removes the work folder that the note in `dir` leads to.
+pub fn clear_work(dir: &Path) {
+    if let Ok(Some(folder)) = noted_work(dir) {
+        remove_work(&folder);
+    }
+}
+
+/// A junction or symlink on the way down from the work root leads to what is not ours.
+fn check_links(folder: &Path) -> Result<()> {
+    let link = [folder.parent(), Some(folder)]
+        .into_iter()
+        .flatten()
+        .find(|part| is_link(part));
+    match link {
+        Some(link) => Err(format!(
+            "{} is a link to another folder: it is left as it is",
+            link.display()
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Removes a work folder and its private parent, and nothing that is not one.
 pub fn remove_work(folder: &Path) {
-    let root = work_root();
-    if let Some(parent) = folder.parent().filter(|p| p.parent() == Some(&root)) {
+    remove_under(&work_root(), folder);
+}
+
+fn remove_under(root: &Path, folder: &Path) {
+    // Exactly the root and two random names: with a `..` or any other name it could lead anywhere.
+    let ours = named(root, &folder.to_string_lossy()).as_deref() == Some(folder);
+    if ours
+        && check_links(folder).is_ok()
+        && let Some(parent) = folder.parent()
+    {
+        // It removes the links that the model left, not what is behind them.
         let _ = fs::remove_dir_all(parent);
     }
 }
 
 pub fn build(work: &Work, run: &Run) {
-    let halt = work.halted(work.provider(run));
-    let halted = || halt.load(Ordering::SeqCst);
+    let provider = work.provider(run);
     // Its clock starts only once it has a place.
     let waits = |reason: &str| {
-        work.save(
+        // A failed write stops the runner's new sessions by itself.
+        let _ = work.save(
             run,
             &Outcome {
                 reason: reason.into(),
@@ -58,56 +124,84 @@ pub fn build(work: &Work, run: &Run) {
             },
         );
     };
-    let _place = match work.place(places::take, halted, waits) {
+    let _place = match work.place(places::take, || work.halted(provider), waits) {
         Ok(Some(place)) => place,
         Ok(None) => return,
         Err(reason) => {
-            halt.store(true, Ordering::SeqCst);
-            return work.save(
-                run,
-                &Outcome {
-                    reason,
-                    ..Outcome::default()
-                },
-            );
+            work.halt(provider);
+            return waits(&reason);
         }
     };
+    // Before `Building` is on disk: what a run in that state holds is of this session, which recovery relies on.
+    if let Err(reason) = clear(&run.dir) {
+        work.halt(provider);
+        return waits(&reason);
+    }
     let mut outcome = Outcome {
         state: State::Building,
         started: Some(now()),
         ..Outcome::default()
     };
-    let folder = new_work();
-    work.save(run, &outcome);
-    let mut verdict = attempt(work, run, &folder, &mut outcome).unwrap_or_else(Verdict::Halt);
-    // Files that did not get into the run would look like files the model did not write.
-    match keep(&folder, &run.dir) {
-        Ok(()) => remove_work(&folder),
-        Err(e) => verdict = Verdict::Halt(e),
+    // Without this on disk a session could be paid for twice.
+    if work.save(run, &outcome).is_err() {
+        return;
     }
+    let folder = new_work();
+    let mut verdict = attempt(work, run, &folder, &mut outcome).unwrap_or_else(Verdict::Halt);
+    let ended = match &verdict {
+        Verdict::Completed => Some(String::new()),
+        Verdict::Failed(reason) => Some(reason.clone()),
+        // A stop by the user is no reason to hold back other builds; `stop` does that.
+        Verdict::Halt(_) => {
+            if !work.stopped() {
+                work.halt(provider);
+            }
+            None
+        }
+    };
+    let paid = ended.is_some();
+    if let Some(reason) = ended {
+        // From here on a crash finishes this run and does not build it again.
+        let _ = work.save(
+            run,
+            &Outcome {
+                reason,
+                ..outcome.clone()
+            },
+        );
+    }
+    // Files that did not get into the run would look like files the model did not write.
+    if let Err(e) = collect(&folder, &run.dir) {
+        if paid {
+            // Left `Building`: the next start moves the files and finishes it.
+            work.halt(provider);
+            return eprintln!("run \"{}\": {e}", run.id);
+        }
+        verdict = Verdict::Halt(e);
+    }
+    settle(&mut outcome, verdict, &run.dir);
+    let _ = work.save_end(run, &outcome);
+}
+
+/// The state of a run whose session ended so, with its files in the run.
+pub fn settle(outcome: &mut Outcome, verdict: Verdict, run: &Path) {
     match verdict {
-        Verdict::Completed => match check_files(&run.dir.join("out")) {
+        Verdict::Completed => match check_files(&run.join("out")) {
             Ok(()) => outcome.state = State::Built,
             Err(reason) => (outcome.state, outcome.reason) = (State::Failed, reason),
         },
         Verdict::Failed(reason) => (outcome.state, outcome.reason) = (State::Failed, reason),
         Verdict::Halt(reason) => {
-            // A stop by the user is no reason to hold back other builds; `stop` does that.
-            if !work.stopped() {
-                halt.store(true, Ordering::SeqCst);
-            }
-            outcome = Outcome {
+            *outcome = Outcome {
                 reason,
                 ..Outcome::default()
             };
         }
     }
-    work.save(run, &outcome);
 }
 
 /// Sets the work folder up and runs the agent in it. An error is the app's fault, never the model's.
 fn attempt(work: &Work, run: &Run, folder: &Path, outcome: &mut Outcome) -> Result<Verdict> {
-    clear(&run.dir)?;
     let experiment = &work.experiment;
     let version = experiment
         .versions
@@ -115,8 +209,7 @@ fn attempt(work: &Work, run: &Run, folder: &Path, outcome: &mut Outcome) -> Resu
         .find(|v| v.id == run.version)
         .ok_or_else(|| format!("no version {}", run.version))?;
     fs::create_dir_all(folder).map_err(at(folder))?;
-    fs::write(run.dir.join(WORK_NOTE), folder.to_string_lossy().as_bytes())
-        .map_err(at(&run.dir))?;
+    note_work(&run.dir, folder)?;
     let provider = provider_of(&version.model)?;
     let agent_prompt = fill(work, version, provider, folder)?;
 
@@ -135,6 +228,13 @@ fn attempt(work: &Work, run: &Run, folder: &Path, outcome: &mut Outcome) -> Resu
             File::create(&error_file).map_err(at(&error_file))?,
         ));
 
+    // Preparing the folder can take long: a stop or a halt may have come since the place was taken.
+    if work.stopped() {
+        return Ok(Verdict::Halt(STOPPED.into()));
+    }
+    if work.halted(provider) {
+        return Ok(Verdict::Halt(String::new()));
+    }
     let start = Instant::now();
     let limit = Duration::from_secs(u64::from(experiment.case.minutes) * 60);
     let program = provider.program();
@@ -149,6 +249,16 @@ fn attempt(work: &Work, run: &Run, folder: &Path, outcome: &mut Outcome) -> Resu
     outcome.model_seconds = ending.model_seconds;
     outcome.cost_usd = ending.cost_usd;
     outcome.turns = ending.turns;
+    outcome.outside = opened_outside(&log, folder);
+    Ok(match ended {
+        Ended::Stopped => Verdict::Halt("Stopped".into()),
+        Ended::TimedOut => Verdict::Failed("Out of time".into()),
+        Ended::Exit(_) => ending.verdict,
+    })
+}
+
+/// The paths outside its work folder that the log of a build shows.
+pub fn opened_outside(log: &str, folder: &Path) -> Vec<String> {
     let blender = agent::blender();
     let allowed: Vec<&Path> = blender.parent().into_iter().collect();
     // TEMP can be in its short 8.3 form; a log shows either.
@@ -157,12 +267,7 @@ fn attempt(work: &Work, run: &Run, folder: &Path, outcome: &mut Outcome) -> Resu
         |_| short.clone(),
         |p| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\")),
     );
-    outcome.outside = outside::scan(&log, folder, &[&short, &long], &allowed);
-    Ok(match ended {
-        Ended::Stopped => Verdict::Halt("Stopped".into()),
-        Ended::TimedOut => Verdict::Failed("Out of time".into()),
-        Ended::Exit(_) => ending.verdict,
-    })
+    outside::scan(log, folder, &[&short, &long], &allowed)
 }
 
 /// Removes what an earlier try left.
@@ -219,9 +324,17 @@ fn fill(
     Ok(Some(prompt::without_frontmatter(&text).into()))
 }
 
+/// What a session left in its work folder goes into the run, and the folder goes.
+pub fn collect(folder: &Path, run: &Path) -> Result<()> {
+    keep(folder, run)?;
+    remove_work(folder);
+    Ok(())
+}
+
 /// `out/` of the work folder becomes `out/` of the run, and the rest (the scripts) `work/`.
 fn keep(folder: &Path, run: &Path) -> Result<()> {
-    if !folder.is_dir() {
+    check_links(folder)?;
+    if !folder.try_exists().map_err(at(folder))? {
         return Ok(());
     }
     // Copies of frozen files.
@@ -258,4 +371,85 @@ fn check_files(out: &Path) -> std::result::Result<(), String> {
 
 pub fn read_lossy(file: &Path) -> String {
     String::from_utf8_lossy(&fs::read(file).unwrap_or_default()).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    const A: &str = "0123456789abcdef";
+    const B: &str = "fedcba9876543210";
+
+    fn junction(link: &Path, target: &Path) {
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    #[test]
+    fn a_damaged_note_or_a_junction_leads_to_no_other_folder() {
+        let base = env::temp_dir().join(format!("bench-work-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, other, run) = (base.join("work"), base.join("other"), base.join("run"));
+        // What must still be there at the end.
+        let sentinel = other.join(B).join("sentinel");
+        fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
+        fs::write(&sentinel, "").unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&run).unwrap();
+
+        let full = root.join(A).join(B);
+        for note in [
+            r"..\x".into(),
+            format!(r"{A}\.."),
+            format!(r"{A}\{B}\..\.."),
+            format!(r"{}\..\x", root.display()),
+            format!(r"{}\{A}\{B}", other.display()),
+            other.display().to_string(),
+            format!(r"{A}\{}", B.to_uppercase()),
+        ] {
+            assert_eq!(named(&root, &note), None, "{note}");
+        }
+        assert_eq!(named(&root, &format!("{A}\\{B}\n")), Some(full.clone()));
+        // As written before.
+        assert_eq!(
+            named(&root, &full.display().to_string()),
+            Some(full.clone())
+        );
+        remove_under(&root, &root.join("..").join("other"));
+        assert!(sentinel.is_file());
+
+        // The parent of the work folder, then the folder itself, is a junction to elsewhere.
+        junction(&root.join(A), &other);
+        remove_under(&root, &full);
+        assert!(keep(&full, &run).is_err());
+        assert!(sentinel.is_file() && root.join(A).exists());
+        fs::remove_dir(root.join(A)).unwrap();
+        fs::create_dir_all(root.join(A)).unwrap();
+        junction(&full, sentinel.parent().unwrap());
+        remove_under(&root, &full);
+        assert!(keep(&full, &run).is_err());
+        assert!(sentinel.is_file() && full.exists());
+
+        // Junctions that the model left in its folder are neither followed by the move nor by the removal.
+        fs::remove_dir(&full).unwrap();
+        fs::create_dir_all(&full).unwrap();
+        for name in ["out", "refs", ".claude", "deeper"] {
+            junction(&full.join(name), sentinel.parent().unwrap());
+        }
+        keep(&full, &run).unwrap();
+        remove_under(&root, &full);
+        assert!(sentinel.is_file());
+        assert!(!run.join("out").exists());
+        // The way of another drive, which copies.
+        copy_dir(&run.join("work"), &base.join("copy")).unwrap();
+        assert!(!base.join("copy").join("deeper").exists());
+        fs::remove_dir_all(&base).unwrap();
+        assert!(!base.exists());
+    }
 }

@@ -7,7 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::files::{at, copy_dir, entries, write_json};
 use crate::store::{self, ExperimentFile, check_id};
-use crate::{Case, NewExperiment, Outcome, Result, SkillCommit, Skills, Store, Version};
+use crate::{
+    Case, Experiment, NewExperiment, Outcome, Result, ReviewState, SkillCommit, Skills, Store,
+    Version,
+};
 use crate::{process, reviews};
 
 const SKILLS_REPO: &str = r"D:\Project\blender-dev-agents";
@@ -73,7 +76,8 @@ pub fn check(store: &Store, new: &NewExperiment) -> Result<(Case, Vec<Version>)>
     check_case(&case, &store.case_dir(&case.id))?;
     let mut versions: Vec<Version> = Vec::new();
     for id in &new.versions {
-        if versions.iter().any(|v| &v.id == id) {
+        // Windows takes `a` and `A` for one folder.
+        if versions.iter().any(|v| v.id.eq_ignore_ascii_case(id)) {
             return Err(format!("version \"{id}\" is chosen twice"));
         }
         let version = store::version(store, id)?;
@@ -84,6 +88,32 @@ pub fn check(store: &Store, new: &NewExperiment) -> Result<(Case, Vec<Version>)>
         versions.push(version);
     }
     Ok((case, versions))
+}
+
+/// What `check` asks of a new experiment, asked again of one on disk before any work on it: its files can be old or
+/// damaged, and the work makes file names of what they hold.
+pub fn check_frozen(experiment: &Experiment) -> Result<()> {
+    check_case(&experiment.case, &experiment.case_dir)?;
+    for version in &experiment.versions {
+        store::check_version(version).map_err(|e| format!("version \"{}\": {e}", version.id))?;
+    }
+    for review in &experiment.reviews {
+        if review.state != ReviewState::Done {
+            reviews::check(&review.reviewer).map_err(|e| format!("{}: {e}", review.id))?;
+        }
+    }
+    for (i, run) in experiment.runs.iter().enumerate() {
+        if let Some(other) = experiment.runs[..i]
+            .iter()
+            .find(|r| r.id.eq_ignore_ascii_case(&run.id))
+        {
+            return Err(format!(
+                "the runs \"{}\" and \"{}\" are one folder on Windows",
+                other.id, run.id
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub fn create(store: &Store, new: &NewExperiment) -> Result<String> {
@@ -138,8 +168,17 @@ pub fn check_case(case: &Case, folder: &Path) -> Result<()> {
                 .components()
                 .all(|c| matches!(c, std::path::Component::Normal(_)));
             // Only `refs/` is given to a build.
-            if !inside || !reference.starts_with("refs") || !folder.join(reference).is_file() {
+            let file = folder.join(reference);
+            if !inside || !reference.starts_with("refs") || !file.is_file() {
                 return wrong(format!("{} is not a file in refs/", reference.display()));
+            }
+            // Where it really is: a junction or symlink on the way could lead to any file of the PC.
+            let real = fs::canonicalize(&file).map_err(at(&file))?;
+            if !real.starts_with(fs::canonicalize(folder).map_err(at(folder))?) {
+                return wrong(format!(
+                    "{} leads out of the case folder",
+                    reference.display()
+                ));
             }
         }
     }
@@ -326,6 +365,39 @@ mod tests {
             run_order(&versions, 3),
             ["a-1", "b-1-1", "a-2", "b-1-2", "a-3", "b-1-3"]
         );
+    }
+
+    #[test]
+    fn a_reference_through_a_junction_out_of_the_case_is_refused() {
+        let root = std::env::temp_dir().join(format!("bench-junction-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = root.join("case");
+        fs::create_dir_all(folder.join("refs")).unwrap();
+        fs::create_dir_all(root.join("elsewhere")).unwrap();
+        fs::write(folder.join("prompt.md"), "A box.").unwrap();
+        fs::write(root.join("elsewhere/secret.png"), "").unwrap();
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([folder.join("refs").join("out"), root.join("elsewhere")])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let case = |reference: &str| Case {
+            id: "box".into(),
+            title: "Box".into(),
+            minutes: 1,
+            views: vec![crate::View {
+                name: "front".into(),
+                yaw: 0.0,
+                pitch: 0.0,
+                reference: Some(reference.into()),
+            }],
+        };
+        let error = check_case(&case("refs/out/secret.png"), &folder).unwrap_err();
+        assert!(error.contains("leads out"), "{error}");
+        fs::write(folder.join("refs/own.png"), "").unwrap();
+        assert_eq!(check_case(&case("refs/own.png"), &folder), Ok(()));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

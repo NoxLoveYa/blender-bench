@@ -9,7 +9,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use super::Work;
-use super::build::{self, WORK_NOTE};
+use super::build;
 use crate::agent::{self, ReviewInput};
 use crate::figures::Counts;
 use crate::files::{at, read_json, write_json};
@@ -73,11 +73,8 @@ pub fn recover(experiment: &Path, review: &mut Review) -> Result<()> {
     {
         return Ok(());
     }
-    if review.state == ReviewState::Reviewing
-        && let Ok(folder) =
-            fs::read_to_string(reviews::folder(experiment, &review.id).join(WORK_NOTE))
-    {
-        build::remove_work(folder.trim().as_ref());
+    if review.state == ReviewState::Reviewing {
+        build::clear_work(&reviews::folder(experiment, &review.id));
     }
     review.state = ReviewState::Waiting;
     review.reason.clear();
@@ -198,8 +195,7 @@ fn ask(
 ) -> std::result::Result<Vec<answer::Mark>, Trouble> {
     let halt = Trouble::Halt;
     fs::create_dir_all(blind).map_err(|e| halt(at(blind)(e)))?;
-    let note = folder.join(WORK_NOTE);
-    fs::write(&note, blind.to_string_lossy().as_bytes()).map_err(|e| halt(at(&note)(e)))?;
+    build::note_work(folder, blind).map_err(halt)?;
     let provider = provider_of(&review.reviewer.model).map_err(halt)?;
     let attached = provider == Provider::OpenAi;
     let filled = blind::fill(blind, experiment, runs, attached).map_err(halt)?;
