@@ -25,6 +25,13 @@ pub fn state_dir() -> PathBuf {
     )
 }
 
+/// The user's own folder.
+pub fn home() -> PathBuf {
+    env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
 /// Whether this is a test: `BENCH_STATE_DIR` is set. It starts no real agent and leaves the owner's things alone.
 pub fn testing() -> bool {
     env::var_os("BENCH_STATE_DIR").is_some()

@@ -94,6 +94,31 @@ pub fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & REPARSE_POINT != 0)
 }
 
+/// Removes the files and folders that `ours` picks by name, in `folder` and at most `depth` folders below it.
+/// `folder` itself and all below it: no link is followed or removed.
+pub fn remove_named(folder: &Path, depth: u32, ours: &dyn Fn(&str, bool) -> bool) -> Result<()> {
+    if is_link(folder) {
+        return Ok(());
+    }
+    for path in entries(folder)? {
+        if is_link(&path) {
+            continue;
+        }
+        let is_dir = path.is_dir();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if ours(&name, is_dir) {
+            if is_dir {
+                fs::remove_dir_all(&path).map_err(at(&path))?;
+            } else {
+                fs::remove_file(&path).map_err(at(&path))?;
+            }
+        } else if is_dir && depth > 0 {
+            remove_named(&path, depth - 1, ours)?;
+        }
+    }
+    Ok(())
+}
+
 /// Renames a folder, or copies it when it goes to another drive. A link in its place is left where it is: the copy
 /// would go through it.
 pub fn move_dir(from: &Path, to: &Path) -> Result<()> {

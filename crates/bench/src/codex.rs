@@ -11,10 +11,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub use log::ending;
+pub use log::{ending, part, session_in};
 
-use crate::agent::{self, ReviewInput};
-use crate::files::{at, entries};
+use crate::agent::{self, ReviewInput, Session};
+use crate::files::{at, entries, remove_named};
+use crate::places::{home, state_dir, testing};
 use crate::{Result, Reviewer, Version};
 
 /// Settings of every session, as `-c`. `--strict-config` refuses one that Codex does not know (any more).
@@ -78,12 +79,6 @@ fn program() -> Result<PathBuf> {
         ],
         "Codex CLI (codex.exe) is not on PATH",
     )
-}
-
-fn home() -> PathBuf {
-    env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .unwrap_or_default()
 }
 
 fn codex_home() -> PathBuf {
@@ -163,7 +158,23 @@ fn without_skills(folders: &[PathBuf]) -> Result<Option<String>> {
     Ok((!off.is_empty()).then(|| format!("skills.config=[{}]", off.join(","))))
 }
 
-fn session(model: &str, effort: &str, work: &Path) -> Result<Command> {
+/// Removes the rollout files of the session, and no other. Tests have a folder of their own.
+pub fn forget(id: &str) -> Result<()> {
+    let home = if testing() {
+        state_dir().join("codex")
+    } else {
+        codex_home()
+    };
+    let ours =
+        |name: &str, is_dir: bool| !is_dir && name.starts_with("rollout-") && name.contains(id);
+    // `sessions/<year>/<month>/<day>/`
+    remove_named(&home.join("sessions"), 3, &ours)?;
+    remove_named(&home.join("archived_sessions"), 0, &ours)
+}
+
+/// What every session gets. `codex exec resume` refuses two of the options, so for it one is said as a setting;
+/// `agents.enabled=false` of `SETTINGS` says the other.
+fn session(model: &str, effort: &str, work: &Path, resume: bool) -> Result<Command> {
     // A stand-in reads no instructions.
     if env::var_os("BENCH_CODEX").is_none()
         && let Some(file) = own_instructions(&codex_home())
@@ -177,7 +188,6 @@ fn session(model: &str, effort: &str, work: &Path) -> Result<Command> {
     command.current_dir(work);
     command.args(["exec", "--json", "--model", model, "--effort", effort]);
     command.args([
-        "--ephemeral",
         "--skip-git-repo-check",
         "--ignore-user-config",
         "--ignore-rules",
@@ -186,9 +196,12 @@ fn session(model: &str, effort: &str, work: &Path) -> Result<Command> {
         "never",
         "--web-search",
         "disabled",
-        "--no-subagents",
-        "--no-read-memories",
     ]);
+    if resume {
+        command.args(["-c", "memories.use_memories=false"]);
+    } else {
+        command.args(["--no-subagents", "--no-read-memories"]);
+    }
     for setting in SETTINGS {
         command.args(["-c", setting]);
     }
@@ -209,13 +222,23 @@ fn session(model: &str, effort: &str, work: &Path) -> Result<Command> {
 
 /// The command of one build, without its input and output. `prompt` is the agent prompt, added to Codex's own
 /// instructions. It has the whole shell of the owner's account and asks nobody.
-pub fn command(version: &Version, work: &Path, prompt: Option<&str>) -> Result<Command> {
-    let mut command = session(&version.model, &version.effort, work)?;
+pub fn command(
+    version: &Version,
+    work: &Path,
+    prompt: Option<&str>,
+    which: &Session,
+) -> Result<Command> {
+    let resume = matches!(which, Session::Resume(_));
+    let mut command = session(&version.model, &version.effort, work, resume)?;
     command.arg("--dangerously-bypass-approvals-and-sandbox");
     if let Some(prompt) = prompt {
         command.args(["-c", &format!("developer_instructions={}", quoted(prompt))]);
     }
     command.env("BLENDER_EXE", agent::blender());
+    // The options of `exec` stand before the subcommand.
+    if let Session::Resume(id) = which {
+        command.args(["resume", id]);
+    }
     // The prompt is on stdin.
     command.arg("-");
     Ok(command)
@@ -224,8 +247,8 @@ pub fn command(version: &Version, work: &Path, prompt: Option<&str>) -> Result<C
 /// The command of one pass of a review: no shell and no way to open a file, the pictures attached, the answer as the
 /// schema says.
 pub fn review_command(reviewer: &Reviewer, work: &Path, input: &ReviewInput) -> Result<Command> {
-    let mut command = session(&reviewer.model, &reviewer.effort, work)?;
-    command.args(["--sandbox", "read-only"]);
+    let mut command = session(&reviewer.model, &reviewer.effort, work, false)?;
+    command.args(["--ephemeral", "--sandbox", "read-only"]);
     for feature in REVIEW_OFF {
         command.args(["--disable", feature]);
     }

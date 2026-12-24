@@ -4,6 +4,7 @@ mod build;
 mod photograph;
 mod recover;
 mod review;
+mod session;
 
 use std::collections::VecDeque;
 use std::fs::{File, TryLockError};
@@ -172,7 +173,7 @@ pub fn start(
     let queue = experiment
         .runs
         .iter()
-        .filter(|r| r.outcome.state == State::Waiting)
+        .filter(|r| r.outcome.state == State::Waiting && !r.outcome.lost)
         .cloned()
         .collect();
     let work = Work {
@@ -228,6 +229,33 @@ pub fn start(
         stop,
         thread: Mutex::new(Some(thread)),
     })
+}
+
+/// Removes what the session of a lost run left, so that the next start builds it: the caller says that it may.
+pub fn forget_lost(store: &Store, id: &str, run: &str) -> Result<()> {
+    check_id(id)?;
+    // Says what is wrong with an experiment that is not there or damaged.
+    store.experiment(id)?;
+    let _held = lock(&store.experiment_dir(id).join(worker::LOCK))
+        .map_err(|e| format!("\"{id}\" cannot be changed while it runs, stop it first: {e}"))?;
+    let experiment = store.experiment(id)?;
+    let run = experiment
+        .runs
+        .iter()
+        .find(|r| r.id == run)
+        .ok_or_else(|| format!("\"{id}\" has no run \"{run}\""))?;
+    if run.outcome.state != State::Waiting || !run.outcome.lost {
+        return Err(format!(
+            "run \"{}\" is not lost: only a lost one is built again",
+            run.id
+        ));
+    }
+    if let Some(version) = experiment.versions.iter().find(|v| v.id == run.version) {
+        session::forget(&version.model, &run.dir);
+    }
+    build::clear_work(&run.dir);
+    build::clear(&run.dir)?;
+    write_json(&run.dir.join("outcome.json"), &Outcome::default())
 }
 
 /// The lock of an experiment. A moment of patience: a look at it by `is_running` holds it for a moment.

@@ -156,6 +156,28 @@ pub fn stop(args: Args) -> Result<Output> {
     }))
 }
 
+/// Builds a lost run anew: one more session, so it says whose.
+pub fn again(args: Args) -> Result<Output> {
+    // A `stop` from now on wins.
+    let asked = SystemTime::now();
+    let id = args.word("the id of the benchmark")?;
+    let run = args.need("run")?;
+    let store = Store::find()?;
+    let found = experiment(&store, id)?;
+    store.build_again(id, run, asked)?;
+    let version = found
+        .runs
+        .iter()
+        .find(|r| r.id == run)
+        .and_then(|r| found.versions.iter().find(|v| v.id == r.version));
+    let (experiment, status) = look(&store, id)?;
+    let mut value = report::summary(&experiment, &status);
+    if let Some(version) = version {
+        value["spends"] = json!(report::spends(std::slice::from_ref(version), 1, None));
+    }
+    Ok(Output::Json(value))
+}
+
 pub fn resume(args: Args) -> Result<Output> {
     // A `stop` from now on wins.
     let asked = SystemTime::now();

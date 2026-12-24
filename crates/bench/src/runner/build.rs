@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use super::session::{self, Fate, How};
 use super::{STOPPED, Work};
+use crate::agent::Session;
 use crate::files::{at, copy_dir, entries, is_link, move_dir};
 use crate::freeze::{frames_dir, is_video, now};
 use crate::process::{Ended, Tree};
@@ -108,16 +110,46 @@ fn remove_under(root: &Path, folder: &Path) {
     }
 }
 
+/// What a run in the queue gets.
+enum Next {
+    Fresh,
+    /// Its session goes on, in the folder that it had.
+    Resume {
+        id: String,
+        folder: PathBuf,
+        used: f64,
+    },
+    Lost(&'static str),
+}
+
+fn next(run: &Run) -> Result<Next> {
+    let Some(note) = session::note(&run.dir)?.filter(|note| !note.spent_nothing()) else {
+        return Ok(Next::Fresh);
+    };
+    let Some(id) = session::id(&run.dir)? else {
+        return Ok(Next::Lost("its id was not saved"));
+    };
+    let folder = noted_work(&run.dir)?.filter(|f| f.is_dir() && check_links(f).is_ok());
+    Ok(match folder {
+        Some(folder) => Next::Resume {
+            id,
+            folder,
+            used: run.outcome.seconds.max(note.used),
+        },
+        None => Next::Lost("its work folder is gone"),
+    })
+}
+
 pub fn build(work: &Work, run: &Run) {
     let provider = work.provider(run);
-    // Its clock starts only once it has a place.
+    // Its clock starts only once it has a place. A cut session stays in the outcome while it waits.
     let waits = |reason: &str| {
         // A failed write stops the runner's new sessions by itself.
         let _ = work.save(
             run,
             &Outcome {
                 reason: reason.into(),
-                ..Outcome::default()
+                ..run.outcome.clone()
             },
         );
     };
@@ -129,93 +161,221 @@ pub fn build(work: &Work, run: &Run) {
             return waits(&reason);
         }
     };
-    // Before `Building` is on disk: what a run in that state holds is of this session, which recovery relies on.
-    if let Err(reason) = clear(&run.dir) {
+    let version = work
+        .experiment
+        .versions
+        .iter()
+        .find(|v| v.id == run.version);
+    let Some(version) = version else {
         work.halt(provider);
-        return waits(&reason);
-    }
+        return waits(&format!("no version {}", run.version));
+    };
+    let next = match next(run) {
+        Ok(next) => next,
+        Err(reason) => {
+            work.halt(provider);
+            return waits(&reason);
+        }
+    };
+    let (resume, folder, used) = match next {
+        Next::Lost(why) => {
+            let mut outcome = run.outcome.clone();
+            session::lose(&run.dir, &mut outcome, why);
+            let _ = work.save(run, &outcome);
+            return;
+        }
+        Next::Resume { id, folder, used } => {
+            // For recovery: the time used is on disk before the next part can be cut.
+            if let Err(reason) = session::write_note(&run.dir, &id, used) {
+                work.halt(provider);
+                return waits(&reason);
+            }
+            (Some(id), folder, used)
+        }
+        Next::Fresh => {
+            // Before `Building` is on disk: what a run in that state holds is of this session, which recovery
+            // relies on.
+            if let Err(reason) = clear(&run.dir) {
+                work.halt(provider);
+                return waits(&reason);
+            }
+            (None, new_work(), 0.0)
+        }
+    };
     let mut outcome = Outcome {
         state: State::Building,
-        started: Some(now()),
+        // As if it had run without a break, so that what counts from it shows the time used.
+        started: Some(now().saturating_sub(used as u64)),
+        resumed: resume.as_ref().map_or(0, |_| run.outcome.resumed + 1),
         ..Outcome::default()
     };
     // Without this on disk a session could be paid for twice.
     if work.save(run, &outcome).is_err() {
         return;
     }
-    let folder = new_work();
-    let mut verdict = attempt(work, run, &folder, &mut outcome).unwrap_or_else(Verdict::Halt);
-    let ended = match &verdict {
-        Verdict::Completed => Some(String::new()),
-        Verdict::Failed(reason) => Some(reason.clone()),
-        // A stop by the user is no reason to hold back other builds; `stop` does that.
-        Verdict::Halt(_) => {
-            if !work.stopped() {
-                work.halt(provider);
-            }
-            None
-        }
-    };
-    let paid = ended.is_some();
-    if let Some(reason) = ended {
-        // From here on a crash finishes this run and does not build it again.
-        let _ = work.save(
-            run,
-            &Outcome {
-                reason,
-                ..outcome.clone()
-            },
-        );
-    }
-    // Files that did not get into the run would look like files the model did not write.
-    if let Err(e) = collect(&folder, &run.dir) {
-        if paid {
-            // Left `Building`: the next start moves the files and finishes it.
+    let mut how = How::NotStarted;
+    let verdict = attempt(
+        work,
+        run,
+        version,
+        &folder,
+        resume.as_deref(),
+        used,
+        &mut outcome,
+        &mut how,
+    );
+    let verdict = match verdict {
+        Ok(verdict) => verdict,
+        Err(reason) if how == How::NotStarted => Verdict::Halt(reason),
+        // It ran, and how it ended cannot be read: left `Building`, so that the next start looks again.
+        Err(e) => {
             work.halt(provider);
             return eprintln!("run \"{}\": {e}", run.id);
         }
-        verdict = Verdict::Halt(e);
+    };
+    let failed = match verdict {
+        Verdict::Completed => None,
+        Verdict::Failed(reason) => Some(reason),
+        Verdict::Halt(reason) => {
+            // A stop by the user is no reason to hold back other builds; `stop` does that.
+            if !work.stopped() {
+                work.halt(provider);
+            }
+            let fate = match how {
+                // The session that was to go on is as it was.
+                How::NotStarted if resume.is_some() => {
+                    outcome.seconds = used;
+                    outcome.resumed = run.outcome.resumed;
+                    Ok(Fate::Resume)
+                }
+                _ => session::fate(&version.model, &run.dir, how),
+            };
+            match fate {
+                // Its work folder stays where it is, for the session.
+                Ok(Fate::Resume) => {
+                    outcome = Outcome {
+                        reason,
+                        started: outcome.started,
+                        seconds: outcome.seconds,
+                        resumed: outcome.resumed,
+                        ..Outcome::default()
+                    };
+                }
+                Ok(Fate::Fresh) => {
+                    session::forget(&version.model, &run.dir);
+                    let noted = session::note_nothing_spent(&run.dir);
+                    if let Err(e) = noted.and_then(|()| collect(&folder, &run.dir)) {
+                        eprintln!("run \"{}\": {e}", run.id);
+                    }
+                    outcome = Outcome {
+                        reason,
+                        ..Outcome::default()
+                    };
+                }
+                Ok(Fate::Lost(why)) => session::lose(&run.dir, &mut outcome, why),
+                // Left `Building`: the next start looks again.
+                Err(e) => return eprintln!("run \"{}\": {e}", run.id),
+            }
+            let _ = work.save_end(run, &outcome);
+            return;
+        }
+    };
+    // From here on a crash finishes this run and does not build it again.
+    let _ = work.save(
+        run,
+        &Outcome {
+            reason: failed.clone().unwrap_or_default(),
+            ..outcome.clone()
+        },
+    );
+    // Files that did not get into the run would look like files the model did not write.
+    if let Err(e) = collect(&folder, &run.dir) {
+        // Left `Building`: the next start moves the files and finishes it.
+        work.halt(provider);
+        return eprintln!("run \"{}\": {e}", run.id);
     }
-    settle(&mut outcome, verdict, &run.dir);
-    let _ = work.save_end(run, &outcome);
+    settle(&mut outcome, failed, &run.dir);
+    if work.save_end(run, &outcome).is_ok() {
+        session::forget(&version.model, &run.dir);
+    }
 }
 
-/// The state of a run whose session ended so, with its files in the run.
-pub fn settle(outcome: &mut Outcome, verdict: Verdict, run: &Path) {
-    match verdict {
-        Verdict::Completed => match check_files(&run.join("out")) {
-            Ok(()) => outcome.state = State::Built,
-            Err(reason) => (outcome.state, outcome.reason) = (State::Failed, reason),
-        },
-        Verdict::Failed(reason) => (outcome.state, outcome.reason) = (State::Failed, reason),
-        Verdict::Halt(reason) => {
-            *outcome = Outcome {
-                reason,
-                ..Outcome::default()
+/// The state of a run whose session ended, with its files in the run. `failed` is why, if it was the model's fault.
+pub fn settle(outcome: &mut Outcome, failed: Option<String>, run: &Path) {
+    match failed.map_or_else(|| check_files(&run.join("out")), Err) {
+        Ok(()) => outcome.state = State::Built,
+        Err(reason) => (outcome.state, outcome.reason) = (State::Failed, reason),
+    }
+}
+
+/// The numbers of all parts of the run's session, each counted once.
+pub fn numbers(
+    model: &str,
+    run: &Path,
+    folder: Option<&Path>,
+    outcome: &mut Outcome,
+) -> Result<()> {
+    let logs = session::logs(run)?;
+    (outcome.model_seconds, outcome.cost_usd, outcome.turns) = agent::totals(model, &logs)?;
+    if let Some(folder) = folder {
+        outcome.outside = opened_outside(&logs.join("\n"), folder);
+    }
+    Ok(())
+}
+
+/// Sets the work folder up and runs the agent in it, or lets the session `resume` go on there. An error is the app's
+/// fault, never the model's.
+#[allow(clippy::too_many_arguments)]
+fn attempt(
+    work: &Work,
+    run: &Run,
+    version: &Version,
+    folder: &Path,
+    resume: Option<&str>,
+    used: f64,
+    outcome: &mut Outcome,
+    how: &mut How,
+) -> Result<Verdict> {
+    let experiment = &work.experiment;
+    let provider = provider_of(&version.model)?;
+    let limit = Duration::from_secs(u64::from(experiment.case.minutes) * 60);
+    let left = limit.saturating_sub(Duration::from_secs_f64(used));
+    if left.is_zero() {
+        outcome.seconds = used;
+        numbers(&version.model, &run.dir, Some(folder), outcome)?;
+        return Ok(Verdict::Failed("Out of time".into()));
+    }
+    let (prompt_file, text, agent_prompt) = match resume {
+        None => {
+            fs::create_dir_all(folder).map_err(at(folder))?;
+            note_work(&run.dir, folder)?;
+            let agent_prompt = fill(work, version, provider, folder)?;
+            let text = prompt::build(&experiment.case, &experiment.case_dir, &agent::blender())?;
+            (run.dir.join("prompt.md"), text, agent_prompt)
+        }
+        Some(_) => (
+            run.dir.join("resume.md"),
+            session::PROMPT.into(),
+            agent_prompt(work, version)?,
+        ),
+    };
+    fs::write(&prompt_file, text).map_err(at(&prompt_file))?;
+    let log_file = run.dir.join(session::LOG);
+    let error_file = run.dir.join(session::ERRORS);
+    let new_id = agent::new_session_id();
+    let session = resume.map_or(Session::New(&new_id), Session::Resume);
+    let mut command = agent::build_command(version, folder, agent_prompt.as_deref(), &session)?;
+    match resume {
+        Some(_) => session::put_aside(&run.dir)?,
+        // The id is on disk before the session can spend anything; Codex says its own in its log.
+        None => {
+            let id = match provider {
+                Provider::Claude => new_id.as_str(),
+                Provider::OpenAi => "",
             };
+            session::write_note(&run.dir, id, 0.0)?;
         }
     }
-}
-
-/// Sets the work folder up and runs the agent in it. An error is the app's fault, never the model's.
-fn attempt(work: &Work, run: &Run, folder: &Path, outcome: &mut Outcome) -> Result<Verdict> {
-    let experiment = &work.experiment;
-    let version = experiment
-        .versions
-        .iter()
-        .find(|v| v.id == run.version)
-        .ok_or_else(|| format!("no version {}", run.version))?;
-    fs::create_dir_all(folder).map_err(at(folder))?;
-    note_work(&run.dir, folder)?;
-    let provider = provider_of(&version.model)?;
-    let agent_prompt = fill(work, version, provider, folder)?;
-
-    let prompt_file = run.dir.join("prompt.md");
-    let text = prompt::build(&experiment.case, &experiment.case_dir, &agent::blender())?;
-    fs::write(&prompt_file, text).map_err(at(&prompt_file))?;
-    let log_file = run.dir.join("log.jsonl");
-    let error_file = run.dir.join("stderr.log");
-    let mut command = agent::build_command(version, folder, agent_prompt.as_deref())?;
     command
         .stdin(Stdio::from(
             File::open(&prompt_file).map_err(at(&prompt_file))?,
@@ -232,24 +392,31 @@ fn attempt(work: &Work, run: &Run, folder: &Path, outcome: &mut Outcome) -> Resu
     if work.halted(provider) {
         return Ok(Verdict::Halt(String::new()));
     }
-    let limit = Duration::from_secs(u64::from(experiment.case.minutes) * 60);
     let program = provider.program();
     let tree = Tree::spawn(&mut command).map_err(|e| format!("{program} did not start: {e}"))?;
+    *how = How::Crashed;
     let (ended, ran) = tree
-        .wait(limit, &work.stop)
+        .wait(left, &work.stop)
         .map_err(|e| format!("{program}: {e}"))?;
+    *how = match ended {
+        Ended::Stopped => How::Stopped,
+        _ => How::Exited,
+    };
 
-    outcome.seconds = ran.as_secs_f64();
-    let log = read_lossy(&log_file);
-    let ending = agent::ending(&version.model, &log, &read_lossy(&error_file))?;
-    outcome.model_seconds = ending.model_seconds;
-    outcome.cost_usd = ending.cost_usd;
-    outcome.turns = ending.turns;
-    outcome.outside = opened_outside(&log, folder);
+    outcome.seconds = used + ran.as_secs_f64();
+    numbers(&version.model, &run.dir, Some(folder), outcome)?;
+    let ending = agent::ending(
+        &version.model,
+        &session::read(&log_file)?,
+        &read_lossy(&error_file),
+    )?;
     Ok(match ended {
-        Ended::Stopped => Verdict::Halt("Stopped".into()),
+        // A stop that came after the session's own end changes nothing.
+        Ended::Stopped if matches!(ending.verdict, Verdict::Halt(_)) => {
+            Verdict::Halt("Stopped".into())
+        }
         Ended::TimedOut => Verdict::Failed("Out of time".into()),
-        Ended::Exit(_) => ending.verdict,
+        _ => ending.verdict,
     })
 }
 
@@ -267,14 +434,15 @@ pub fn opened_outside(log: &str, folder: &Path) -> Vec<String> {
 }
 
 /// Removes what an earlier try left.
-fn clear(run: &Path) -> Result<()> {
+pub fn clear(run: &Path) -> Result<()> {
     for name in ["out", "work", "shots"] {
         let folder = run.join(name);
         if folder.exists() {
             fs::remove_dir_all(&folder).map_err(at(&folder))?;
         }
     }
-    for name in ["log.jsonl", "stderr.log", "photograph.log"] {
+    session::clear(run)?;
+    for name in ["prompt.md", "resume.md", WORK_NOTE, "photograph.log"] {
         let file = run.join(name);
         if file.exists() {
             fs::remove_file(&file).map_err(at(&file))?;
@@ -301,18 +469,23 @@ fn fill(
             }
         }
     }
-    let frozen = work
-        .store
+    let skills = frozen(work, version).join("skills");
+    if skills.is_dir() {
+        copy_dir(&skills, &folder.join(agent::skills_dir(provider)))?;
+    }
+    agent_prompt(work, version)
+}
+
+/// Where the skills and the agent prompt of the version are frozen.
+fn frozen(work: &Work, version: &Version) -> PathBuf {
+    work.store
         .experiment_dir(&work.experiment.id)
         .join("versions")
-        .join(&version.id);
-    if frozen.join("skills").is_dir() {
-        copy_dir(
-            &frozen.join("skills"),
-            &folder.join(agent::skills_dir(provider)),
-        )?;
-    }
-    let file = frozen.join("agent.md");
+        .join(&version.id)
+}
+
+fn agent_prompt(work: &Work, version: &Version) -> Result<Option<String>> {
+    let file = frozen(work, version).join("agent.md");
     if !file.is_file() {
         return Ok(None);
     }

@@ -19,6 +19,7 @@ experiments/<id>/                          not tracked
   case/                                    frozen copy of the case
   versions/<id>/version.json, skills/, agent.md     frozen; no skills or agent.md for `none`
   runs/<version>-<n>/outcome.json, prompt.md, log.jsonl, stderr.log, photograph.log, work.txt,
+                     session.txt, resume.md, log.<n>.jsonl and stderr.<n>.log (earlier parts of a resumed build),
                      out/, work/ (what else the build left), shots/<view>.png, shots/turn/00.png to 35.png
   judgement.json         the owner's ranking and notes; judgement.lock: one write at a time
   reviews/review-<n>/review.json, work.txt, pass-<p>.json (run, letter, marks, note),
@@ -126,8 +127,9 @@ other field. `agent.rs` is the one `match` between them. `providers::MODELS` is 
 
 `codex exec --json` (`codex.rs`), for Codex CLI 0.180.0.
 
-- Nothing of the owner's: `--ignore-user-config`, `--ignore-rules`, `--ephemeral`, and no project docs or folders above
-  the work folder. The owner's skills in `~/.agents/skills` and `~/.codex/skills` and the PC's in
+- Nothing of the owner's: `--ignore-user-config`, `--ignore-rules`, and no project docs or folders above
+  the work folder. A review is also `--ephemeral`; a build's session is kept, to be gone on with, and `resume` refuses
+  `--no-subagents` and `--no-read-memories`, so there the two are said as settings. The owner's skills in `~/.agents/skills` and `~/.codex/skills` and the PC's in
   `%ProgramData%\OpenAI\Codex\skills` are switched off by path, the bundled ones by a setting. They are looked for as
   Codex does: 6 folders deep, through links, not in hidden folders, 2000 folders per root; a folder that cannot be read
   refuses the session.
@@ -161,7 +163,7 @@ The log says it: for Claude Code its last `result` line (`result.rs`), for Codex
 - The model's fault (context or turn limit, refusal, output limit): `Failed`.
 - All else, usage limit, network, sign-in, API, a model the account or program does not have, an unknown error or no
   result: `Waiting` with a reason that names the program, and no other build of that program starts. Those of the other
-  go on. A stop by the user also goes back to `Waiting`.
+  go on. A stop by the user also goes back to `Waiting`. Both keep the session, to be gone on with (below).
 
 A session is paid for once:
 
@@ -169,10 +171,38 @@ A session is paid for once:
   program starts; those at work go on.
 - As soon as a session has ended, its numbers are saved, still as `Building`; then its files move into the run.
 - The next start finishes a `Building` run whose session ended (saved numbers, or an end in the log): it moves the
-  files and saves `Built` or `Failed`. If they cannot be moved, it says why and starts nothing. Only a session that was
-  cut, or ended as `Waiting` does, is built again.
+  files and saves `Built` or `Failed`. If they cannot be moved, it says why and starts nothing.
 - A run without `outcome.json` but with files of a session is finished the same way. If its log shows no end, the start
   refuses and deletes nothing.
+
+A build whose session did not end (a stop, a crash, power loss, a usage limit, a sign-in or network halt) goes on in
+that session (`runner/session.rs`):
+
+- `session.txt` holds the session's id and the seconds used before the last part. Claude Code is given the id
+  (`--session-id`), written there before the program starts. Codex makes its own and says it in `thread.started`,
+  before its first request, so the log holds it.
+- The work folder stays where it is until the build ended. The next part is `claude -p --resume <id>` or
+  `codex exec ... resume <id> -` with the same options, and a short prompt that only says that it was interrupted
+  (`resume.md`). The logs of earlier parts are kept as `log.<n>.jsonl` and `stderr.<n>.log`; only the current one says
+  how the build ended.
+- `seconds` adds up the parts, and a part gets what is left of the case's minutes; with nothing left the run is
+  `Failed`, "Out of time". After a crash the cut part counts up to the last write of its log. `resumed` counts the parts
+  after the first.
+- A run is built afresh only when its log shows that nothing was spent: the program did not start, or it ended with an
+  error at its first request.
+- A cut session that cannot be gone on with (no id, no work folder, the program knows no such session, or a run from
+  before sessions were kept) is `waiting` with `lost`. No start touches it: only `Store::build_again`
+  (`bbench again`) removes what it left and builds it anew.
+- When a build ended, or is built again, the program's transcript of that one session is deleted: the files under
+  `projects/` of `CLAUDE_CONFIG_DIR` (`~/.claude`), and the rollouts under `sessions/` and `archived_sessions/` of
+  `CODEX_HOME` (`~/.codex`), that have the id in their name. Stand-ins have these folders under `BENCH_STATE_DIR`. What
+  else the programs note about a session stays: Claude Code's `file-history/`, `tasks/` and `session-env/`, Codex's
+  databases (id, folder, first prompt) and `session_index.jsonl`.
+
+The numbers of a build that was gone on with are of all its parts, each counted once. Both programs report cost as a
+running total of the session. Claude Code saves that total only when it ends by itself, so after a part that was killed
+(stop, crash) its cost, turns and model seconds are unknown (0). Not seen in a real run yet: what `num_turns` and
+`duration_api_ms` count in a resumed Claude Code session (taken to be of the part, and of the whole session).
 
 `outside` lists absolute paths in the tool calls (of Codex: its commands, without the shell that runs them, and its file
 changes) that are not in the work folder, Blender's folder, Windows, or a temp file of the run, after `..` is resolved.

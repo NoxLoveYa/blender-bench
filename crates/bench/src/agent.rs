@@ -3,13 +3,14 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::places::testing;
 use crate::providers::provider_of;
 use crate::result::Verdict;
-use crate::{Provider, Result, Reviewer, Version, claude, codex};
+use crate::{Provider, Result, Reviewer, Version, claude, codex, result};
 
 const BLENDER: &str = r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe";
 
@@ -132,11 +133,128 @@ pub fn skills_dir(provider: Provider) -> &'static str {
     }
 }
 
+/// Which session a build's command is for.
+pub enum Session<'a> {
+    /// A new one. Claude Code takes this id; Codex makes its own and says it in its log.
+    New(&'a str),
+    /// One that was cut off.
+    Resume(&'a str),
+}
+
 /// The command of one build, without its input and output. `agent` is the agent prompt to add.
-pub fn build_command(version: &Version, work: &Path, agent: Option<&str>) -> Result<Command> {
+pub fn build_command(
+    version: &Version,
+    work: &Path,
+    agent: Option<&str>,
+    session: &Session,
+) -> Result<Command> {
     match provider_of(&version.model)? {
-        Provider::Claude => claude::command(version, work, agent),
-        Provider::OpenAi => codex::command(version, work, agent),
+        Provider::Claude => claude::command(version, work, agent, session),
+        Provider::OpenAi => codex::command(version, work, agent, session),
+    }
+}
+
+/// A random UUID (version 4).
+pub fn new_session_id() -> String {
+    let random = || u128::from(RandomState::new().build_hasher().finish());
+    let bits = random() << 64 | random();
+    let bits = bits & !(0xf << 76) & !(0x3 << 62) | (0x4 << 76) | (0x2 << 62);
+    let hex = format!("{bits:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// A whole UUID. Only such an id goes on a command line or picks files to delete.
+pub fn is_session_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(at, byte)| match at {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+/// The id that Codex gave its session, as its log says.
+pub fn session_in(log: &str) -> Option<String> {
+    codex::session_in(log).filter(|id| is_session_id(id))
+}
+
+/// What one log of a build tells about what it spent.
+pub struct Part {
+    /// The model did something, so something was spent.
+    pub worked: bool,
+    /// The session ended with an error of its own: without `worked`, at its first request.
+    pub refused: bool,
+    /// No session began.
+    pub silent: bool,
+}
+
+pub fn part(model: &str, log: &str) -> Result<Part> {
+    Ok(match provider_of(model)? {
+        Provider::Claude => claude::part(log),
+        Provider::OpenAi => codex::part(log),
+    })
+}
+
+/// Whether the program said that it has no session of the id it was to go on with.
+pub fn knows_no_session(model: &str, log: &str, stderr: &str) -> Result<bool> {
+    let said = match provider_of(model)? {
+        Provider::Claude => "No conversation found with session ID",
+        Provider::OpenAi => "no rollout found for thread id",
+    };
+    Ok(log.contains(said) || stderr.contains(said))
+}
+
+/// Model seconds, cost and turns of a build over the logs of all its parts, each counted once. 0 is unknown.
+pub fn totals(model: &str, logs: &[String]) -> Result<(f64, f64, u32)> {
+    let numbers =
+        |log: &str| ending(model, log, "").map(|e| (e.model_seconds, e.cost_usd, e.turns));
+    if let [only] = logs {
+        return numbers(only);
+    }
+    let mut worked = Vec::new();
+    for log in logs {
+        if part(model, log)?.worked {
+            worked.push(log);
+        }
+    }
+    let Some(last) = worked.last() else {
+        return Ok((0.0, 0.0, 0));
+    };
+    // Both programs report a running total of the whole session, so only the last one counts.
+    let (model_seconds, cost_usd, _) = numbers(last)?;
+    let (counted, complete) = match provider_of(model)? {
+        // Codex's steps are in the logs, and its total holds also those of a part that was killed.
+        Provider::OpenAi => (logs.iter().collect(), true),
+        // Claude Code saves its total only when it ends by itself: what a killed part spent is in no later one.
+        Provider::Claude => {
+            let complete = worked.iter().all(|log| result::last(log).is_some());
+            (worked, complete)
+        }
+    };
+    if !complete {
+        return Ok((0.0, 0.0, 0));
+    }
+    let mut turns = 0;
+    for log in counted {
+        turns += numbers(log)?.2;
+    }
+    Ok((model_seconds, cost_usd, turns))
+}
+
+/// Removes the program's own record of the session, and nothing else.
+pub fn forget_session(model: &str, id: &str) -> Result<()> {
+    if !is_session_id(id) {
+        return Err(format!("\"{id}\" is not a session id"));
+    }
+    match provider_of(model)? {
+        Provider::Claude => claude::forget(id),
+        Provider::OpenAi => codex::forget(id),
     }
 }
 

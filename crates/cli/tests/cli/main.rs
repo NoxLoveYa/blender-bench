@@ -5,6 +5,7 @@
 
 mod control;
 mod recovery;
+mod resume;
 mod reviews;
 
 use std::ffi::c_void;
@@ -78,6 +79,7 @@ fn run_tests(filter: Option<&String>) {
         .into_iter()
         .chain(control::TESTS.iter().copied())
         .chain(recovery::TESTS.iter().copied())
+        .chain(resume::TESTS.iter().copied())
         .chain(reviews::TESTS.iter().copied())
         .filter(|(name, _)| filter.is_none_or(|f| name.contains(f.as_str())))
         .collect();
@@ -125,7 +127,9 @@ fn counted(kind: &str, work: impl FnOnce()) {
     let marker = stub.join(format!("{kind}-{id}"));
     fs::write(&marker, "").unwrap();
     let at_once = count(&stub, &format!("{kind}-"));
-    fs::write(stub.join(format!("seen-{kind}-{id}")), at_once.to_string()).unwrap();
+    // With the time: Windows gives the id of a process that ended to a later one.
+    let seen = format!("seen-{kind}-{id}-{}", nanos());
+    fs::write(stub.join(seen), at_once.to_string()).unwrap();
     work();
     fs::remove_file(marker).unwrap();
 }
@@ -134,7 +138,36 @@ const USAGE_LIMIT: &str = r#"{"type":"result","subtype":"success","is_error":tru
 
 const REFUSAL: &str = r#"{"type":"result","subtype":"success","is_error":true,"stop_reason":"refusal","result":"I will not score these."}"#;
 
-/// The model `claude-limit` hits its usage limit, `claude-kaput` fails; all others deliver.
+fn nanos() -> u128 {
+    let since = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+    since.as_nanos()
+}
+
+/// Keeps what a build was started with as `call-<time>-<pid>`, so that their names are in their order.
+fn keep_call(stub: &Path, args: &[String]) {
+    let mut prompt = String::new();
+    std::io::stdin().read_to_string(&mut prompt).unwrap();
+    let cwd = std::env::current_dir().unwrap();
+    let call = serde_json::json!({ "args": args, "cwd": cwd, "prompt": prompt });
+    let name = format!("call-{}-{}", nanos(), std::process::id());
+    fs::write(stub.join(name), call.to_string()).unwrap();
+}
+
+/// What a real program keeps of a session, here under the test's state folder. One that is to go on and is not there
+/// is refused with `no`.
+fn keep_transcript(file: &str, goes_on: bool, no: &str) {
+    let state = PathBuf::from(std::env::var_os("BENCH_STATE_DIR").unwrap());
+    let file = state.join(file);
+    if goes_on && !file.is_file() {
+        eprintln!("{no}");
+        std::process::exit(1);
+    }
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "").unwrap();
+}
+
+/// The model `claude-limit` hits its usage limit, `claude-kaput` fails; all others deliver. With `limit-first` in the
+/// stub folder the next build hits the limit at its first request, with `limit-mid` after some work.
 fn stand_in_claude(args: &[String]) {
     let stub = PathBuf::from(std::env::var_os("BENCH_STUB_DIR").unwrap());
     if let Some(schema) = args.iter().position(|a| a == "--json-schema") {
@@ -147,6 +180,30 @@ fn stand_in_claude(args: &[String]) {
     if args.iter().any(|a| a == "claude-kaput") {
         println!(
             r#"{{"type":"result","subtype":"error_max_turns","is_error":true,"terminal_reason":"max_turns"}}"#
+        );
+        return;
+    }
+    keep_call(&stub, args);
+    let value = |name: &str| args.iter().position(|a| a == name).map(|i| &args[i + 1]);
+    let resumed = value("--resume");
+    let id = resumed.or_else(|| value("--session-id"));
+    let id = id.cloned().unwrap_or_default();
+    keep_transcript(
+        &format!("claude/projects/work/{id}.jsonl"),
+        resumed.is_some(),
+        &format!("No conversation found with session ID: {id}"),
+    );
+    keep_transcript(&format!("claude/projects/work/{id}/tool.txt"), false, "");
+    println!(r#"{{"type":"system","subtype":"init"}}"#);
+    // Each only once.
+    if fs::remove_file(stub.join("limit-first")).is_ok() {
+        println!("{USAGE_LIMIT}");
+        return;
+    }
+    println!(r#"{{"type":"assistant","message":{{"model":"claude-a","content":[]}}}}"#);
+    if fs::remove_file(stub.join("limit-mid")).is_ok() {
+        println!(
+            r#"{{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"You've hit your limit","duration_api_ms":400,"total_cost_usd":0.2,"num_turns":2}}"#
         );
         return;
     }
@@ -187,13 +244,30 @@ fn stand_in_codex(args: &[String]) {
         );
         return;
     }
+    keep_call(&stub, args);
+    let resumed = args
+        .iter()
+        .position(|a| a == "resume")
+        .map(|i| &args[i + 1]);
+    let id = resumed.cloned().unwrap_or_else(|| {
+        format!(
+            "00000000-0000-7000-8000-{:012x}",
+            nanos() & 0xffff_ffff_ffff
+        )
+    });
+    keep_transcript(
+        &format!("codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-{id}.jsonl"),
+        resumed.is_some(),
+        &format!("Error: thread/resume: no rollout found for thread id {id}"),
+    );
+    println!(r#"{{"type":"thread.started","thread_id":"{id}"}}"#);
+    println!(
+        r#"{{"type":"item.completed","item":{{"id":"0","type":"command_execution","command":"ls","exit_code":0}}}}"#
+    );
     fs::write("args.txt", args.join("\n")).unwrap();
     let skill = fs::read_to_string(".agents/skills/hub/SKILL.md").unwrap_or_default();
     fs::write("skill.txt", skill).unwrap();
     deliver(&stub);
-    println!(
-        r#"{{"type":"item.completed","item":{{"id":"0","type":"command_execution","command":"ls","exit_code":0}}}}"#
-    );
     println!("{CODEX_END}");
 }
 
@@ -1160,7 +1234,6 @@ fn a_mixed_benchmark_runs_each_model_in_its_own_program() {
     let args = format!("\n{}\n", text("args.txt"));
     for option in [
         "exec\n--json\n--model\ngpt-6.3-astra\n--effort\nhigh",
-        "--ephemeral",
         "--ignore-user-config",
         "--ignore-rules",
         "--strict-config",
@@ -1185,6 +1258,8 @@ fn a_mixed_benchmark_runs_each_model_in_its_own_program() {
         assert!(args.contains(&format!("\n{option}\n")), "{option}: {args}");
     }
     assert!(!args.contains("shell_tool"), "{args}");
+    // A build's session is kept, to be gone on with.
+    assert!(!args.contains("--ephemeral"), "{args}");
 
     let review = &shown["reviews"][0];
     assert_eq!(review["state"], "done", "{review}");
@@ -1207,6 +1282,7 @@ fn a_mixed_benchmark_runs_each_model_in_its_own_program() {
         let prompt = fs::read_to_string(bench.stub().join(format!("prompt-{n}"))).unwrap();
         let args = fs::read_to_string(bench.stub().join(format!("args-{n}"))).unwrap();
         for option in [
+            "--ephemeral",
             "--sandbox\nread-only",
             "--disable\nshell_tool",
             "--disable\nunified_exec",
