@@ -63,7 +63,8 @@ one experiment, which runs a `Runner` to its end. It returns when the worker has
 - A session is started only after a look at `stop` under `stop.lock` (`Work::launch`), which `stop` holds to write it.
 - The answer is a `start-*` note that the starter makes empty. The worker claims it before it changes anything, by
   renaming it to `*.claim`, then fills it and renames it to `*.answer`. After 60 s the starter deletes a note that is
-  not claimed: the one who comes first wins (both under `stop.lock`). A claimed one it waits for as long as the worker
+  not claimed: the one who comes first wins (both under `stop.lock`). A worker claims no note older than that, so one
+  that the starter could not delete starts nothing either. A claimed one it waits for as long as the worker
   lives. An answer that is there and cannot be read for 5 s more is given up: then it is unknown whether it started. A
   worker works only once its answer is there (`ready` of `runner::start`), so "did not start" means that nothing is
   spent. It also ends without work when its starter is gone, a later `stop` is there, or its review was removed.

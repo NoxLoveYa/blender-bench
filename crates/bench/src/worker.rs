@@ -364,6 +364,11 @@ fn claimed(note: &Path) -> PathBuf {
 /// back, as a removal and a renaming of one file could else both succeed.
 fn claim(folder: &Path, note: &Path) -> Result<()> {
     let _guard = lock_stop(folder)?;
+    // The starter gives up only later than this, also on a note that it cannot take back.
+    let made = fs::metadata(note).and_then(|m| m.modified());
+    if made.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > ANSWER)) {
+        return Err("its starter no longer waits for it".into());
+    }
     patiently(|| fs::rename(note, claimed(note)))
         .map_err(|e| format!("its starter no longer waits for it: {}", at(note)(e)))
 }
@@ -688,6 +693,22 @@ mod tests {
             let said = said(unresolved, Ok(Some(gone)));
             assert!(said.starts_with("No review"), "{said}");
         }
+    }
+
+    #[test]
+    fn a_worker_that_comes_too_late_claims_nothing() {
+        let folder = env::temp_dir().join(format!("bench-late-{}", process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let note = folder.join("start-1-1");
+        let made = |ago| {
+            let file = File::create(&note).unwrap();
+            file.set_modified(SystemTime::now() - ago).unwrap();
+        };
+        made(ANSWER + UNREADABLE);
+        assert!(claim(&folder, &note).is_err() && !claimed(&note).exists());
+        made(ANSWER / 2);
+        claim(&folder, &note).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
