@@ -22,3 +22,5 @@ AI agents use `bbench`, which does the same without a window. `powershell -Execu
 tools\build.ps1` puts it in `bin\`. Guide: `docs/AGENT-GUIDE.md`; a skill to give agents: `skill/blender-bench/`.
 
 How it works: `docs/ARCHITECTURE.md`.
+
+Licence: Apache-2.0 (`LICENSE`). The kettle reference pictures are CC0: `cases/kettle/SOURCE.md`.
