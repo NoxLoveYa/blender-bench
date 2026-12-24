@@ -1,12 +1,20 @@
 //! The owner's blind ranking and notes: `experiments/<id>/judgement.json`.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::figures::Counts;
-use crate::files::read_json;
+use crate::files::{at, read_json, write_json};
+use crate::freeze::now;
+use crate::letters::shuffled;
+use crate::store::check_id;
 use crate::{Experiment, Judgement, Result, State, Store};
 
 const FILE: &str = "judgement.json";
+const STALE: &str = "The notes of this benchmark were saved elsewhere, such as in another window, since you read \
+                     them. Nothing was saved: read them again and repeat your change.";
 
 impl Experiment {
     /// Whether nobody is to be told who made which result: it waits for the owner's blind ranking, all pictures are
@@ -39,18 +47,348 @@ pub fn read(experiment: &Path) -> Result<Option<Judgement>> {
     file.is_file().then(|| read_json(&file)).transpose()
 }
 
+/// A finished experiment as it is while no other process writes its judgement; that lasts as long as the file.
+fn opened(store: &Store, id: &str) -> Result<(File, PathBuf, Experiment)> {
+    check_id(id)?;
+    let folder = store.experiment_dir(id);
+    if !folder.join("experiment.json").is_file() {
+        return Err(format!("there is no benchmark \"{id}\""));
+    }
+    let path = folder.join("judgement.lock");
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(at(&path))?;
+    lock.lock().map_err(at(&path))?;
+    let experiment = store.experiment(id)?;
+    if !Counts::of(&experiment).is_finished() {
+        return Err(format!(
+            "\"{id}\" is not finished: a ranking needs all its pictures"
+        ));
+    }
+    Ok((lock, folder, experiment))
+}
+
+/// The stored one, else a new one with its letters drawn.
+fn draft(experiment: &Experiment) -> Judgement {
+    experiment.judgement.clone().unwrap_or_else(|| {
+        let with_pictures = experiment
+            .runs
+            .iter()
+            .filter(|r| r.outcome.state == State::Done);
+        Judgement {
+            labels: shuffled(with_pictures.map(|r| r.id.clone()).collect()),
+            ..Judgement::default()
+        }
+    })
+}
+
+fn write(folder: &Path, mut judgement: Judgement) -> Result<Judgement> {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    // Greater than before also within one millisecond, or with a clock that went back.
+    judgement.changed = millis.max(judgement.changed + 1);
+    write_json(&folder.join(FILE), &judgement)?;
+    Ok(judgement)
+}
+
+/// Each name is one of `known`, and none comes twice.
+fn check_names<'a>(
+    what: &str,
+    names: impl IntoIterator<Item = &'a String>,
+    known: &HashSet<&String>,
+) -> Result<()> {
+    let mut seen = HashSet::new();
+    for name in names {
+        if !known.contains(name) {
+            return Err(format!("\"{name}\" is not {what}"));
+        }
+        if !seen.insert(name) {
+            return Err(format!("\"{name}\" is named twice"));
+        }
+    }
+    Ok(())
+}
+
+/// What may be written over the stored one: `given`, with what only the store sets as it is stored.
+fn checked(experiment: &Experiment, given: &Judgement) -> Result<Judgement> {
+    let Some(stored) = &experiment.judgement else {
+        return Err("there is no draft to save over: read it with `judge` first".into());
+    };
+    if stored.changed > given.changed {
+        return Err(STALE.into());
+    }
+    if given.labels != stored.labels {
+        return Err("the letters of the results cannot change".into());
+    }
+    if stored.ranked.is_some() && given.order != stored.order {
+        return Err("the ranking is submitted: its order cannot change".into());
+    }
+    if given.order.iter().any(Vec::is_empty) {
+        return Err("a place of the order has no result".into());
+    }
+    check_names(
+        "a result with pictures",
+        given.order.iter().flatten(),
+        &stored.labels.iter().collect(),
+    )?;
+    check_names(
+        "a run of this benchmark",
+        given.runs.iter().map(|n| &n.run),
+        &experiment.runs.iter().map(|r| &r.id).collect(),
+    )?;
+    check_names(
+        "a version of this benchmark",
+        given.versions.iter().map(|n| &n.version),
+        &experiment.versions.iter().map(|v| &v.id).collect(),
+    )?;
+    Ok(Judgement {
+        ranked: stored.ranked,
+        blind: stored.blind,
+        skipped: stored.skipped,
+        changed: stored.changed,
+        ..given.clone()
+    })
+}
+
 pub fn judge(store: &Store, id: &str) -> Result<Judgement> {
-    todo!()
+    let (_lock, folder, experiment) = opened(store, id)?;
+    match experiment.judgement {
+        Some(stored) => Ok(stored),
+        None => write(&folder, draft(&experiment)),
+    }
 }
 
 pub fn save(store: &Store, id: &str, given: &Judgement) -> Result<Judgement> {
-    todo!()
+    let (_lock, folder, experiment) = opened(store, id)?;
+    write(&folder, checked(&experiment, given)?)
 }
 
 pub fn submit(store: &Store, id: &str, given: &Judgement) -> Result<Judgement> {
-    todo!()
+    let (_lock, folder, experiment) = opened(store, id)?;
+    if draft(&experiment).ranked.is_some() {
+        return Err(format!("\"{id}\" is ranked already"));
+    }
+    let mut next = checked(&experiment, given)?;
+    if next.order.is_empty() {
+        return Err("a ranking needs at least a favourite".into());
+    }
+    next.ranked = Some(now());
+    next.blind = experiment.hides_names();
+    write(&folder, next)
 }
 
 pub fn skip(store: &Store, id: &str) -> Result<Judgement> {
-    todo!()
+    let (_lock, folder, experiment) = opened(store, id)?;
+    let mut next = draft(&experiment);
+    if next.ranked.is_some() {
+        return Err(format!("\"{id}\" is ranked already"));
+    }
+    if next.skipped.is_some() {
+        return Ok(next);
+    }
+    next.skipped = Some(now());
+    write(&folder, next)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::RunNote;
+
+    /// A store with the benchmark `e`: versions `a` and `b`, one run each in the given state, deleted when dropped.
+    struct Scratch(PathBuf, Store);
+
+    impl Scratch {
+        fn new(name: &str, human_first: bool, states: [&str; 2]) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("bench-judge-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let folder = root.join("experiments/e");
+            let put = |file: &str, text: String| {
+                let file = folder.join(file);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, text).unwrap();
+            };
+            put(
+                "experiment.json",
+                format!(
+                    r#"{{"title":"","created":1,"parallel":1,"human_first":{human_first},"case":"c",
+                    "versions":["a","b"],"runs":["a-1","b-1"]}}"#
+                ),
+            );
+            put(
+                "case/case.json",
+                r#"{"title":"","minutes":1,"views":[]}"#.into(),
+            );
+            for (version, state) in ["a", "b"].into_iter().zip(states) {
+                put(
+                    &format!("versions/{version}/version.json"),
+                    r#"{"title":"","model":"m","effort":"low","skills":"none"}"#.into(),
+                );
+                put(
+                    &format!("runs/{version}-1/outcome.json"),
+                    format!(r#"{{"state":"{state}"}}"#),
+                );
+            }
+            let store = Store::open(&root).unwrap();
+            Self(root, store)
+        }
+
+        fn hides(&self) -> bool {
+            self.1.experiment("e").unwrap().hides_names()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn favourite(judgement: &Judgement, run: &str) -> Judgement {
+        Judgement {
+            order: vec![vec![run.into()]],
+            ..judgement.clone()
+        }
+    }
+
+    #[test]
+    fn the_letters_are_drawn_once_and_kept() {
+        let scratch = Scratch::new("letters", false, ["done", "done"]);
+        let first = scratch.1.judge("e").unwrap();
+        let mut sorted = first.labels.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["a-1", "b-1"]);
+        for _ in 0..20 {
+            assert_eq!(scratch.1.judge("e").unwrap(), first);
+        }
+        let mut other = first.clone();
+        other.labels.reverse();
+        assert!(scratch.1.save_judgement("e", &other).is_err());
+        assert_eq!(scratch.1.judge("e").unwrap(), first);
+        // A failed run has no letter, and a benchmark at work has none at all.
+        let failed = Scratch::new("letters-failed", false, ["failed", "done"]);
+        assert_eq!(failed.1.judge("e").unwrap().labels, ["b-1"]);
+        let at_work = Scratch::new("letters-work", false, ["built", "done"]);
+        assert!(at_work.1.judge("e").is_err());
+        assert!(at_work.1.skip_ranking("e").is_err());
+    }
+
+    #[test]
+    fn after_the_ranking_the_order_is_fixed_and_the_notes_are_not() {
+        let scratch = Scratch::new("fixed", true, ["done", "done"]);
+        let draft = scratch.1.judge("e").unwrap();
+        assert!(scratch.1.submit_ranking("e", &draft).is_err());
+        for wrong in [
+            favourite(&draft, "c-1"),
+            Judgement {
+                order: vec![vec!["a-1".into()], vec!["a-1".into()]],
+                ..draft.clone()
+            },
+            Judgement {
+                order: vec![vec![]],
+                ..draft.clone()
+            },
+            Judgement {
+                runs: vec![RunNote {
+                    run: "c-1".into(),
+                    ..RunNote::default()
+                }],
+                ..draft.clone()
+            },
+        ] {
+            assert!(scratch.1.save_judgement("e", &wrong).is_err(), "{wrong:?}");
+        }
+        let ranked = scratch
+            .1
+            .submit_ranking("e", &favourite(&draft, "a-1"))
+            .unwrap();
+        assert!(ranked.ranked.is_some() && ranked.blind);
+        assert!(
+            scratch
+                .1
+                .save_judgement("e", &favourite(&ranked, "b-1"))
+                .is_err()
+        );
+        assert!(scratch.1.submit_ranking("e", &ranked).is_err());
+        assert!(scratch.1.skip_ranking("e").is_err());
+        // What only the store sets stays, whatever the caller gives.
+        let noted = Judgement {
+            overall: "the lid".into(),
+            ranked: None,
+            blind: false,
+            ..ranked.clone()
+        };
+        let saved = scratch.1.save_judgement("e", &noted).unwrap();
+        assert_eq!(
+            (saved.ranked, saved.blind, &*saved.overall, &saved.order),
+            (ranked.ranked, true, "the lid", &ranked.order)
+        );
+    }
+
+    #[test]
+    fn a_save_from_an_older_read_is_refused() {
+        let scratch = Scratch::new("stale", false, ["done", "done"]);
+        let one = scratch.1.judge("e").unwrap();
+        let other = one.clone();
+        let text = |judgement: &Judgement, text: &str| Judgement {
+            overall: text.into(),
+            ..judgement.clone()
+        };
+        // Also two saves within one millisecond are told apart.
+        let saved = scratch.1.save_judgement("e", &text(&one, "one")).unwrap();
+        assert!(saved.changed > one.changed);
+        let refused = scratch.1.save_judgement("e", &text(&other, "other"));
+        assert_eq!(refused, Err(STALE.into()));
+        assert!(
+            scratch
+                .1
+                .submit_ranking("e", &favourite(&other, "a-1"))
+                .is_err()
+        );
+        assert_eq!(scratch.1.judge("e").unwrap().overall, "one");
+        assert!(scratch.1.save_judgement("e", &text(&saved, "two")).is_ok());
+    }
+
+    #[test]
+    fn names_are_hidden_until_ranked_or_skipped() {
+        let scratch = Scratch::new("hides", true, ["done", "failed"]);
+        assert!(scratch.hides());
+        // A draft reveals nothing.
+        let draft = scratch.1.judge("e").unwrap();
+        assert!(scratch.hides());
+        let skipped = scratch.1.skip_ranking("e").unwrap();
+        assert!(skipped.skipped.is_some() && !scratch.hides());
+        assert_eq!(scratch.1.skip_ranking("e").unwrap(), skipped);
+        // The window that did not see the skip reads again; a ranking after it was not blind.
+        let ranking = favourite(&draft, "a-1");
+        assert!(scratch.1.submit_ranking("e", &ranking).is_err());
+        let ranked = scratch
+            .1
+            .submit_ranking("e", &favourite(&skipped, "a-1"))
+            .unwrap();
+        assert!(ranked.ranked.is_some() && !ranked.blind);
+
+        let ranked_blind = Scratch::new("hides-ranked", true, ["done", "done"]);
+        let draft = ranked_blind.1.judge("e").unwrap();
+        let ranked = ranked_blind
+            .1
+            .submit_ranking("e", &favourite(&draft, "b-1"))
+            .unwrap();
+        assert!(ranked.blind && !ranked_blind.hides());
+
+        for (name, human_first, states) in [
+            ("hides-later", false, ["done", "done"]),
+            ("hides-building", true, ["done", "building"]),
+            ("hides-nothing", true, ["failed", "failed"]),
+        ] {
+            assert!(!Scratch::new(name, human_first, states).hides(), "{name}");
+        }
+    }
 }

@@ -1,5 +1,7 @@
 //! What is counted: how far a benchmark is, how long one can take, the averages of a version, and the ranking.
 
+use std::cmp::Ordering;
+
 use crate::{Experiment, Judgement, PASSES, Review, ReviewState, Reviewer, Run, State, Version};
 
 /// The share of quality in a score when none is said; the rest is speed.
@@ -138,7 +140,64 @@ pub struct HumanRank {
 /// The versions by the owner's order, the best first; empty while the order is empty. A failed run loses against
 /// every run with pictures and ties with the other failed ones.
 pub fn human_ranking(experiment: &Experiment, judgement: &Judgement) -> Vec<HumanRank> {
-    todo!()
+    if judgement.order.is_empty() {
+        return Vec::new();
+    }
+    // Version and standing of each result: the lower, the better.
+    let results: Vec<(&str, usize)> = experiment
+        .runs
+        .iter()
+        .filter_map(|run| {
+            let standing = match run.outcome.state {
+                State::Done => judgement
+                    .order
+                    .iter()
+                    .position(|tie| tie.contains(&run.id))
+                    .unwrap_or(judgement.order.len()),
+                State::Failed => judgement.order.len() + 1,
+                _ => return None,
+            };
+            Some((run.version.as_str(), standing))
+        })
+        .collect();
+    let mut ranked: Vec<HumanRank> = experiment
+        .versions
+        .iter()
+        .map(|version| {
+            let (own, others): (Vec<_>, Vec<_>) =
+                results.iter().partition(|(v, _)| *v == version.id);
+            let (mut halves, mut comparisons) = (0, 0);
+            for (_, standing) in &own {
+                for (_, other) in &others {
+                    halves += match standing.cmp(other) {
+                        Ordering::Less => 2,
+                        Ordering::Equal => 1,
+                        Ordering::Greater => 0,
+                    };
+                    comparisons += 1;
+                }
+            }
+            let wins = if comparisons == 0 {
+                50.0
+            } else {
+                round(50.0 * f64::from(halves) / f64::from(comparisons))
+            };
+            HumanRank {
+                version: version.id.clone(),
+                wins,
+                place: 0,
+            }
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.wins.total_cmp(&a.wins));
+    for i in 0..ranked.len() {
+        ranked[i].place = if i > 0 && ranked[i - 1].wins == ranked[i].wins {
+            ranked[i - 1].place
+        } else {
+            i as u32 + 1
+        };
+    }
+    ranked
 }
 
 /// Whether the reviewer may favour its own work: its model is one of the compared ones, and they are not all the same.
@@ -465,6 +524,83 @@ mod tests {
                 row("a", 1, 0.0, 0.0, 0.0, false),
                 row("b", 1, 0.0, 0.0, 0.0, true),
             ]
+        );
+    }
+
+    /// Versions `a`, `b`, `c`: of each run its version and whether it has pictures, its id being its index.
+    fn judged(
+        versions: &[&str],
+        runs: &[(&str, bool)],
+        order: &[&[usize]],
+    ) -> Vec<(String, f64, u32)> {
+        let (mut experiment, _) = reviewed(&[]);
+        let template = experiment.versions[0].clone();
+        experiment.versions = versions
+            .iter()
+            .map(|id| Version {
+                id: (*id).into(),
+                ..template.clone()
+            })
+            .collect();
+        for (i, &(version, done)) in runs.iter().enumerate() {
+            let state = if done { State::Done } else { State::Failed };
+            let mut one = run(version, state, 1.0, 0.0, None);
+            one.id = i.to_string();
+            experiment.runs.push(one);
+        }
+        let judgement = Judgement {
+            order: order
+                .iter()
+                .map(|tie| tie.iter().map(ToString::to_string).collect())
+                .collect(),
+            ..Judgement::default()
+        };
+        human_ranking(&experiment, &judgement)
+            .into_iter()
+            .map(|r| (r.version, r.wins, r.place))
+            .collect()
+    }
+
+    fn won(version: &str, wins: f64, place: u32) -> (String, f64, u32) {
+        (version.into(), wins, place)
+    }
+
+    #[test]
+    fn a_favourite_alone_ranks_it_first_and_the_rest_together() {
+        let runs = [("a", true), ("b", true), ("c", true)];
+        // `b` beats both; `a` and `c` lose to it and tie with each other: half of one of two.
+        assert_eq!(
+            judged(&["a", "b", "c"], &runs, &[&[1]]),
+            [won("b", 100.0, 1), won("a", 25.0, 2), won("c", 25.0, 2)]
+        );
+        assert!(judged(&["a", "b", "c"], &runs, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_tie_counts_half() {
+        // a: 0 and 2, b: 1 and 3. 0 ties 1 and beats 3 (1.5), 2 loses to 1 and beats 3 (1): 2.5 of 4.
+        let runs = [("a", true), ("b", true), ("a", true), ("b", true)];
+        assert_eq!(
+            judged(&["a", "b"], &runs, &[&[0, 1], &[2], &[3]]),
+            [won("a", 62.5, 1), won("b", 37.5, 2)]
+        );
+        // Nothing to compare with.
+        assert_eq!(judged(&["a"], &[("a", true)], &[&[0]]), [won("a", 50.0, 1)]);
+    }
+
+    #[test]
+    fn a_failed_run_loses_to_all_with_pictures_and_ties_with_failed_ones() {
+        // a: one result and one failure; b: two failures. 0 beats both (2), 1 ties both (1): 3 of 4.
+        let runs = [("a", true), ("a", false), ("b", false), ("b", false)];
+        assert_eq!(
+            judged(&["a", "b"], &runs, &[&[0]]),
+            [won("a", 75.0, 1), won("b", 25.0, 2)]
+        );
+        // The favourite's version failed once, the other never: 2 of 4 each. A result left out beats a failed run.
+        let runs = [("a", true), ("a", false), ("b", true), ("b", true)];
+        assert_eq!(
+            judged(&["a", "b"], &runs, &[&[0]]),
+            [won("a", 50.0, 1), won("b", 50.0, 1)]
         );
     }
 }

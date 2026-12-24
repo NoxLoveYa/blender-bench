@@ -407,6 +407,8 @@ mod tests {
         let read = experiment(&store, "old").unwrap().reviews;
         std::fs::remove_dir_all(&root).unwrap();
         assert!(old.reviews.is_empty());
+        // As written before there was an owner's ranking.
+        assert!(!old.human_first && old.judgement.is_none() && !old.hides_names());
         assert_eq!(
             (added[0].as_str(), next.as_str()),
             ("review-1", "review-12")
