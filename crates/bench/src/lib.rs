@@ -25,7 +25,7 @@ pub use detach::{ascii, launch};
 pub use freeze::skills_repo;
 pub use letters::letter;
 pub use model::*;
-pub use places::{DEFAULT_LIMIT, MOST_PLACES, jobs_at_work, limit, set_limit};
+pub use places::{DEFAULT_LIMIT, MOST_PLACES, jobs_at_work, limit, set_limit, state_dir, testing};
 pub use providers::{MODELS, OfferedModel, Provider};
 pub use reviews::{MOST_SESSIONS, PASSES, reviewers};
 pub use store::EFFORTS;
@@ -191,7 +191,9 @@ impl Runner {
         experiment: &str,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
-        runner::start(store, experiment, Box::new(changed))
+        let folder = store.experiment_dir(experiment);
+        let ready = move || worker::clear_stop(&folder);
+        runner::start(store, experiment, Box::new(changed), ready)
     }
 
     /// Ends the processes of this experiment. Runs that were building go back to `Waiting`.

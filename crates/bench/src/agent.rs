@@ -2,11 +2,13 @@
 
 use std::env;
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
 
+use crate::places::testing;
 use crate::providers::provider_of;
 use crate::result::Verdict;
 use crate::{Provider, Result, Reviewer, Version, claude, codex};
@@ -53,27 +55,59 @@ pub fn blender() -> PathBuf {
 
 /// The program in `variable`, else the first of `places` under a folder of `PATH`.
 pub fn program(variable: &str, places: &[&str], missing: &str) -> Result<PathBuf> {
-    let testing = env::var_os("BENCH_STATE_DIR").is_some();
-    if let Some(path) = stand_in(variable, env::var_os(variable), testing)? {
-        return Ok(path);
+    let found = || {
+        let path = env::var_os("PATH").unwrap_or_default();
+        env::split_paths(&path)
+            .flat_map(|folder| places.iter().map(move |place| folder.join(place)))
+            .find(|file| file.is_file())
+    };
+    match stand_in(variable, env::var_os(variable), testing(), found)? {
+        Some(path) => Ok(path),
+        None => found().ok_or_else(|| missing.into()),
     }
-    let path = env::var_os("PATH").unwrap_or_default();
-    env::split_paths(&path)
-        .flat_map(|folder| places.iter().map(move |place| folder.join(place)))
-        .find(|file| file.is_file())
-        .ok_or_else(|| missing.into())
 }
 
-/// The program that `variable` names instead of the real one, if it does.
-fn stand_in(variable: &str, value: Option<OsString>, testing: bool) -> Result<Option<PathBuf>> {
-    match value {
-        Some(path) => Ok(Some(path.into())),
-        // Only tests move the state: one that forgot its stand-in must not spend the owner's allowance.
-        None if testing => Err(format!(
-            "BENCH_STATE_DIR is for tests: set {variable} to a stand-in too"
-        )),
-        None => Ok(None),
+/// The program that `variable` names instead of the real one, if it does. Only tests move the state: one that
+/// forgot its stand-in, or names the `real` program, must not spend the owner's allowance.
+fn stand_in(
+    variable: &str,
+    value: Option<OsString>,
+    testing: bool,
+    real: impl FnOnce() -> Option<PathBuf>,
+) -> Result<Option<PathBuf>> {
+    let path = value.map(PathBuf::from);
+    if !testing {
+        return Ok(path);
     }
+    let refuse = |why: &str| Err(format!("BENCH_STATE_DIR is for tests: {variable} {why}"));
+    let Some(path) = path else {
+        return refuse("is not set: name a stand-in");
+    };
+    if !path.is_absolute() {
+        return refuse("is not a full path");
+    }
+    let Ok(file) = fs::canonicalize(&path) else {
+        return refuse("is not there");
+    };
+    if !file.is_file() {
+        return refuse("is not a file");
+    }
+    if called_as_real(&path)
+        || called_as_real(&file)
+        || real().and_then(|real| fs::canonicalize(real).ok()) == Some(file)
+    {
+        return refuse("names the real program, not a stand-in");
+    }
+    Ok(Some(path))
+}
+
+/// Whether the file is `claude.*` or `codex.*`.
+fn called_as_real(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let stem = name.split('.').next().unwrap_or_default();
+    ["claude", "codex"]
+        .iter()
+        .any(|real| stem.eq_ignore_ascii_case(real))
 }
 
 fn nested(name: &str) -> bool {
@@ -137,13 +171,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_test_without_a_stand_in_starts_no_real_agent() {
-        for variable in ["BENCH_CLAUDE", "BENCH_CODEX"] {
-            let error = stand_in(variable, None, true).unwrap_err();
-            assert!(error.contains(variable), "{error}");
+    fn a_test_starts_no_real_agent() {
+        let folder = env::temp_dir().join(format!("bench-stand-in-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let [other, named, real] = ["other.exe", "Claude.cmd", "real.exe"].map(|name| {
+            let file = folder.join(name);
+            fs::write(&file, "").unwrap();
+            file
+        });
+        let tried = |value: Option<&Path>| {
+            let found = Some(folder.join(".").join("real.exe"));
+            stand_in("BENCH_CLAUDE", value.map(Into::into), true, || found)
+        };
+        // None; relative, though there; missing; a folder; by its name; the one that would be found anyway.
+        let refused: [Option<&Path>; 6] = [
+            None,
+            Some("Cargo.toml".as_ref()),
+            Some(&folder.join("gone.exe")),
+            Some(&folder),
+            Some(&named),
+            Some(&real),
+        ];
+        for value in refused {
+            let error = tried(value).unwrap_err();
+            assert!(error.contains("BENCH_CLAUDE"), "{value:?}: {error}");
         }
-        let set = stand_in("BENCH_CODEX", Some("x.exe".into()), true);
-        assert_eq!(set, Ok(Some("x.exe".into())));
-        assert_eq!(stand_in("BENCH_CODEX", None, false), Ok(None));
+        assert_eq!(tried(Some(&other)), Ok(Some(other.clone())));
+        let free = stand_in("BENCH_CODEX", Some("x.exe".into()), false, || None);
+        assert_eq!(free, Ok(Some("x.exe".into())));
+        fs::remove_dir_all(folder).unwrap();
     }
 }

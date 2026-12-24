@@ -6,7 +6,6 @@ mod review;
 
 use std::collections::VecDeque;
 use std::fs::{self, File, TryLockError};
-use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -108,19 +107,18 @@ impl Work {
     }
 }
 
-pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
+/// `ready` is called once all is checked and recovered and before any work; its error ends here.
+pub fn start(
+    store: Store,
+    id: &str,
+    changed: Changed,
+    ready: impl FnOnce() -> Result<()>,
+) -> Result<Runner> {
     check_id(id)?;
     // Held while this runner lives: so a `Building` on disk is from a crash when we get it.
     let folder = store.experiment_dir(id);
     let lock_file = folder.join(worker::LOCK);
     let held = lock(&lock_file)?;
-    // A stop that was for the runner before this one.
-    let stop_file = folder.join(worker::STOP);
-    if let Err(e) = fs::remove_file(&stop_file)
-        && e.kind() != io::ErrorKind::NotFound
-    {
-        return Err(at(&stop_file)(e));
-    }
     let mut experiment = store.experiment(id)?;
     for run in &mut experiment.runs {
         recover(run)?;
@@ -128,7 +126,10 @@ pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
     for review in &mut experiment.reviews {
         review::recover(&folder, review)?;
     }
-    let stop = Arc::new(AtomicBool::new(false));
+    ready()?;
+    // Set from the outset by a stop that is there: no session may begin before the watcher looks.
+    let stop_file = folder.join(worker::STOP);
+    let stop = Arc::new(AtomicBool::new(stop_file.exists()));
     let running = Arc::new(AtomicBool::new(true));
     let queue = experiment
         .runs

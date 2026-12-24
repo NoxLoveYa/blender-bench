@@ -6,7 +6,7 @@ mod blind;
 use std::fs::{self, File};
 use std::path::Path;
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::Work;
 use super::build::{self, WORK_NOTE};
@@ -220,13 +220,12 @@ fn ask(
         .stdout(Stdio::from(File::create(&log_file).map_err(open)?))
         .stderr(Stdio::from(File::create(&error_file).map_err(open)?));
 
-    let start = Instant::now();
     let program = provider.program();
-    let ended = Tree::spawn(&mut command)
+    let (ended, ran) = Tree::spawn(&mut command)
         .map_err(|e| halt(format!("{program} did not start: {e}")))?
         .wait(LIMIT, &work.stop)
         .map_err(|e| halt(format!("{program}: {e}")))?;
-    review.seconds += start.elapsed().as_secs_f64();
+    review.seconds += ran.as_secs_f64();
     let ending = agent::ending(
         &review.reviewer.model,
         &build::read_lossy(&log_file),

@@ -67,10 +67,10 @@ fn attempt(work: &Work, run: &Run, outcome: &mut Outcome) -> Result<()> {
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(errors));
     let tree = Tree::spawn(&mut command).map_err(|e| format!("Blender did not start: {e}"))?;
-    match tree
+    let (ended, _) = tree
         .wait(LIMIT, &work.stop)
-        .map_err(|e| format!("Blender: {e}"))?
-    {
+        .map_err(|e| format!("Blender: {e}"))?;
+    match ended {
         Ended::Stopped => return Err("Stopped".into()),
         Ended::TimedOut => {
             outcome.state = State::Failed;

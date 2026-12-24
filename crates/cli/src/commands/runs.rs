@@ -140,10 +140,17 @@ pub fn wait(args: Args) -> Result<Output> {
 pub fn stop(args: Args) -> Result<Output> {
     let id = args.word("the id of the benchmark")?;
     let store = Store::find()?;
-    experiment(&store, id)?;
+    // One that is not there, in the words of the other commands. A damaged one must still stop.
+    if !store.root().join("experiments").join(id).is_dir() {
+        experiment(&store, id)?;
+    }
     store.stop(id)?;
-    let (experiment, status) = look(&store, id)?;
-    Ok(Output::Json(report::summary(&experiment, &status)))
+    Ok(Output::Json(match look(&store, id) {
+        Ok((experiment, status)) => report::summary(&experiment, &status),
+        Err(damaged) => {
+            json!({ "id": id, "status": "stopped", "running": false, "damaged": damaged })
+        }
+    }))
 }
 
 pub fn resume(args: Args) -> Result<Output> {
