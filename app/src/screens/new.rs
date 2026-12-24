@@ -12,6 +12,7 @@ use crate::pictures::Want;
 use crate::preferences::Reviewing;
 use crate::ui::{CaseItem, New, Screen, VersionItem};
 use crate::words;
+use bench::Provider;
 use bench::figures::longest_minutes;
 
 /// As the choice is remembered.
@@ -218,6 +219,17 @@ pub fn draw(app: &App) {
             .into()
         }
     });
+    let of = |provider: Provider| {
+        app.data(|data| {
+            let chosen = data
+                .versions
+                .iter()
+                .filter(|v| form.versions.contains(&v.id));
+            let paid = chosen.filter(|v| Provider::of(&v.model) == Some(provider));
+            paid.count() as u32 * form.repeats
+        })
+    };
+    new.set_spends(words::spends(of(Provider::Claude), of(Provider::OpenAi)).into());
     let why_not = if app.form().starting.get() {
         "The files are being copied"
     } else if at.is_none() {

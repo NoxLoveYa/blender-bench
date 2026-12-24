@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bench::{Review, Reviewer};
 use blender_bench::source::{Demo, Source as _};
-use blender_bench::ui::{Benchmark, Home, New, NewReview, Ranking, Screen};
+use blender_bench::ui::{Benchmark, Details, Home, New, NewReview, Ranking, Runs, Screen};
 use slint::{ComponentHandle as _, Model as _};
 
 use crate::bench_on_disk::{Bench, a_second_later};
@@ -48,7 +48,7 @@ fn the_chosen_reviewer_goes_into_the_benchmark_and_no_review_leaves_it_out() {
     opened.settle();
     assert_eq!(new.get_review().model, "Fable 5.2");
     new.invoke_version_toggled(0);
-    new.invoke_reviewer_picked(2);
+    new.invoke_reviewer_picked(3);
     new.invoke_reviewer_effort_picked(0);
     let made = start();
     assert_eq!(made.len(), 1);
@@ -80,13 +80,13 @@ fn a_finished_benchmark_is_reviewed_only_after_the_dialog_is_accepted() {
     opened.settle();
     assert!(window.global::<Ranking>().get_now().invites);
     dialog.invoke_asked();
-    dialog.invoke_model_picked(1);
+    dialog.invoke_model_picked(2);
     dialog.invoke_cancelled();
     opened.settle();
     assert!(!dialog.get_open() && reviews(&demo, "1-stool").is_empty());
 
     dialog.invoke_asked();
-    dialog.invoke_model_picked(1);
+    dialog.invoke_model_picked(2);
     dialog.invoke_started();
     opened.settle();
     let made = reviews(&demo, "1-stool");
@@ -154,11 +154,11 @@ fn it_says_when_the_reviewer_may_favour_its_own_work() {
     // Opus with skills and Opus alone: whom could Opus favour?
     new.invoke_version_toggled(0);
     new.invoke_version_toggled(2);
-    new.invoke_reviewer_picked(1);
+    new.invoke_reviewer_picked(2);
     assert_eq!(favour(), "");
     new.invoke_version_toggled(1);
     assert!(favour().contains("Opus 5.6"), "{}", favour());
-    new.invoke_reviewer_picked(0);
+    new.invoke_reviewer_picked(1);
     assert_eq!(favour(), "");
 
     opened.app.open_at("6-crate", Screen::Ranking);
@@ -167,6 +167,34 @@ fn it_says_when_the_reviewer_may_favour_its_own_work() {
     assert_eq!(ranking.get_favour(), "");
     ranking.invoke_review_picked(1);
     assert!(ranking.get_favour().contains("Opus 5.6"));
+}
+
+#[test]
+fn an_unknown_cost_never_looks_free() {
+    let opened = open(1280, 800);
+    opened.app.open_at("13-crate", Screen::Runs);
+    opened.settle();
+    let runs = opened.window.global::<Runs>();
+    let costs: Vec<_> = runs.get_rows().iter().map(|r| r.cost.to_string()).collect();
+    let of_each = ["", "$1.94", "$2.12", "", "$1.71", "-", "", "-", "-"];
+    assert_eq!(costs, of_each);
+    // Nor does a model time that Codex does not tell read as none.
+    runs.invoke_clicked(7);
+    let text = opened.window.global::<Details>().get_text();
+    assert!(text.contains("cost is unknown"), "{text}");
+    assert!(!text.contains('$') && !text.contains(" 0 s"), "{text}");
+
+    // The average is that of the known ones, and says so.
+    opened.app.go(Screen::Ranking);
+    opened.settle();
+    let ranking = opened.window.global::<Ranking>();
+    let costs: Vec<_> = ranking
+        .get_rows()
+        .iter()
+        .map(|r| r.cost.to_string())
+        .collect();
+    assert_eq!(costs, ["$2.03", "$1.71", "-"]);
+    assert!(ranking.get_cost_unknown());
 }
 
 #[test]
@@ -198,10 +226,10 @@ fn a_review_on_disk_shows_by_itself() {
     assert_eq!(now.pass, "Pass 2 of 3");
 
     // It halts, and Continue is there for it.
-    let halted = r#""waiting","reason":"The usage limit of your Claude plan is reached.""#;
+    let halted = r#""waiting","reason":"Claude Code: You've hit your limit.""#;
     write(halted, "", false);
     let now = ranking.get_now();
-    assert!(!now.live && now.text.contains("usage limit"));
+    assert!(!now.live && now.text.contains("hit your limit"));
     assert!(opened.window.global::<Benchmark>().get_unfinished());
 
     let score = |run: &str| {

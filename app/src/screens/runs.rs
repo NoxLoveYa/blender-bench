@@ -189,8 +189,9 @@ pub fn draw(app: &App) {
         let Some(experiment) = data.revealed() else {
             return Vec::new();
         };
+        let running = data.is_running(&experiment.id);
         let row = |(version, run): (&bench::Version, Option<&Run>)| match run {
-            Some(run) => row(app, &icons, experiment, run),
+            Some(run) => row(app, &icons, experiment, run, running),
             None => RunItem {
                 heading: true,
                 name: format!("{}: {}", version.title, words::version_then(version)).into(),
@@ -202,7 +203,7 @@ pub fn draw(app: &App) {
     update(&app.runs().rows, rows);
 }
 
-fn row(app: &App, icons: &Icons, experiment: &Experiment, run: &Run) -> RunItem {
+fn row(app: &App, icons: &Icons, experiment: &Experiment, run: &Run, running: bool) -> RunItem {
     let outcome = &run.outcome;
     let live = outcome.state == RunState::Building;
     let has_ended = !matches!(outcome.state, RunState::Waiting | RunState::Building);
@@ -217,7 +218,7 @@ fn row(app: &App, icons: &Icons, experiment: &Experiment, run: &Run) -> RunItem 
     RunItem {
         heading: false,
         name: words::run(run.number).into(),
-        line: words::outcome(outcome).into(),
+        line: words::run_line(experiment, run, running).into(),
         icon: match outcome.state {
             RunState::Waiting => icons.get_clock(),
             RunState::Building => icons.get_play(),
@@ -227,7 +228,7 @@ fn row(app: &App, icons: &Icons, experiment: &Experiment, run: &Run) -> RunItem 
         live,
         time: time.into(),
         cost: if has_ended {
-            words::money(outcome.cost_usd)
+            words::cost(outcome.cost_usd)
         } else {
             String::new()
         }
@@ -313,12 +314,14 @@ fn write_details(app: &App, run: Run) {
             details.set_notes(ModelRc::from(notes.as_slice()));
         }
 
+        let running = data.is_running(&experiment.id);
+        details.set_text(words::details(experiment, &run, running).into());
+
         let own = rank::of_run(experiment, &run);
         details.set_own_action(own.action.into());
         details.set_own_line(own.line.into());
         details.set_own_better(own.better.into());
         details.set_own_worse(own.worse.into());
     });
-    details.set_text(words::details(&run.outcome).into());
     details.set_outside(run.outcome.outside.join("\n").into());
 }

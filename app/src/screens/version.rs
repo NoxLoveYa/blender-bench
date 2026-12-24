@@ -2,19 +2,23 @@
 
 use std::cell::{Cell, RefCell};
 
-use bench::{SkillCommit, Skills, Version};
+use bench::{Provider, SkillCommit, Skills, Version};
 use slint::{ComponentHandle as _, ModelRc};
 
+use super::models;
 use crate::App;
 use crate::ui::{MenuRow, NewVersion};
-use crate::words::{self, EFFORTS, MODELS};
+use crate::words::{self, EFFORTS};
 
 /// The rows of the picker of skills before the commits: none, as they are now, the title of the commits.
 const BEFORE_COMMITS: usize = 3;
+/// What a new version starts with.
+const MODEL: &str = "claude-opus-5-6";
 
 #[derive(Default)]
 pub struct State {
-    model: Cell<usize>,
+    /// The id.
+    model: Cell<&'static str>,
     effort: Cell<usize>,
     /// The row in the picker.
     skills: Cell<usize>,
@@ -34,7 +38,9 @@ pub fn connect(app: &App) {
     new.on_title_edited(move |_| this.version().named.set(true));
     let this = app.clone();
     new.on_model_picked(move |i| {
-        this.version().model.set(i as usize);
+        if let Some(model) = models::at(i) {
+            this.version().model.set(model.id);
+        }
         draw(&this);
     });
     let this = app.clone();
@@ -55,7 +61,7 @@ pub fn connect(app: &App) {
 
 fn ask(app: &App) {
     let state = app.version();
-    state.model.set(0);
+    state.model.set(MODEL);
     // High.
     state.effort.set(2);
     state.skills.set(1);
@@ -90,7 +96,7 @@ fn chosen(state: &State) -> Version {
     Version {
         id: String::new(),
         title: String::new(),
-        model: MODELS[state.model.get()].1.into(),
+        model: state.model.get().into(),
         effort: EFFORTS[state.effort.get()].1.into(),
         skills: skills(state),
     }
@@ -115,8 +121,10 @@ fn draw(app: &App) {
     let state = app.version();
     let window = app.window();
     let new = window.global::<NewVersion>();
-    new.set_models(names(&MODELS, state.model.get()));
-    new.set_model(MODELS[state.model.get()].0.into());
+    let model = state.model.get();
+    new.set_models(ModelRc::from(models::rows(Some(model)).as_slice()));
+    new.set_model(words::model(model).into());
+    new.set_model_line(words::builds_on(Provider::of(model)).into());
     new.set_efforts(names(&EFFORTS, state.effort.get()));
     new.set_effort(EFFORTS[state.effort.get()].0.into());
 

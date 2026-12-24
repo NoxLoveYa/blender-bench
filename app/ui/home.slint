@@ -127,6 +127,13 @@ component Row inherits HorizontalLayout {
             text: root.item.progress;
             accessible-role: none;
         }
+
+        if root.item.halted != "": Label {
+            min-width: 0px;
+            text: root.item.halted;
+            overflow: elide;
+            accessible-role: none;
+        }
     }
 
     MenuButton {
@@ -184,7 +191,7 @@ export component HomeScreen inherits PageScreen {
                 for row[i] in Home.rows: line := ListRow {
                     index: i;
                     look: list.look;
-                    name: row.title + (row.by != "" ? " " + row.by : "") + ". " + (row.case != "" ? row.case + ". " : "") + row.versions + ". " + row.state + ". " + (row.outcome != "" ? row.outcome + ". " : "") + row.progress;
+                    name: row.title + (row.by != "" ? " " + row.by : "") + ". " + (row.case != "" ? row.case + ". " : "") + row.versions + ". " + row.state + ". " + (row.outcome != "" ? row.outcome + ". " : "") + row.progress + (row.halted != "" ? ". " + row.halted : "");
                     // A click opens it: none is chosen here.
                     chosen: false;
 

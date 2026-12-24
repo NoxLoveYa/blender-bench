@@ -3,6 +3,7 @@
 pub mod compare;
 pub mod home;
 pub mod menu;
+mod models;
 pub mod new;
 pub mod rank;
 pub mod ranking;

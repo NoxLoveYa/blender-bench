@@ -71,7 +71,7 @@ export component ReviewerRows inherits VerticalLayout {
 export component ReviewDialog inherits Dialog {
     open: NewReview.open;
     title: "Review the results";
-    text: "A Claude model looks at the pictures of every result and scores them. The versions are then ranked by quality and time.";
+    text: "A model looks at the pictures of every result and scores them. The versions are then ranked by quality and time.";
     main: "Start the review";
     wide: true;
     accepted => { NewReview.started(); }

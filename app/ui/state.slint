@@ -33,6 +33,8 @@ export struct HomeRow {
     share: float,
     // What the review came to, in place of the bar; "" without one.
     outcome: string,
+    // "Codex halted", while the builds of others can go on; "" when none did.
+    halted: string,
     when: string,
     // It waits for the blind ranking of the user.
     ready: bool,
@@ -107,6 +109,8 @@ export global New {
     in-out property <string> title;
     in property <string> builds;
     in property <string> longest;
+    // Whose account the builds use.
+    in property <string> spends;
     in property <bool> ready;
     in property <string> why-not;
     in property <ReviewerChoice> review;
@@ -132,6 +136,7 @@ export global NewVersion {
     in-out property <string> title;
     in property <[MenuRow]> models;
     in property <string> model;
+    in property <string> model-line;
     in property <[MenuRow]> efforts;
     in property <string> effort;
     in property <[MenuRow]> skills;
@@ -339,6 +344,8 @@ export global Ranking {
     in property <string> reviewer;
     in property <[MenuRow]> reviews;
     in property <string> favour;
+    // A build has no known cost.
+    in property <bool> cost-unknown;
     in-out property <length> at;
     callback shared(float);
     callback review-picked(int);

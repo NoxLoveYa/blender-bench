@@ -511,7 +511,8 @@ export component RankingScreen inherits PageScreen {
             vertical-alignment: bottom;
             text: (Ranking.ranked ? "Quality is the average of all results, and a failed build counts 0. Speed is measured against the fastest version. " : "")
                 + (Ranking.own.there ? (Ranking.ranked ? "Yours" : "Wins") + " tells how many of its comparisons with other versions a version won in your ranking. " : "")
-                + "Time and cost count every build that ended, also those that failed. Costs are list prices.";
+                + "Time and cost count every build that ended, also those that failed. Costs are list prices."
+                + (Ranking.cost-unknown ? " Builds with an unknown cost are left out of the average." : "");
             wrap: word-wrap;
         }
     }

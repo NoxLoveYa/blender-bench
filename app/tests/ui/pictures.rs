@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use blender_bench::source::Demo;
-use blender_bench::ui::{Compare, Details, New, NewReview, NewVersion, Ranking, Runs, Screen};
+use blender_bench::ui::{
+    Answer, Compare, Details, New, NewReview, NewVersion, Question, Ranking, Runs, Screen,
+};
 use nuk::testing::{self, resize};
 use slint::ComponentHandle as _;
 
@@ -99,6 +101,76 @@ fn compare() {
     save(&opened, "compare-none-dark");
     opened.app.open("1-stool");
     save(&opened, "compare-no-reference-dark");
+}
+
+/// Models of both providers: who pays, what a GPT build leaves unknown, and one provider that halted.
+#[test]
+fn claude_and_gpt() {
+    let opened = open(1280, 800);
+    let window = &opened.window;
+    let both_themes_and_small = |name: &str| {
+        save(&opened, &format!("{name}-dark"));
+        opened.app.kit().set_theme(nuk::Theme::Light);
+        save(&opened, &format!("{name}-light"));
+        opened.app.kit().set_theme(nuk::Theme::Dark);
+    };
+    opened.app.go(Screen::New);
+    opened.settle();
+    let new = window.global::<New>();
+    new.invoke_version_toggled(0);
+    new.invoke_version_toggled(4);
+    new.invoke_version_toggled(5);
+    new.invoke_reviewer_picked(6);
+    both_themes_and_small("gpt-new");
+    resize(900, 600);
+    save(&opened, "gpt-new-900-dark");
+    testing::wheel((400.0, 400.0), -2000.0);
+    save(&opened, "gpt-new-900-end-dark");
+    resize(1280, 800);
+    testing::click((1000.0, 351.0));
+    save(&opened, "gpt-reviewer-open-dark");
+    testing::press(slint::platform::Key::Escape);
+    opened.settle();
+
+    window.global::<NewVersion>().invoke_asked();
+    window.global::<NewVersion>().invoke_model_picked(6);
+    opened.settle();
+    testing::click((797.0, 379.0));
+    both_themes_and_small("gpt-version");
+    testing::press(slint::platform::Key::Escape);
+    resize(900, 600);
+    opened.settle();
+    testing::click((607.0, 279.0));
+    save(&opened, "gpt-version-900-dark");
+    testing::press(slint::platform::Key::Escape);
+    window.global::<NewVersion>().invoke_cancelled();
+    resize(1280, 800);
+
+    opened.app.open_at("13-crate", Screen::Ranking);
+    save(&opened, "gpt-ranking-dark");
+    resize(900, 600);
+    save(&opened, "gpt-ranking-900-dark");
+    resize(1280, 800);
+    opened.app.go(Screen::Runs);
+    save(&opened, "gpt-runs-dark");
+    window.global::<Runs>().invoke_clicked(7);
+    save(&opened, "gpt-details-dark");
+    window.global::<Details>().invoke_closed();
+    opened.app.open_at("14-stool", Screen::Runs);
+    save(&opened, "gpt-halted-dark");
+    resize(900, 600);
+    save(&opened, "gpt-halted-900-dark");
+    opened.app.go(Screen::Home);
+    save(&opened, "gpt-home-900-dark");
+    resize(1280, 800);
+    save(&opened, "gpt-home-dark");
+    opened.app.open_at("14-stool", Screen::Runs);
+    resize(900, 600);
+    opened.app.ask_to_stop("14-stool".into());
+    window.global::<Question>().invoke_answered(Answer::Main);
+    save(&opened, "gpt-stopped-900-dark");
+    testing::wheel((400.0, 400.0), -2000.0);
+    save(&opened, "gpt-stopped-900-end-dark");
 }
 
 /// One that an agent started, with the title of its case.
@@ -195,7 +267,7 @@ fn a_review() {
     save(&opened, "review-none-dark");
     let new = opened.window.global::<NewReview>();
     new.invoke_asked();
-    new.invoke_model_picked(1);
+    new.invoke_model_picked(2);
     save(&opened, "review-dialog-dark");
     drop(opened);
 
@@ -209,6 +281,6 @@ fn a_review() {
     resize(1280, 800);
     opened.app.go(Screen::New);
     opened.settle();
-    opened.window.global::<New>().invoke_reviewer_picked(4);
+    opened.window.global::<New>().invoke_reviewer_picked(10);
     save(&opened, "new-no-review-dark");
 }

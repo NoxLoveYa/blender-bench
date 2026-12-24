@@ -2,10 +2,11 @@
 
 use std::cell::RefCell;
 
+use bench::Version;
 use bench::figures::may_favour_own;
-use bench::{Version, reviewers};
 use slint::{ComponentHandle as _, ModelRc};
 
+use super::models;
 use crate::App;
 use crate::preferences::Reviewing;
 use crate::ui::{MenuRow, NewReview, ReviewerChoice};
@@ -64,10 +65,10 @@ fn draw(app: &App) {
 
 /// `i`: the row in the picker; the one after the models is "No review".
 pub fn pick_model(now: &mut Reviewing, i: i32) {
-    let model = reviewers().into_iter().nth(i.max(0) as usize);
+    let model = models::at(i);
     now.off = model.is_none();
     if let Some(offered) = model {
-        now.reviewer.model = offered.reviewer.model;
+        now.reviewer.model = offered.id.into();
     }
 }
 
@@ -87,16 +88,9 @@ pub fn remember(app: &App, reviewing: Reviewing) {
 
 /// `later`: for a benchmark that is not built yet, which can also go without a review.
 pub fn choice(now: &Reviewing, versions: &[Version], later: bool) -> ReviewerChoice {
-    let offered = reviewers();
     let name = words::model(&now.reviewer.model);
-    let mut models: Vec<_> = offered
-        .iter()
-        .map(|o| MenuRow {
-            text: o.title.into(),
-            checked: !now.off && o.reviewer.model == now.reviewer.model,
-            ..MenuRow::default()
-        })
-        .collect();
+    let chosen = (!now.off).then_some(now.reviewer.model.as_str());
+    let mut models = models::rows(chosen);
     if later {
         models.push(MenuRow {
             text: words::NO_REVIEW.into(),
@@ -125,7 +119,7 @@ pub fn choice(now: &Reviewing, versions: &[Version], later: bool) -> ReviewerCho
             .map_or("", |(name, _)| *name)
             .into(),
         off: now.off,
-        line: words::review_costs(name, now.off, later).into(),
+        line: words::review_costs(&now.reviewer.model, now.off, later).into(),
         favour: if favours {
             words::may_favour(name)
         } else {

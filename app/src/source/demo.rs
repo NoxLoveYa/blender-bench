@@ -122,6 +122,14 @@ fn done(seconds: f64, cost_usd: f64, triangles: u32) -> Outcome {
     }
 }
 
+/// Of a GPT model: Codex does not tell how long the model worked. `cost_usd` 0 is unknown.
+fn by_codex(outcome: Outcome) -> Outcome {
+    Outcome {
+        model_seconds: 0.0,
+        ..outcome
+    }
+}
+
 fn waiting(reason: &str) -> Outcome {
     Outcome {
         reason: reason.into(),
@@ -139,7 +147,8 @@ fn building(started: u64) -> Outcome {
 
 /// As the engine says it.
 const FREE_PLACE: &str = "Waits for a free place";
-const LIMIT: &str = "The usage limit of your Claude plan is reached. It resets at 16:00.";
+const LIMIT: &str = "Claude Code: You've hit your limit. It resets at 4pm.";
+const CODEX_LIMIT: &str = "Codex: You've hit your usage limit. Try again at 4:00 PM.";
 
 impl Demo {
     pub fn new(now: u64) -> Self {
@@ -195,8 +204,22 @@ impl Demo {
                 "medium",
                 Skills::WorkingCopy,
             ),
+            version(
+                "astra-skills",
+                "GPT-6.3 Astra with skills",
+                "gpt-6.3-astra",
+                "high",
+                commit(),
+            ),
+            version(
+                "terra-skills",
+                "GPT-6.1 Terra with skills",
+                "gpt-6.1-terra",
+                "high",
+                commit(),
+            ),
         ];
-        let [opus, sonnet, alone, haiku] = [0, 1, 2, 3].map(|i| &versions[i]);
+        let [opus, sonnet, alone, haiku, astra, terra] = [0, 1, 2, 3, 4, 5].map(|i| &versions[i]);
 
         let mut looked = done(1021.0, 2.31, 5120);
         looked.outside = [
@@ -448,6 +471,49 @@ impl Demo {
         );
         later.judgement = Some(judgements::draft_of_stools(&later));
 
+        // Codex came to its limit, and Claude Code builds on.
+        let one_halted = experiment(
+            "14-stool",
+            "Claude or GPT for the stool?",
+            now - 1980,
+            &stool,
+            &[opus, astra],
+            vec![
+                vec![
+                    done(664.0, 1.44, 1820),
+                    done(702.0, 1.52, 1880),
+                    building(now - 236),
+                ],
+                vec![
+                    by_codex(done(598.0, 1.12, 1934)),
+                    waiting(CODEX_LIMIT),
+                    waiting(""),
+                ],
+            ],
+        );
+        // One build ended before Codex told what it used, and those of Terra never told it.
+        let timeout = "It ran out of time after 30 min.";
+        let mut mixed = experiment(
+            "13-crate",
+            "Claude or GPT for the crate?",
+            now - 95_000,
+            &crate_case,
+            &[opus, astra, terra],
+            vec![
+                vec![done(872.0, 1.94, 3264), done(941.0, 2.12, 3890)],
+                vec![
+                    by_codex(done(806.0, 1.71, 3602)),
+                    by_codex(ended(State::Failed, timeout, 1800.0, 0.0)),
+                ],
+                vec![
+                    by_codex(done(518.0, 0.0, 2190)),
+                    by_codex(done(547.0, 0.0, 2254)),
+                ],
+            ],
+        );
+        let review = reviews::finished(&mixed, reviews::of_the_mixed_one(), now - 90_000);
+        mixed.reviews.push(review);
+
         Self {
             state: Mutex::new(Data {
                 cases: vec![crate_case, stool],
@@ -455,20 +521,24 @@ impl Demo {
                 experiments: vec![
                     of_agent,
                     blind_at_work,
+                    one_halted,
                     of_tuner,
                     running,
                     blind,
                     reviewing,
                     stopped,
+                    mixed,
                     ranked,
                     later,
                     reviewed,
                     tie,
                     finished,
                 ],
-                running: ["5-crate", "10-stool", "4-stool", "3-crate", "8-crate"]
-                    .map(String::from)
-                    .to_vec(),
+                running: [
+                    "5-crate", "10-stool", "14-stool", "4-stool", "3-crate", "8-crate",
+                ]
+                .map(String::from)
+                .to_vec(),
                 changes: 0,
                 now,
             }),
@@ -780,9 +850,9 @@ fn look(run: &str) -> Look {
         metal: true,
     };
     // The better the version, the nearer to the reference.
-    if run.starts_with("opus-skills") {
+    if run.starts_with("opus-skills") || run.starts_with("astra") {
         plain
-    } else if run.starts_with("sonnet") {
+    } else if run.starts_with("sonnet") || run.starts_with("terra") {
         Look {
             braces: 2,
             metal: false,

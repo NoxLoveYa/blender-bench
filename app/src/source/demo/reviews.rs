@@ -144,6 +144,27 @@ pub fn of_the_blind_one() -> (Reviewer, Vec<Findings>) {
     )
 }
 
+/// Claude and GPT side by side, by a GPT reviewer.
+pub fn of_the_mixed_one() -> (Reviewer, Vec<Findings>) {
+    let astra = Findings {
+        version: "astra-skills",
+        qualities: [Some(83.0), None, None],
+        lean: [4.0, 3.0, -4.0, -3.0],
+        notes: [
+            "The brace meets both corner posts, and the frame is as thick as in the reference.",
+            "All boards stop flush at the frame. The lid has no gap to it.",
+            "The metal corners are there, but without nails.",
+            "The grain runs along every board. The bottom has none.",
+            "The right proportions from every side, with square joins.",
+        ],
+    };
+    let terra = Findings {
+        version: "terra-skills",
+        ..CRATE_SONNET
+    };
+    (by("gpt-6.2-sol"), vec![CRATE_SKILLS, astra, terra])
+}
+
 /// One for the bare Opus, which the owner sees another way.
 pub fn of_the_ranked_one() -> (Reviewer, Vec<Findings>) {
     let [(reviewer, own), _] = of_crates().try_into().unwrap_or_else(|_| unreachable!());

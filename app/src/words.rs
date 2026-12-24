@@ -2,18 +2,14 @@
 
 use bench::figures::{Counts, HumanRank, Rank};
 use bench::{
-    Experiment, Outcome, PASSES, Review, ReviewState, Reviewer, Skills, State, Version, View,
+    Experiment, MODELS, Outcome, PASSES, Provider, Review, ReviewState, Reviewer, Run, Skills,
+    State, Version, View,
 };
 
 use crate::reviews;
 
-/// Name and id, as the picker of a version offers them.
-pub const MODELS: [(&str, &str); 4] = [
-    ("Opus 5.6", "claude-opus-5-6"),
-    ("Sonnet 5.6", "claude-sonnet-5-6"),
-    ("Haiku 5.5", "claude-haiku-5-5"),
-    ("Fable 5.2", "claude-fable-5-2"),
-];
+/// Where there is no number.
+pub const NONE: &str = "-";
 
 pub const EFFORTS: [(&str, &str); 5] = [
     ("Low", "low"),
@@ -44,6 +40,16 @@ pub fn minutes(all: u32) -> String {
 
 pub fn money(usd: f64) -> String {
     format!("${usd:.2}")
+}
+
+/// Of one build. The engine stores 0 when it does not know the cost: no build is free.
+pub fn cost(usd: f64) -> String {
+    if usd > 0.0 { money(usd) } else { NONE.into() }
+}
+
+pub fn has_unknown_cost(experiment: &Experiment) -> bool {
+    let mut outcomes = experiment.runs.iter().map(|r| &r.outcome);
+    outcomes.any(|o| !matches!(o.state, State::Waiting | State::Building) && o.cost_usd <= 0.0)
 }
 
 /// "8,412"
@@ -116,6 +122,51 @@ fn waits_for_place(outcome: &Outcome) -> bool {
     outcome.state == State::Waiting && outcome.reason.trim_end_matches('.') == FREE_PLACE
 }
 
+/// The programs that halted, each with its first reason: the builds of the other one go on.
+fn halts(experiment: &Experiment) -> Vec<(&'static str, &str)> {
+    let waiting = |o: &&Outcome| o.state == State::Waiting;
+    [Provider::Claude, Provider::OpenAi]
+        .iter()
+        .filter_map(|provider| {
+            // As `bench::agent` begins the reason.
+            let program = provider.program();
+            let mut outcomes = experiment.runs.iter().map(|r| &r.outcome).filter(waiting);
+            let halted = outcomes.find(|o| o.reason.starts_with(program))?;
+            Some((program, halted.reason.as_str()))
+        })
+        .collect()
+}
+
+/// "Codex halted"; "" when none did.
+pub fn halted(experiment: &Experiment) -> String {
+    let programs = list(halts(experiment).into_iter().map(|(program, _)| program));
+    if programs.is_empty() {
+        programs
+    } else {
+        format!("{programs} halted")
+    }
+}
+
+/// The state of a run, and why. Only the build that came to a limit has the reason: those behind it are told here.
+pub fn run_line(experiment: &Experiment, run: &Run, running: bool) -> String {
+    let of = &run.outcome;
+    if of.state == State::Waiting && (of.reason.is_empty() || waits_for_place(of)) {
+        let version = experiment.versions.iter().find(|v| v.id == run.version);
+        let program = version
+            .and_then(|v| Provider::of(&v.model))
+            .map(Provider::program);
+        let mut halts = halts(experiment).into_iter();
+        if let Some((program, _)) = halts.find(|(halted, _)| Some(*halted) == program) {
+            return if running {
+                format!("{program} halted. Continue when the other builds have ended.")
+            } else {
+                format!("{program} halted. Continue goes on with it.")
+            };
+        }
+    }
+    outcome(of)
+}
+
 /// "by blender-agent"; "" for one of the user.
 pub fn by(experiment: &Experiment) -> String {
     if experiment.by.is_empty() {
@@ -149,13 +200,30 @@ pub fn benchmark_line(experiment: &Experiment, running: bool) -> String {
         });
         return review.unwrap_or(line);
     }
+    let halts: Vec<_> = halts(experiment)
+        .into_iter()
+        .map(|(program, reason)| {
+            // A narrow head cuts the reason: that it halted comes first.
+            let halted = format!("{program} halted: ");
+            sentence(&reason.replacen(&format!("{program}: "), &halted, 1))
+        })
+        .collect();
+    let halts = halts.join(" ");
     if running {
         let waits = experiment.runs.iter().any(|r| waits_for_place(&r.outcome));
-        return if counts.building == 0 && waits {
+        let line = if counts.building == 0 && waits {
             format!("{line}, waits for a free place")
         } else {
             format!("{line}, {} building", counts.building)
         };
+        return if halts.is_empty() {
+            line
+        } else {
+            format!("{line}. {halts}")
+        };
+    }
+    if !halts.is_empty() {
+        return format!("{line}. {halts}");
     }
     let waits = experiment
         .runs
@@ -306,10 +374,16 @@ fn hidden_line(experiment: &Experiment, running: bool) -> String {
     let parts = [case, &by, &progress(counts)];
     let parts: Vec<_> = parts.into_iter().filter(|p| !p.is_empty()).collect();
     let line = capital(&parts.join(", "));
+    // Which program it was could tell whose results are there already.
+    let halted = !halts(experiment).is_empty();
     let review = match (reviews::pending(experiment), reviews::newest(experiment)) {
         (Some(_), _) if running && counts.is_finished() => "An AI review is under way.",
         (None, Some(_)) => "The AI review is done, shown after your ranking.",
+        _ if counts.building > 0 && halted => {
+            return format!("{line}, {} building. Some builds halted.", counts.building);
+        }
         _ if counts.building > 0 => return format!("{line}, {} building", counts.building),
+        _ if halted => "Some builds halted. Continue goes on with them.",
         _ => return line,
     };
     format!("{line}. {review}")
@@ -352,6 +426,47 @@ pub fn agreement(is_same: bool, best: &[&str], reviewer: &str) -> String {
     }
 }
 
+// ---- Models and their accounts ----
+
+/// Over its models in a picker.
+pub fn maker(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Claude => "Claude",
+        Provider::OpenAi => "OpenAI",
+    }
+}
+
+/// "Claude allowance"
+fn account(provider: Option<Provider>) -> &'static str {
+    provider.map_or("account", Provider::account)
+}
+
+/// "Builds on your ChatGPT plan."
+pub fn builds_on(provider: Option<Provider>) -> String {
+    format!("Builds on your {}.", account(provider))
+}
+
+/// Whose account pays for a new benchmark, by the number of builds of each.
+pub fn spends(claude: u32, openai: u32) -> String {
+    let alone = |provider: Provider| {
+        format!(
+            "They use your {} and run without asking for your approval.",
+            provider.account()
+        )
+    };
+    match (claude, openai) {
+        (0, 0) => "Builds run without asking for your approval.".into(),
+        (_, 0) => alone(Provider::Claude),
+        (0, _) => alone(Provider::OpenAi),
+        _ => format!(
+            "{} on your {}, {openai} on your {}. They run without asking for your approval.",
+            builds(claude),
+            Provider::Claude.account(),
+            Provider::OpenAi.account()
+        ),
+    }
+}
+
 // ---- Reviews ----
 
 pub const NO_REVIEW: &str = "No review";
@@ -367,15 +482,17 @@ pub fn reviewer(reviewer: &Reviewer) -> String {
     )
 }
 
-/// What a review takes and what it sees. `later`: it is for a benchmark that is not built yet.
-pub fn review_costs(model: &str, off: bool, later: bool) -> String {
+/// What a review takes and what it sees. `id`: of the model. `later`: it is for a benchmark that is not built yet.
+pub fn review_costs(id: &str, off: bool, later: bool) -> String {
     if off {
         return "The results are not scored. You can ask for a review when the benchmark is finished."
             .into();
     }
     let when = if later { ", after the pictures" } else { "" };
     format!(
-        "{PASSES} sessions of {model} on your Claude allowance{when}. It sees neither which version made a result nor its time."
+        "{PASSES} sessions of {} on your {}{when}. It sees neither which version made a result nor its time.",
+        model(id),
+        account(Provider::of(id))
     )
 }
 
@@ -452,7 +569,7 @@ pub fn no_review(is_built: bool) -> (&'static str, &'static str) {
     if is_built {
         (
             "Which version is best?",
-            "A Claude model scores every result without knowing which version made it. Then the versions are ranked here by quality and time.",
+            "A model scores every result without knowing which version made it. Then the versions are ranked here by quality and time.",
         )
     } else {
         (
@@ -573,16 +690,24 @@ fn count(number: u32, one: &str, more: &str) -> String {
 }
 
 /// All there is to know about a run, a line for each kind.
-pub fn details(of: &Outcome) -> String {
-    let mut lines = vec![sentence(&outcome(of))];
+pub fn details(experiment: &Experiment, run: &Run, running: bool) -> String {
+    let of = &run.outcome;
+    let mut lines = vec![sentence(&run_line(experiment, run, running))];
     if !matches!(of.state, State::Waiting | State::Building) {
+        let took = duration(of.seconds);
+        // 0 is unknown, of both.
+        lines.push(if of.model_seconds > 0.0 {
+            let worked = duration(of.model_seconds);
+            format!("It took {took}, of which the model worked {worked}.")
+        } else {
+            format!("It took {took}.")
+        });
         let turns = count(of.turns, "turn", "turns");
-        lines.push(format!(
-            "It took {}, of which the model worked {}.",
-            duration(of.seconds),
-            duration(of.model_seconds)
-        ));
-        lines.push(format!("{turns} for {} at list price.", money(of.cost_usd)));
+        lines.push(if of.cost_usd > 0.0 {
+            format!("{turns} for {} at list price.", money(of.cost_usd))
+        } else {
+            format!("{turns}. The cost is unknown.")
+        });
     }
     if let Some(checks) = &of.checks {
         lines.push(format!(
@@ -607,10 +732,8 @@ pub fn details(of: &Outcome) -> String {
 }
 
 pub fn model(id: &str) -> &str {
-    MODELS
-        .iter()
-        .find(|(_, known)| *known == id)
-        .map_or(id, |(name, _)| name)
+    let known = MODELS.iter().find(|m| m.id == id);
+    known.map_or(id, |m| m.title)
 }
 
 fn effort(id: &str) -> String {

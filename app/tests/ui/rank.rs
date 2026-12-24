@@ -126,6 +126,41 @@ fn nothing_tells_who_made_a_result_before_the_blind_ranking() {
     assert_eq!(row.pictures, 1);
 }
 
+/// The builds that are there already are not of the provider that halted.
+#[test]
+fn a_halt_does_not_tell_whose_results_wait_for_the_blind_ranking() {
+    let bench = Bench::new("rank-halted");
+    bench.add_blind("a");
+    std::fs::write(
+        bench.root.join("experiments/a/versions/opus/version.json"),
+        r#"{"title":"Astra","model":"gpt-6.3-astra","effort":"high","skills":"none"}"#,
+    )
+    .unwrap();
+    let halted = r#"{"state":"waiting","reason":"Codex: You've hit your usage limit."}"#;
+    bench.write_outcome("a", "opus-2", halted);
+    let opened = open_with(bench.clone(), 1280, 800);
+    let window = &opened.window;
+    for running in [true, false] {
+        bench.set_running("a", running);
+        for screen in [Screen::Runs, Screen::Ranking, Screen::Compare, Screen::Rank] {
+            opened.app.open_at("a", screen);
+            a_second_later(&opened);
+            let told = told(&opened);
+            for word in ["Codex", "Claude", "GPT", "gpt", "Astra", "usage"] {
+                assert!(
+                    !told.contains(word),
+                    "{running}, {screen:?}: {word} in {told}"
+                );
+            }
+        }
+        let row = window.global::<Home>().get_rows().row_data(0).unwrap();
+        assert_eq!((row.halted.as_str(), row.outcome.as_str()), ("", ""));
+    }
+    // It still says that something is up.
+    let sub = window.global::<Benchmark>().get_sub();
+    assert!(sub.contains("Some builds halted"), "{sub}");
+}
+
 #[test]
 fn a_favourite_is_enough_and_then_only_the_notes_change() {
     let (demo, opened) = demo();

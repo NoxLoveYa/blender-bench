@@ -15,10 +15,7 @@ use crate::App;
 use crate::pictures::Want;
 use crate::reviews;
 use crate::ui::{Icons, MenuRow, OwnRanking, RankRow, Ranking, ReviewNow};
-use crate::words::{self, duration, money, number, version_then};
-
-/// Where there is no number.
-const NONE: &str = "-";
+use crate::words::{self, NONE, duration, money, number, version_then};
 
 pub struct State {
     /// In the order of the benchmark; each row knows its place, so that it glides there.
@@ -224,6 +221,7 @@ pub fn draw(app: &App) {
         global.set_now(now(app, &icons, experiment, running, placed));
         global.set_ranked(!ranks.is_empty());
         global.set_placed(placed);
+        global.set_cost_unknown(words::has_unknown_cost(experiment));
         global.set_own(own(experiment, &mine, review.map(|r| (r, &ranks[..]))));
         let (verdict, line) = words::verdict(&ranks, |id| title_of(experiment, id));
         global.set_verdict(verdict.into());

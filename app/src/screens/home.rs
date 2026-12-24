@@ -186,6 +186,12 @@ fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRo
                 .unwrap_or_default()
         }
         .into(),
+        halted: if hidden {
+            String::new()
+        } else {
+            words::halted(experiment)
+        }
+        .into(),
         when: words::ago(app.now().saturating_sub(experiment.created)).into(),
         pictures: shown.len() as i32,
         first: picture(0),
