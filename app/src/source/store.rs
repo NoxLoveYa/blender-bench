@@ -22,13 +22,9 @@ pub struct Disk {
 
 impl Disk {
     pub fn open() -> Self {
-        let missing = "The folder with the cases and versions was not found. Set BLENDER_BENCH_ROOT to it, then start again.";
-        root().map_or_else(
-            || Self {
-                store: Err(missing.into()),
-            },
-            |root| Self::at(&root),
-        )
+        Self {
+            store: Store::find(),
+        }
     }
 
     pub fn at(root: &Path) -> Self {
@@ -45,19 +41,6 @@ impl Disk {
     fn experiments_dir(&self) -> Result<PathBuf> {
         Ok(self.store()?.root().join("experiments"))
     }
-}
-
-/// `BLENDER_BENCH_ROOT`, else the nearest folder over the exe or the current one that holds the cases and versions.
-fn root() -> Option<PathBuf> {
-    if let Some(root) = std::env::var_os("BLENDER_BENCH_ROOT") {
-        return Some(root.into());
-    }
-    let starts = [std::env::current_exe(), std::env::current_dir()];
-    starts.iter().flatten().find_map(|start| {
-        let holds =
-            |folder: &&Path| folder.join("cases").is_dir() && folder.join("versions").is_dir();
-        start.ancestors().find(holds).map(Path::to_path_buf)
-    })
 }
 
 impl Source for Disk {

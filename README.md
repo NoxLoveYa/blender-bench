@@ -11,6 +11,9 @@ Builds run on your account with full access to a shell, without asking.
 
 `cargo run -p blender-bench -- --demo` shows the window with invented data and never starts a build.
 
+A second start brings the window to the front. `blender-bench --window [--benchmark <id>] [--screen
+compare|runs|averages]` opens another, independent one, as many as wanted; so does Ctrl+N.
+
 Each benchmark runs in a background process of its own, so it goes on when the window or the command that started it
 ends. At most 4 jobs run on the PC at once.
 

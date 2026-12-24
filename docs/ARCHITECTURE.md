@@ -44,6 +44,16 @@ worker answers in a `start-*` note.
   removes the file. Runs go back to `waiting`.
 - A worker that dies frees its locks and takes its builds with it (job objects). The next start recovers its runs.
 
+## Windows
+
+The main app has the tray icon and one instance. `--window` is a window in a process of its own; without `--benchmark` it
+shows the list, without `--screen` the results, or the runs while there are none. `--demo` goes with any of them.
+
+Windows only read the store and call `start` and `stop`. Closing or quitting never ends a benchmark, unless the user picks
+"Stop them and quit". Each visible window looks at the store once a second (`app/src/watch.rs`), at benchmarks at rest
+every tenth time, and reads only what changed. The theme is shared through `%LOCALAPPDATA%\blender-bench\theme.txt`
+(the demo: `blender-bench-demo`).
+
 ## Places
 
 At most `limit` jobs run on the PC at once (`bbench limit`, 4; 1 to 8), over all experiments and processes: a build
