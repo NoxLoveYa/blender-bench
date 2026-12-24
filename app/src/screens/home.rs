@@ -187,7 +187,7 @@ fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRo
         ("Running", icons.get_play())
     } else if counts.is_finished() {
         ("Finished", icons.get_check_circle())
-    } else if counts.done + counts.failed + reviews::lost(experiment) == 0 {
+    } else if counts.done + counts.failed + counts.left_out + reviews::lost(experiment) == 0 {
         ("Not started", icons.get_clock())
     } else {
         ("Stopped", icons.get_pause())

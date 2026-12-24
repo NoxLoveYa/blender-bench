@@ -20,6 +20,14 @@ pub const TESTS: &[(&str, fn())] = &[
         "a_review_never_starts_a_seventh_session",
         a_review_never_starts_a_seventh_session,
     ),
+    (
+        "a_refused_continue_does_not_wake_a_stopped_review",
+        a_refused_continue_does_not_wake_a_stopped_review,
+    ),
+    (
+        "a_review_asked_for_before_a_stop_never_runs",
+        a_review_asked_for_before_a_stop_never_runs,
+    ),
 ];
 
 /// A benchmark of one build with a review.
@@ -214,4 +222,43 @@ fn a_new_review_leaves_stopped_ones_to_continue() {
     assert_eq!(bench.run(&["wait", &id]).0, 0);
     assert_eq!(review_states(&bench, &id), ["done", "done", "done"]);
     assert_eq!(sessions(&bench), 10);
+}
+
+fn a_refused_continue_does_not_wake_a_stopped_review() {
+    let bench = Bench::new("refused-continue");
+    let hold = bench.stub().join("hold-review");
+    fs::write(&hold, "").unwrap();
+    let id = reviewed(&bench);
+    wait_until("first session", || sessions(&bench) == 1);
+    bench.ok(&["stop", &id]);
+    fs::remove_file(&hold).unwrap();
+
+    control::stopped_on_the_way(&bench, &id, &["continue", &id]);
+    // Only the new one runs.
+    bench.ok(&["review", &id, "--by", "test"]);
+    assert_eq!(bench.run(&["wait", &id]).0, 3);
+    assert_eq!(review_states(&bench, &id), ["waiting", "done"]);
+    assert_eq!(sessions(&bench), 4);
+}
+
+fn a_review_asked_for_before_a_stop_never_runs() {
+    let bench = Bench::new("late-review");
+    let id = reviewed(&bench);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    let store = bench::Store::open(&bench.root).unwrap();
+    // Asked for before the stop, it gets to the benchmark only after a newer one, which is at work.
+    let asked = std::time::SystemTime::now();
+    bench.ok(&["stop", &id]);
+    let hold = bench.stub().join("hold-review");
+    fs::write(&hold, "").unwrap();
+    bench.ok(&["review", &id, "--by", "test"]);
+    wait_until("session", || sessions(&bench) == 4);
+    let error = store
+        .review(&id, &bench::Reviewer::default(), "late", asked)
+        .unwrap_err();
+    assert!(error.contains("stopped"), "{error}");
+    fs::remove_file(&hold).unwrap();
+    assert_eq!(bench.run(&["wait", &id]).0, 3);
+    assert_eq!(review_states(&bench, &id), ["done", "done", "waiting"]);
+    assert_eq!(sessions(&bench), 6);
 }

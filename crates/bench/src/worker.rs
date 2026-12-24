@@ -13,24 +13,29 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::figures::Counts;
 use crate::files::{at, write_text};
-use crate::runner::{self, Start};
+use crate::runner::{self, RUNNING, Start};
 use crate::store::check_id;
-use crate::{Experiment, Result, Review, ReviewState, Store, detach};
+use crate::{Experiment, Result, Review, ReviewState, Reviewer, Store, detach, reviews};
 
 /// The first argument of a worker, then the root, the experiment and the name of its note.
 const ARGUMENT: &str = "--bench-worker";
-/// In its place for `Start::Review`.
+/// In its place for `Start::Review` and `Start::Again`, then with the review or the run behind.
 const FOR_REVIEW: &str = "--bench-reviewer";
+const FOR_AGAIN: &str = "--bench-again";
 /// Held by a runner while it works.
 pub const LOCK: &str = "lock";
 /// Held by a worker that works, until its process is gone.
 const ALIVE: &str = "alive";
-/// Held by a starter from before it launches a worker until that answers, so that `stop` sees a start under way.
+/// Held by one request at a time, from before it looks at the stop until its worker has answered: `stop` sees a start
+/// under way, and no other request comes in between.
 const STARTING: &str = "starting";
 /// There: the runner stops. It says when that was asked for, in nanoseconds since 1970, with `IDLE` behind when
 /// nothing was at work. A start asked for later removes it.
 pub const STOP: &str = "stop";
 const IDLE: &str = "idle";
+/// When the latest stop that a later start removed was asked for, so that a start asked for before it still gives
+/// way.
+const STOPPED_AT: &str = "stopped-at";
 /// Held for a moment to write `STOP`, or to read it and then remove it, so that no newer one is lost in between.
 const STOP_LOCK: &str = "stop.lock";
 /// A stop this far ahead of the clock is from before the clock was set back: no start gives way to it.
@@ -39,6 +44,10 @@ const AHEAD: Duration = Duration::from_secs(60);
 pub const STOPPED_START: &str = "it was stopped while it started";
 /// How long a stop may take to end what it stops.
 const ENDING: Duration = Duration::from_secs(120);
+/// How long a worker may take to answer.
+const ANSWER: Duration = Duration::from_secs(60);
+/// How much longer an answer that is there and does not read is tried: a virus scanner can hold it for a moment.
+const UNREADABLE: Duration = Duration::from_secs(5);
 /// What a worker writes to `stderr`.
 const LOG: &str = "worker.log";
 
@@ -109,23 +118,50 @@ fn wins(stop: SystemTime, asked: SystemTime, now: SystemTime) -> bool {
     stop >= asked && stop <= now + AHEAD
 }
 
-/// Removes a stop from before `asked`. To a later one the start gives way, and it is how the last work ended.
-fn take_older_stop(folder: &Path, asked: SystemTime) -> Result<()> {
-    let guard = folder.join(STOP_LOCK);
-    let _guard = lock(&guard).map_err(at(&guard))?;
-    let Some(mut stop) = read_stop(folder)? else {
-        return Ok(());
-    };
-    if wins(stop.at, asked, SystemTime::now()) {
-        stop.ended = true;
-        write_stop(folder, &stop)?;
-        return Err(STOPPED_START.into());
+fn read_time(file: &Path) -> Result<Option<SystemTime>> {
+    match fs::read_to_string(file) {
+        Ok(text) => Ok(from_nanos(text.trim())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(at(file)(e)),
     }
-    let file = folder.join(STOP);
-    match fs::remove_file(&file) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(&file)(e)),
+}
+
+fn remove(file: &Path) -> Result<()> {
+    match fs::remove_file(file) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(file)(e)),
         _ => Ok(()),
     }
+}
+
+/// A start that a stop came after gives way to it, and that stop is then how the last work ended. With `admit`, for a
+/// start that goes ahead, an older stop is removed; when it was asked for stays.
+fn check_stop(folder: &Path, asked: SystemTime, admit: bool) -> Result<()> {
+    let guard = folder.join(STOP_LOCK);
+    let _guard = lock(&guard).map_err(at(&guard))?;
+    let now = SystemTime::now();
+    let there = read_stop(folder)?;
+    let record = folder.join(STOPPED_AT);
+    // Of both, as an older program writes only `STOP`. One from before the clock was set back counts for nothing.
+    let latest = [there.as_ref().map(|stop| stop.at), read_time(&record)?]
+        .into_iter()
+        .flatten()
+        .filter(|&stop| stop <= now + AHEAD)
+        .max();
+    if latest.is_some_and(|stop| wins(stop, asked, now)) {
+        if let Some(mut stop) = there.filter(|stop| wins(stop.at, asked, now)) {
+            stop.ended = true;
+            write_stop(folder, &stop)?;
+        }
+        return Err(STOPPED_START.into());
+    }
+    if admit {
+        match latest {
+            Some(stop) => write_text(&record, &nanos(stop).to_string())?,
+            None => remove(&record)?,
+        }
+        remove(&folder.join(STOP))?;
+    }
+    Ok(())
 }
 
 /// Whether all that is left of a benchmark is reviews that are spent, for which no worker can do anything.
@@ -138,12 +174,57 @@ fn only_spent_left(experiment: &Experiment) -> bool {
         })
 }
 
+fn lock_starting(folder: &Path) -> Result<File> {
+    let file = folder.join(STARTING);
+    lock(&file).map_err(at(&file))
+}
+
 pub fn start(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<()> {
     // Says what is wrong with an experiment that is not there or damaged.
     store.experiment(id)?;
+    let _starting = lock_starting(&store.experiment_dir(id))?;
+    begin(store, id, why, asked)
+}
+
+/// `Store::review`.
+pub fn review(
+    store: &Store,
+    id: &str,
+    reviewer: &Reviewer,
+    by: &str,
+    asked: SystemTime,
+) -> Result<String> {
+    store.experiment(id)?;
     let folder = store.experiment_dir(id);
-    let starting = folder.join(STARTING);
-    let _starting = lock(&starting).map_err(at(&starting))?;
+    let _starting = lock_starting(&folder)?;
+    let review = reviews::ask(store, id, reviewer, by)?;
+    if let Err(e) = begin(store, id, Start::Review(&review), asked) {
+        reviews::did_not_start(&folder, &review, &e);
+        return Err(format!(
+            "{review} of \"{id}\" is asked for, but its start gave an error: {e}. Continuing the benchmark tries again."
+        ));
+    }
+    Ok(review)
+}
+
+/// Holds back every start, so that the caller can change the benchmark, once the process of a worker that ends is
+/// gone: it may take the lock once more.
+pub fn hold_starts(store: &Store, id: &str) -> Result<File> {
+    let folder = store.experiment_dir(id);
+    let starting = lock_starting(&folder)?;
+    let end = Instant::now() + ENDING;
+    while !is_running(store, id) && held(&folder.join(ALIVE)) {
+        if Instant::now() >= end {
+            return Err("its background process did not end within 2 minutes".into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(starting)
+}
+
+/// Called with `STARTING` held. Nothing that the request asks for is changed while a stop may still win over it.
+fn begin(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<()> {
+    let folder = store.experiment_dir(id);
     // What an older stop ends may still be there. The stop stays until that is gone, for it and for who waits in
     // `stop`.
     let end = Instant::now() + ENDING;
@@ -155,14 +236,36 @@ pub fn start(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<(
         }
         thread::sleep(Duration::from_millis(50));
     }
-    take_older_stop(&folder, asked)?;
     // A worker at work holds both; one that has only the lock may still give up.
-    if is_running(store, id) && held(&folder.join(ALIVE)) {
-        return Ok(());
+    let at_work = || is_running(store, id) && held(&folder.join(ALIVE));
+    loop {
+        check_stop(&folder, asked, false)?;
+        if at_work() {
+            match why {
+                Start::Continue => return Ok(()),
+                Start::Again(_) => return Err(runner::changing(id, RUNNING)),
+                Start::Review(review) => reviews::admit(&folder, review)?,
+            }
+            // Looked at again: one that ends does not look for reviews once more.
+            if at_work() {
+                return Ok(());
+            }
+        }
+        if matches!(why, Start::Continue) && only_spent_left(&store.experiment(id)?) {
+            return check_stop(&folder, asked, true);
+        }
+        launch(store, id, why, asked)?;
+        match why {
+            // Another worker was at work when this one came, so the review is still held back.
+            Start::Review(review) if reviews::held_back(&folder, review)? => {}
+            _ => return Ok(()),
+        }
     }
-    if only_spent_left(&store.experiment(id)?) {
-        return Ok(());
-    }
+}
+
+/// Starts a worker and waits until it has the benchmark.
+fn launch(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<()> {
+    let folder = store.experiment_dir(id);
     let exe = env::current_exe().map_err(|e| format!("where is this program: {e}"))?;
     // The worker reads from it the process id of its starter and when the start was asked for.
     let token = format!("start-{}-{}", process::id(), nanos(asked));
@@ -170,14 +273,17 @@ pub fn start(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<(
     let note = folder.join(&token);
     File::create(&note).map_err(at(&note))?;
     let root = store.root().to_string_lossy();
-    let argument = match why {
-        Start::Continue => ARGUMENT,
-        Start::Review => FOR_REVIEW,
+    let (argument, of) = match why {
+        Start::Continue => (ARGUMENT, None),
+        Start::Again(run) => (FOR_AGAIN, Some(run)),
+        Start::Review(review) => (FOR_REVIEW, Some(review)),
     };
-    let pid = detach::launch(&exe, &[argument, &root, id, &token], &[]).inspect_err(|_| {
+    let mut args = vec![argument, &root, id, &token];
+    args.extend(of);
+    let pid = detach::launch(&exe, &args, &[]).inspect_err(|_| {
         let _ = fs::remove_file(&note);
     })?;
-    answer_of(pid, &note, &folder.join(LOG))
+    answer_of(pid, &note, &folder.join(LOG), ANSWER)
 }
 
 /// Where the note goes once the worker has written its answer into it.
@@ -186,19 +292,22 @@ fn answered(note: &Path) -> PathBuf {
 }
 
 /// Waits for the answer of the worker: empty when it has the benchmark, else why not.
-fn answer_of(pid: u32, note: &Path, log: &Path) -> Result<()> {
+fn answer_of(pid: u32, note: &Path, log: &Path, patience: Duration) -> Result<()> {
     let answered = answered(note);
-    let end = Instant::now() + Duration::from_secs(60);
+    let end = Instant::now() + patience;
     loop {
         let gone = !alive(pid);
-        if let Ok(answer) = fs::read_to_string(&answered) {
-            let _ = fs::remove_file(&answered);
-            return if answer.is_empty() {
-                Ok(())
-            } else {
-                Err(answer)
-            };
-        }
+        let unread = match fs::read_to_string(&answered) {
+            Ok(answer) => {
+                let _ = fs::remove_file(&answered);
+                return if answer.is_empty() {
+                    Ok(())
+                } else {
+                    Err(answer)
+                };
+            }
+            Err(e) => e,
+        };
         // Once the note is taken back the worker cannot answer, so it does not work. When it is not there, the
         // worker has answered this very moment, which the next round reads.
         if (gone || Instant::now() >= end)
@@ -210,6 +319,13 @@ fn answer_of(pid: u32, note: &Path, log: &Path) -> Result<()> {
             } else {
                 format!("the background process {pid} did not answer within 60 seconds")
             });
+        }
+        // Not for ever, while the caller holds back every other start. It may well be at work.
+        if Instant::now() >= end + UNREADABLE {
+            return Err(format!(
+                "it is unknown whether it started: the answer of the background process {pid} cannot be read: {}",
+                at(&answered)(unread)
+            ));
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -286,12 +402,17 @@ pub fn was_stopped(store: &Store, id: &str) -> bool {
 /// Does the work when this process was started as a worker.
 pub fn run_if_asked() -> bool {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
-    let [argument, root, id, token] = args.as_slice() else {
+    let [argument, root, id, token, of @ ..] = args.as_slice() else {
         return false;
     };
+    let of = of
+        .first()
+        .map(|of| of.to_string_lossy())
+        .unwrap_or_default();
     let why = match argument {
         a if a == ARGUMENT => Start::Continue,
-        a if a == FOR_REVIEW => Start::Review,
+        a if a == FOR_AGAIN => Start::Again(&of),
+        a if a == FOR_REVIEW => Start::Review(&of),
         _ => return false,
     };
     let (id, token) = (id.to_string_lossy(), token.to_string_lossy());
@@ -319,7 +440,7 @@ fn work(store: &Store, id: &str, token: &str, why: Start) {
     // Without it every stop wins.
     let asked = parts.next().and_then(from_nanos).unwrap_or(UNIX_EPOCH);
     // Called with `lock` held and all checked.
-    let ready = || {
+    let admit = || {
         // A starter that died no longer holds its lock, so a `stop` may have found nothing to do before this
         // worker had `lock`. Looked at only now, so that a stop cannot miss both.
         if !starter.is_some_and(alive) {
@@ -327,21 +448,25 @@ fn work(store: &Store, id: &str, token: &str, why: Start) {
             return Err("its starter is gone".into());
         }
         keep_alive(&folder.join(ALIVE));
-        take_older_stop(&folder, asked)?;
+        check_stop(&folder, asked, true)
+    };
+    let ready = || {
         if !answer(&note, "") {
             return Err("its starter no longer waits for it".into());
         }
         Ok(())
     };
-    match runner::start(store.clone(), id, Box::new(|| {}), why, ready) {
+    match runner::start(store.clone(), id, Box::new(|| {}), why, admit, ready) {
         Ok(runner) => {
             stay_awake();
             runner.join();
         }
         Err(e) => {
             eprintln!("{e}");
-            // Another one is at work on it: that is what was asked for.
-            let there = is_running(store, id) && held(&folder.join(ALIVE));
+            // Another one is at work on it: that is what was asked for, but not by who wants to change a run.
+            let there = !matches!(why, Start::Again(_))
+                && is_running(store, id)
+                && held(&folder.join(ALIVE));
             answer(&note, if there { "" } else { &e });
         }
     }
@@ -418,12 +543,26 @@ mod tests {
         fs::write(folder.join(STOP), "").unwrap();
         let old = read_stop(&folder).unwrap().unwrap();
         assert!(old.ended && old.at > before);
-        assert_eq!(
-            take_older_stop(&folder, before),
-            Err(STOPPED_START.to_string())
-        );
-        take_older_stop(&folder, SystemTime::now() + Duration::from_secs(60)).unwrap();
+        let stopped = Err(STOPPED_START.to_string());
+        assert_eq!(check_stop(&folder, before, true), stopped);
+        let later = SystemTime::now() + Duration::from_secs(60);
+        check_stop(&folder, later, true).unwrap();
         assert!(!folder.join(STOP).exists());
+        assert_eq!(check_stop(&folder, before, true), stopped);
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_answer_that_never_reads_is_not_waited_for_for_ever() {
+        let folder = env::temp_dir().join(format!("bench-answer-{}", process::id()));
+        let note = folder.join("start-1-1");
+        // A folder in its place: there, and no read of it works.
+        fs::create_dir_all(answered(&note)).unwrap();
+        let said = answer_of(process::id(), &note, &folder.join(LOG), Duration::ZERO);
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(
+            said.unwrap_err()
+                .starts_with("it is unknown whether it started")
+        );
     }
 }

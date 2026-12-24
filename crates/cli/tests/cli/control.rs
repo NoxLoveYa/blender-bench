@@ -22,6 +22,18 @@ pub const TESTS: &[(&str, fn())] = &[
         "a_stop_wins_over_a_start_asked_for_before_it",
         a_stop_wins_over_a_start_asked_for_before_it,
     ),
+    (
+        "a_start_from_before_a_stop_stays_refused_after_a_newer_one",
+        a_start_from_before_a_stop_stays_refused_after_a_newer_one,
+    ),
+    (
+        "a_refused_again_leaves_the_run_and_its_session",
+        a_refused_again_leaves_the_run_and_its_session,
+    ),
+    (
+        "a_benchmark_without_its_experiment_file_is_listed_and_stops",
+        a_benchmark_without_its_experiment_file_is_listed_and_stops,
+    ),
 ];
 
 /// A benchmark of one build that nothing has started yet, and its folder.
@@ -151,4 +163,96 @@ fn a_worker_that_cannot_answer_starts_no_session() {
     let answer = fs::read(folder.join(format!("{token}.answer"))).unwrap();
     assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
     assert_eq!(count(&bench.stub(), "seen-build-"), 1);
+}
+
+/// Stops the benchmark while the command starts it: once the worker has the lock and has not answered.
+pub fn stopped_on_the_way(bench: &Bench, id: &str, args: &[&str]) {
+    let folder = bench.root.join("experiments").join(id);
+    // As after a start that took the stop away: an older one that is there would make this one wait for `alive`.
+    let _ = fs::remove_file(folder.join("stop"));
+    // A worker takes this lock before it answers, so it waits here.
+    let alive = fs::File::create(folder.join("alive")).unwrap();
+    alive.lock().unwrap();
+    thread::scope(|scope| {
+        let started = scope.spawn(|| bench.run(args));
+        wait_until("worker under way", || is_held(&folder.join("lock")));
+        let stopped = scope.spawn(|| bench.ok(&["stop", id]));
+        wait_until("stop", || folder.join("stop").exists());
+        alive.unlock().unwrap();
+        let (code, said) = started.join().unwrap();
+        stopped.join().unwrap();
+        assert_eq!(code, 1, "{said}");
+        assert!(
+            said["error"].as_str().unwrap().contains("stopped"),
+            "{said}"
+        );
+    });
+}
+
+fn a_start_from_before_a_stop_stays_refused_after_a_newer_one() {
+    let bench = Bench::new("stop-older");
+    let store = bench::Store::open(&bench.root).unwrap();
+    let (id, _) = created(&bench);
+    let asked = SystemTime::now();
+    bench.ok(&["stop", &id]);
+    // The newer one takes the stop away.
+    bench.hold();
+    bench.ok(&["continue", &id]);
+    let error = store.start(&id, asked).unwrap_err();
+    assert!(error.contains("stopped"), "{error}");
+    // Which does not end the newer one.
+    assert!(store.is_running(&id));
+    bench.release();
+    resume::finishes(&bench, &id);
+}
+
+fn a_refused_again_leaves_the_run_and_its_session() {
+    let bench = Bench::new("refused-again");
+    bench.hold();
+    let id = bench.start("a", "1");
+    wait_until("build", || count(&bench.stub(), "build-") == 1);
+    bench.ok(&["stop", &id]);
+    bench.release();
+    let run = bench.root.join("experiments").join(&id).join("runs/a-1");
+    let left = || {
+        let files = ["outcome.json", "session.txt", "log.jsonl", "prompt.md"]
+            .map(|name| fs::read(run.join(name)).ok());
+        let transcripts = count(&bench.root.join("state/claude/projects/work"), "");
+        (files, transcripts)
+    };
+    let before = left();
+    assert!(before.0.iter().all(Option::is_some) && before.1 > 0);
+    stopped_on_the_way(&bench, &id, &["again", &id, "--run", "a-1"]);
+    assert_eq!(left(), before);
+    // The session that was paid for is gone on with.
+    bench.ok(&["continue", &id]);
+    resume::finishes(&bench, &id);
+    assert_eq!(resume::runs(&bench, &id)[0]["resumed"], 1);
+}
+
+fn a_benchmark_without_its_experiment_file_is_listed_and_stops() {
+    let bench = Bench::new("unlisted");
+    let (never_run, folder) = created(&bench);
+    bench.hold();
+    let id = bench.start("a", "1");
+    wait_until("build", || count(&bench.stub(), "build-") == 1);
+    let experiments = bench.root.join("experiments");
+    fs::remove_file(experiments.join(&id).join("experiment.json")).unwrap();
+    fs::remove_file(folder.join("experiment.json")).unwrap();
+    // As a `create` that died half way left it.
+    fs::create_dir_all(experiments.join("half/case")).unwrap();
+    let list = bench.ok(&["list"]);
+    let mut damaged: Vec<&str> = list["damaged"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_str().unwrap())
+        .collect();
+    damaged.sort();
+    let mut published = [id.as_str(), never_run.as_str()];
+    published.sort();
+    assert_eq!(damaged, published, "{list}");
+    let said = bench.ok(&["stop", &id]);
+    assert_eq!(said["status"], "stopped", "{said}");
+    assert!(!bench::Store::open(&bench.root).unwrap().is_running(&id));
 }

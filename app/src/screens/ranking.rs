@@ -248,6 +248,11 @@ pub fn draw(app: &App) {
 
         let places = reviews::places(&ranks);
         let leaders = reviews::leaders(&ranks);
+        // A version with all its runs left out is in neither ranking: its row goes below the ranked ones.
+        let listed = |id: &str| match ranks.is_empty() {
+            true => mine.iter().any(|r| r.version == id),
+            false => ranks.iter().any(|r| r.version == id),
+        };
         let row = |(i, version): (usize, &Version)| {
             let at = ranks.iter().position(|r| r.version == version.id);
             // Alone it gives the order.
@@ -258,7 +263,17 @@ pub fn draw(app: &App) {
                 .and_then(|w| app.picture(&w))
                 .unwrap_or_default();
             let row = RankRow {
-                at: at.or(of_mine.filter(|_| ranks.is_empty())).unwrap_or(i) as i32,
+                at: at
+                    .or(of_mine.filter(|_| ranks.is_empty()))
+                    .unwrap_or_else(|| {
+                        let others = experiment.versions.iter();
+                        let above = others.filter(|v| listed(&v.id)).count();
+                        above
+                            + experiment.versions[..i]
+                                .iter()
+                                .filter(|v| !listed(&v.id))
+                                .count()
+                    }) as i32,
                 picture: shown.image,
                 ground: shown.ground,
                 place: place.map_or(String::new(), |p| p.to_string()).into(),

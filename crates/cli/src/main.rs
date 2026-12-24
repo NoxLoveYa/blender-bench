@@ -33,6 +33,7 @@ const HELP: &str = "bbench: benchmarks of Blender skills and models. Prints JSON
   stop <id>
   continue <id>                  goes on with what is left; a cut build resumes its session
   again <id> --run <run id>      builds a lost or cut run anew: one more session, only on the owner's word
+  leave-out <id> --run <run id>  ends a lost or cut run unpaid: it counts for nothing, for good; on the owner's word
   reviewers
   review <id> [--reviewer <model>[:<effort>]] --by <name>
   ranking <id> [--review <review id>] [--quality <0-100>]
@@ -78,7 +79,7 @@ fn run(mut argv: Vec<String>) -> Result<Output> {
         "review" => &["reviewer", "by"],
         "ranking" => &["review", "quality"],
         "wait" => &["minutes"],
-        "again" => &["run"],
+        "again" | "leave-out" => &["run"],
         "compare" => &["view", "turn", "runs", "out"],
         "open" => &["screen"],
         _ => &[],
@@ -99,6 +100,7 @@ fn run(mut argv: Vec<String>) -> Result<Output> {
         "stop" => commands::runs::stop(args),
         "continue" => commands::runs::resume(args),
         "again" => commands::runs::again(args),
+        "leave-out" => commands::runs::leave_out(args),
         "reviewers" => commands::review::reviewers(args),
         "review" => commands::review::review(args),
         "ranking" => commands::review::ranking(args),

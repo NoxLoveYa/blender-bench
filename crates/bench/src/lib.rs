@@ -113,7 +113,9 @@ impl Store {
 
     /// Freezes the case and the skills of every version into the experiment, so later edits do not change it.
     pub fn create(&self, new: &NewExperiment) -> Result<String> {
-        freeze::create(self, new)
+        let id = freeze::create(self, new)?;
+        store::mark_published(&self.experiment_dir(&id));
+        Ok(id)
     }
 
     /// Does every run that is left, in a background process of its own: it goes on when the caller ends. Also how a
@@ -123,18 +125,16 @@ impl Store {
         worker::start(self, id, Start::Continue, asked)
     }
 
-    /// Builds a `lost` or cut run anew and does what else is left, as `start`. It spends one more session.
+    /// Builds a `lost` or cut run anew and does what else is left, as `start`. It spends one more session. What the
+    /// old session left is removed only once no `stop` wins over this call.
     pub fn build_again(&self, id: &str, run: &str, asked: SystemTime) -> Result<()> {
-        runner::forget_session(self, id, run)?;
-        self.start(id, asked).map_err(|e| {
-            format!("run \"{run}\" is ready to be built again, but \"{id}\" did not start: {e}. Continuing it tries again.")
-        })
+        worker::start(self, id, Start::Again(run), asked)
     }
 
     /// Ends a `lost` or cut run without paying for it again: it becomes `State::LeftOut`, for good. Only while nothing
     /// works on the benchmark. It starts nothing.
-    pub fn leave_out(&self, _id: &str, _run: &str) -> Result<()> {
-        Err("not made yet".into())
+    pub fn leave_out(&self, id: &str, run: &str) -> Result<()> {
+        runner::leave_out(self, id, run)
     }
 
     /// The owner's ranking and notes: the stored one, or a new one that holds only the letters of the results, drawn
@@ -171,12 +171,7 @@ impl Store {
         by: &str,
         asked: SystemTime,
     ) -> Result<String> {
-        let review = reviews::ask(self, id, reviewer, by)?;
-        worker::start(self, id, Start::Review, asked).map_err(|e| {
-            reviews::did_not_start(&self.experiment_dir(id), &review, &e);
-            format!("{review} of \"{id}\" is asked for but did not start: {e}. Continuing the benchmark tries again.")
-        })?;
-        Ok(review)
+        worker::review(self, id, reviewer, by, asked)
     }
 
     /// Stops a benchmark, whoever started it, and waits until its processes are gone. None at work is no error. A

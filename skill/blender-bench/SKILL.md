@@ -23,6 +23,7 @@ the versions by quality and time.
 - Never stop or continue a benchmark that you did not start (`by` in `list`).
 - A cut build goes on in its own session with `continue`. A run with `lost` true cannot: `again <id> --run <run id>`
   pays for a new build, so ask the user first. It also takes a cut run that `continue` fails on every time.
+  `leave-out <id> --run <run id>` ends such a run unpaid: it counts for nothing, for good; also only on their word.
 
 ## The owner's own ranking
 

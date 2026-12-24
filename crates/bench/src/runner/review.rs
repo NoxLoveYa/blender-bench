@@ -85,10 +85,12 @@ pub fn recover(experiment: &Path, review: &mut Review, start: Start) -> Result<(
         (_, ReviewState::Done) => return Ok(()),
         (_, ReviewState::Waiting) if review.is_spent() => return Ok(()),
         (_, ReviewState::Reviewing) if review.is_spent() => reviews::spent_reason(),
-        (Start::Continue, ReviewState::Waiting) if review.reason.is_empty() => return Ok(()),
-        (Start::Continue, _) => String::new(),
-        (Start::Review, ReviewState::Reviewing) => INTERRUPTED.into(),
-        (Start::Review, ReviewState::Waiting) => return Ok(()),
+        (Start::Continue | Start::Again(_), ReviewState::Waiting) if review.reason.is_empty() => {
+            return Ok(());
+        }
+        (Start::Continue | Start::Again(_), _) => String::new(),
+        (Start::Review(_), ReviewState::Reviewing) => INTERRUPTED.into(),
+        (Start::Review(_), ReviewState::Waiting) => return Ok(()),
     };
     if review.state == ReviewState::Reviewing {
         build::clear_work(&reviews::folder(experiment, &review.id));

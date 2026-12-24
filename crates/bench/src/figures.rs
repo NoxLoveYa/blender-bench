@@ -36,10 +36,17 @@ pub(crate) fn round(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
 }
 
+/// Whether anything of the version counts: a run that was left out does not.
+fn counts(experiment: &Experiment, version: &str) -> bool {
+    let mut runs = experiment.runs.iter();
+    runs.any(|r| r.version == version && r.outcome.state != State::LeftOut)
+}
+
 /// The quality of one version, and the variance of that mean from how far its runs and the passes are apart.
 fn quality_of(experiment: &Experiment, review: &Review, version: &str) -> (f64, f64) {
     let (mut qualities, mut passes) = (Vec::new(), Vec::new());
-    for run in experiment.runs.iter().filter(|r| r.version == version) {
+    let runs = experiment.runs.iter().filter(|r| r.version == version);
+    for run in runs.filter(|r| r.outcome.state != State::LeftOut) {
         // A failed run has no score.
         let score = review.scores.iter().find(|s| s.run == run.id);
         qualities.push(score.map_or(0.0, |s| s.quality));
@@ -59,14 +66,18 @@ fn quality_of(experiment: &Experiment, review: &Review, version: &str) -> (f64, 
 }
 
 /// The versions of an experiment by a finished review of it, the best first; empty while the review is not done.
-/// `quality_share` is 0 to 1.
+/// `quality_share` is 0 to 1. A version with all its runs left out is not among them.
 pub fn ranking(experiment: &Experiment, review: &Review, quality_share: f32) -> Vec<Rank> {
     if review.state != ReviewState::Done {
         return Vec::new();
     }
     let share = f64::from(quality_share.clamp(0.0, 1.0));
-    let times: Vec<f64> = experiment
+    let versions: Vec<&Version> = experiment
         .versions
+        .iter()
+        .filter(|v| counts(experiment, &v.id))
+        .collect();
+    let times: Vec<f64> = versions
         .iter()
         .map(|v| averages(experiment, &v.id).time.map_or(0.0, |t| t.average))
         .collect();
@@ -75,16 +86,14 @@ pub fn ranking(experiment: &Experiment, review: &Review, quality_share: f32) -> 
         let done = |r: &Run| r.version == version.id && r.outcome.state == State::Done;
         experiment.runs.iter().any(done)
     };
-    let fastest = experiment
-        .versions
+    let fastest = versions
         .iter()
         .zip(&times)
         .filter(|&(version, &t)| t > 0.0 && made(version))
         .map(|(_, &t)| t)
         .fold(f64::MAX, f64::min);
-    let mut ranked: Vec<(Rank, f64)> = experiment
-        .versions
-        .iter()
+    let mut ranked: Vec<(Rank, f64)> = versions
+        .into_iter()
         .zip(times)
         .map(|(version, seconds)| {
             let (quality, variance) = quality_of(experiment, review, &version.id);
@@ -138,7 +147,8 @@ pub struct HumanRank {
 }
 
 /// The versions by the owner's order, the best first; empty while the order is empty. A failed run loses against
-/// every run with pictures and ties with the other failed ones.
+/// every run with pictures and ties with the other failed ones. A run that was left out is in no comparison, and a
+/// version with no other has no place.
 pub fn human_ranking(experiment: &Experiment, judgement: &Judgement) -> Vec<HumanRank> {
     if judgement.order.is_empty() {
         return Vec::new();
@@ -163,6 +173,7 @@ pub fn human_ranking(experiment: &Experiment, judgement: &Judgement) -> Vec<Huma
     let mut ranked: Vec<HumanRank> = experiment
         .versions
         .iter()
+        .filter(|version| counts(experiment, &version.id))
         .map(|version| {
             let (own, others): (Vec<_>, Vec<_>) =
                 results.iter().partition(|(v, _)| *v == version.id);
@@ -585,6 +596,45 @@ mod tests {
             .into_iter()
             .map(|r| (r.version, r.wins, r.place))
             .collect()
+    }
+
+    #[test]
+    fn a_left_out_run_counts_for_nothing() {
+        // `b` has one result and one run left out, `c` nothing but one left out.
+        let runs = [
+            ("a", 100.0, Some((80.0, 0.0))),
+            ("b", 100.0, Some((60.0, 0.0))),
+            ("b", 100.0, None),
+            ("c", 100.0, None),
+        ];
+        let (mut experiment, review) = reviewed(&runs);
+        let third = experiment.versions[0].clone();
+        experiment.versions.push(Version {
+            id: "c".into(),
+            ..third
+        });
+        for run in &mut experiment.runs[2..] {
+            run.outcome.state = State::LeftOut;
+        }
+        let ranked: Vec<_> = ranking(&experiment, &review, 1.0)
+            .into_iter()
+            .map(|r| (r.version, r.quality))
+            .collect();
+        assert_eq!(ranked, [("a".into(), 80.0), ("b".into(), 60.0)]);
+        let judgement = Judgement {
+            order: vec![vec!["0".into()]],
+            ..Judgement::default()
+        };
+        let owner: Vec<_> = human_ranking(&experiment, &judgement)
+            .into_iter()
+            .map(|r| (r.version, r.wins))
+            .collect();
+        assert_eq!(owner, [("a".into(), 100.0), ("b".into(), 0.0)]);
+        for run in &mut experiment.runs {
+            run.outcome.state = State::LeftOut;
+        }
+        assert!(ranking(&experiment, &review, 1.0).is_empty());
+        assert!(human_ranking(&experiment, &judgement).is_empty());
     }
 
     fn won(version: &str, wins: f64, place: u32) -> (String, f64, u32) {

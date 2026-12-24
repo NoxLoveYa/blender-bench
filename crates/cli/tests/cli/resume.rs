@@ -25,6 +25,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "a_cut_run_is_built_anew_when_asked",
         a_cut_run_is_built_anew_when_asked,
     ),
+    (
+        "a_cut_run_can_be_left_out_unpaid",
+        a_cut_run_can_be_left_out_unpaid,
+    ),
 ];
 
 /// What the builds were started with, in their order: of one program, told by its first argument.
@@ -421,4 +425,101 @@ fn a_cut_run_is_built_anew_when_asked() {
     assert_eq!(builds.len(), 2);
     let new = after(&builds[1], "--session-id").unwrap();
     assert_ne!(Some(new), after(&builds[0], "--session-id"));
+}
+
+fn a_cut_run_can_be_left_out_unpaid() {
+    let bench = Bench::new("left-out");
+    let new = bench::NewExperiment {
+        title: String::new(),
+        case: "box".into(),
+        versions: vec!["a".into(), "b".into()],
+        repeats: 2,
+        parallel: 1,
+        by: "test".into(),
+        review: Some(bench::Reviewer::default()),
+        human_first: false,
+    };
+    let store = bench::Store::open(&bench.root).unwrap();
+    let id = store.create(&new).unwrap();
+    // As sessions that were cut and cannot be gone on with: one of `a`, both of `b`.
+    let cut = ["a-1", "b-1", "b-2"];
+    for run in cut {
+        let run = bench
+            .root
+            .join("experiments")
+            .join(&id)
+            .join("runs")
+            .join(run);
+        let log = r#"{"type":"assistant","message":{"model":"claude-a"}}"#;
+        fs::write(run.join("log.jsonl"), log).unwrap();
+        fs::write(run.join("outcome.json"), r#"{"state":"building"}"#).unwrap();
+    }
+    bench.hold();
+    bench.ok(&["continue", &id]);
+    building(&bench, 1);
+    let leave_out = |run: &str| bench.run(&["leave-out", &id, "--run", run]);
+    let (code, said) = leave_out("a-1");
+    assert_eq!(code, 1, "{said}");
+    assert!(
+        said["error"].as_str().unwrap().contains("while it runs"),
+        "{said}"
+    );
+    bench.release();
+    waits(&bench, &id);
+    for run in cut {
+        let (code, said) = leave_out(run);
+        assert_eq!(code, 0, "{said}");
+    }
+    let shown = bench.ok(&["show", &id]);
+    assert_eq!(shown["counts"]["left-out"], 3, "{shown}");
+    // The review that was asked for waits: nothing was started.
+    assert_eq!(shown["status"], "stands-still", "{shown}");
+    let states: Vec<_> = bench
+        .states(&id)
+        .into_iter()
+        .map(|(state, _)| state)
+        .collect();
+    assert_eq!(states, ["left-out", "left-out", "done", "left-out"]);
+    for args in [["again", "a-1"], ["leave-out", "a-1"]] {
+        let (code, said) = bench.run(&[args[0], &id, "--run", args[1]]);
+        assert_eq!(code, 1, "{said}");
+        assert!(
+            said["error"].as_str().unwrap().contains("holds no session"),
+            "{said}"
+        );
+    }
+    assert_eq!(count(&bench.stub(), "prompt-"), 0);
+    bench.ok(&["continue", &id]);
+    finishes(&bench, &id);
+    assert_eq!(count(&bench.stub(), "prompt-"), 3);
+    assert_eq!(calls(&bench, "-p").len(), 1);
+
+    let ranking = bench.ok(&["ranking", &id])["ranking"].clone();
+    let [only] = ranking.as_array().unwrap().as_slice() else {
+        panic!("{ranking}");
+    };
+    assert_eq!(only["version"], "a", "{ranking}");
+    let [run] = only["runs"].as_array().unwrap().as_slice() else {
+        panic!("{ranking}");
+    };
+    assert_eq!(run["run"], "a-2", "{ranking}");
+    assert_eq!(only["quality"], run["quality"], "{ranking}");
+
+    // With nothing left at all, a review spends nothing and ranks nothing.
+    let (id, folder) = control::created(&bench);
+    let run = folder.join("runs/a-1");
+    fs::write(
+        run.join("log.jsonl"),
+        r#"{"type":"assistant","message":{}}"#,
+    )
+    .unwrap();
+    fs::write(run.join("outcome.json"), r#"{"state":"building"}"#).unwrap();
+    bench.ok(&["leave-out", &id, "--run", "a-1"]);
+    bench.ok(&["review", &id, "--by", "test"]);
+    finishes(&bench, &id);
+    assert_eq!(
+        bench.ok(&["ranking", &id])["ranking"],
+        serde_json::json!([])
+    );
+    assert_eq!(count(&bench.stub(), "prompt-"), 3);
 }

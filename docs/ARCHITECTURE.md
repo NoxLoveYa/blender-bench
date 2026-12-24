@@ -14,8 +14,8 @@ versions/<id>.json                         tracked
 blender/photograph.py                      checks and renders one result
 experiments/<id>/                          not tracked
   experiment.json                          title, created, parallel, order of the runs; written last
-  lock                                     held by the runner at work, so there is only one
-  alive, starting, stop, stop.lock, worker.log      the background process: see below
+  lock                                     held by the runner at work, so there is only one; made with the experiment
+  alive, starting, stop, stop.lock, stopped-at, worker.log      the background process: see below
   case/                                    frozen copy of the case
   versions/<id>/version.json, skills/, agent.md     frozen; no skills or agent.md for `none`
   runs/<version>-<n>/outcome.json, prompt.md, log.jsonl, stderr.log, photograph.log, work.txt,
@@ -26,6 +26,9 @@ experiments/<id>/                          not tracked
                      pass-<p>.prompt.md, .log.jsonl, .stderr.log (pass-<p>-again.*: its second try),
                      pass-<p>.damaged-<n>.json (a marks file that could not be used, kept)
 ```
+
+A folder is listed once it has `experiment.json` or `lock`: one that lost the first is listed as damaged and `stop`
+works on it, one that was never made to the end is not listed.
 
 JSON files are written to a temporary name, then renamed, so that a reader never sees half a file. Ids (folder and file
 names) are letters, digits, `-`, `_` and `.`.
@@ -38,17 +41,27 @@ fewer), in `refs/<file>-frames/` when the experiment is made. A build gets the f
 `Store::start` starts the calling program again (`is_worker` in its `main` sees the hidden argument) as the worker of
 one experiment, which runs a `Runner` to its end. It returns when the worker has answered, or with its error.
 
-- The starter holds `starting` until it has the answer, so that two starts follow each other and a `stop` sees a start
-  whose worker holds nothing yet.
-- A stop that comes after a start wins. A start carries the time it was asked for, `stop` writes its own into the file
-  `stop`, also when nothing runs. The starter, and the worker before it answers, remove only a `stop` from before their
-  start, under `stop.lock`; to a later one, or one of the same moment, they give way. One more than a minute ahead of the
-  clock is from before the clock was set back and counts as old. An empty `stop`, of an older program, counts by the
-  file's time.
+- `start`, `build_again` and `review` are requests. Each holds `starting` from before it looks at the stop until its
+  worker has answered, so that two follow each other and a `stop` sees one whose worker holds nothing yet.
+- A stop that comes after a request wins. A request carries the time it was asked for, `stop` writes its own into the
+  file `stop`, also when nothing runs. A request from before it, or of the same moment, gives way. One that goes ahead
+  removes the `stop` and keeps its time in `stopped-at`, so that an older request that comes late still gives way; both
+  under `stop.lock`. A time more than a minute ahead of the clock is from before the clock was set back and counts as
+  old. An empty `stop`, of an older program, counts by the file's time.
+- **Nothing that a request asks for is changed before it is admitted.** Locks, in order: `starting` (the starter), then
+  `lock` and `alive` (the worker), then `stop.lock`. Admission is the look at the stop with `starting` held, and by the
+  worker with `lock` held, after its checks (`admit` of `runner::start`). Only then are the recovery that a start does,
+  the removal of what `build_again` builds anew, and the letting go of a review's reason done. What a crash left
+  `building` is recovered before, whoever asks: it was paid for.
+- A review that is asked for is written with a reason ("Not started yet"), so no runner takes it up; admission removes
+  the reason. One that was refused waits for `start`. Its file is written for it only while `lock` is free.
 - The answer is a `start-*` note that the starter makes empty and the worker fills and renames to `*.answer`. After
-  60 s the starter deletes the note instead: the one who comes first wins. A worker works only once its answer is
-  there (`ready` of `runner::start`, after its checks and the recovery), so "did not start" means that nothing is spent.
-  It also ends without work when its starter is gone, or a later `stop` is there.
+  60 s the starter deletes the note instead: the one who comes first wins. An answer that is there and cannot be read
+  for 5 s more is given up: then it is unknown whether it started. A worker works only once its answer is there
+  (`ready` of `runner::start`), so "did not start" means that nothing is spent. It also ends without work when its
+  starter is gone, or a later `stop` is there.
+- `leave_out` starts nothing: with `starting` and `lock` held it writes the run `left-out`, then removes what its
+  session left but the logs.
 
 - Windows makes the worker through WMI (`Win32_Process.Create`, run by PowerShell: `detach.rs`). So it is in no job
   object and no process tree of its starter and holds none of its pipes: an agent's shell that ends all it started
@@ -62,7 +75,7 @@ one experiment, which runs a `Runner` to its end. It returns when the worker has
   every runner watches, and waits until `starting`, `lock` and `alive` are free, or a later start has removed the file,
   which it does only once they were. `idle` in the file says that nothing was at work: `was_stopped` is then false. Runs
   go back to `waiting`.
-- A worker that dies frees its locks and takes its builds with it (job objects). The next start recovers its runs
+- A worker that dies frees its locks and takes its builds with it (job objects). The next request recovers its runs
   (`runner/recover.rs`).
 - A start first asks of the frozen case, versions and reviewers what was asked when they were made, and refuses two run
   folders that Windows takes for one. Looking at such an experiment still works.
@@ -213,7 +226,9 @@ that session (`runner/session.rs`):
   before sessions were kept) is `waiting` with `lost`. No start touches it: only `Store::build_again`
   (`bbench again`) removes what it left and builds it anew. It does the same for a cut run that is not `lost`, whose
   resumes may fail for ever.
-- When a build ended, or is built again, the program's transcript of that one session is deleted: the files under
+- `Store::leave_out` (`bbench leave-out`) ends such a run without paying again, for good: it is `left-out`, which
+  counts as ended and is in no ranking and no average. A version with all its runs left out has no place.
+- When a build ended, is left out or is built again, the program's transcript of that one session is deleted: the files under
   `projects/` of `CLAUDE_CONFIG_DIR` (`~/.claude`), and the rollouts under `sessions/` and `archived_sessions/` of
   `CODEX_HOME` (`~/.codex`), that have the id in their name. Stand-ins have these folders under `BENCH_STATE_DIR`. What
   else the programs note about a session stays: Claude Code's `file-history/`, `tasks/` and `session-env/`, Codex's

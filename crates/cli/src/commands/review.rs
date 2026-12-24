@@ -137,7 +137,7 @@ pub fn ranking(args: Args) -> Result<Output> {
             let runs: Vec<Value> = experiment
                 .runs
                 .iter()
-                .filter(|r| r.version == rank.version)
+                .filter(|r| r.version == rank.version && r.outcome.state != State::LeftOut)
                 .map(|r| marks(review, r))
                 .collect();
             json!({

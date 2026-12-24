@@ -61,6 +61,11 @@ fn a_build_that_ended_is_finished_not_built_again() {
     fs::write(run.join("outcome.json"), building.to_string()).unwrap();
     let (code, said) = bench.run(&["again", &id, "--run", "a-1"]);
     assert_eq!(code, 1, "{said}");
+    // Nor is it left out: it is finished first, too.
+    fs::write(run.join("outcome.json"), building.to_string()).unwrap();
+    let (code, said) = bench.run(&["leave-out", &id, "--run", "a-1"]);
+    assert_eq!(code, 1, "{said}");
+    assert_eq!(bench.states(&id)[0].0, "built");
     bench.ok(&["continue", &id]);
     finished(&bench, &id);
     // With them, and a log that says nothing.

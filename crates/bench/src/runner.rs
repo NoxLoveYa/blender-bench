@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 use crate::files::{at, write_json};
 use crate::places::Place;
 use crate::store::check_id;
-use crate::{Experiment, Outcome, Provider, Result, Run, Runner, State, Store, freeze, worker};
+use crate::{
+    Experiment, Outcome, Provider, Result, Run, Runner, State, Store, freeze, reviews, worker,
+};
 
 /// The name of every thread of a runner.
 pub const THREAD: &str = "bench-runner";
@@ -26,6 +28,8 @@ pub const THREAD: &str = "bench-runner";
 /// Why a run waits while the places of the PC are all taken.
 const NO_PLACE: &str = "Waits for a free place";
 const STOPPED: &str = "Stopped";
+pub const RUNNING: &str = "this experiment is already running";
+const LEFT_OUT: &str = "Left out on request: its session was cut off and is not paid for again";
 /// Why a run waits while another of its version has started and not yet answered.
 const SAME_VERSION: &str = "Waits for the first answer of another build of its version";
 /// How often the stop file and a taken place are looked at again.
@@ -37,11 +41,13 @@ type Changed = Box<dyn Fn() + Send + Sync>;
 
 /// Why a runner is started.
 #[derive(Clone, Copy)]
-pub enum Start {
+pub enum Start<'a> {
     /// `Store::start`: also takes up what was stopped or halted.
     Continue,
-    /// A review was asked for: older ones that wait for a reason go on waiting.
-    Review,
+    /// `Store::build_again` of this run: as `Continue`, once what its session left is removed.
+    Again(&'a str),
+    /// The review of this id was asked for: older ones that wait for a reason go on waiting.
+    Review(&'a str),
 }
 
 /// What the threads of one runner share.
@@ -169,26 +175,47 @@ impl Work {
     }
 }
 
-/// `ready` is called once all is checked and recovered and before any work; its error ends here.
+/// Nothing that the request asks for is changed before `admit`, which is called once all is checked. `ready` is
+/// called with those changes on disk and before any work. The error of either ends here.
 pub fn start(
     store: Store,
     id: &str,
     changed: Changed,
     why: Start,
+    admit: impl FnOnce() -> Result<()>,
     ready: impl FnOnce() -> Result<()>,
 ) -> Result<Runner> {
     check_id(id)?;
     // Held while this runner lives: so a `Building` on disk is from a crash when we get it.
     let folder = store.experiment_dir(id);
     let lock_file = folder.join(worker::LOCK);
-    let held = lock(&lock_file)?;
+    let held = lock(&lock_file).map_err(|e| match why {
+        Start::Again(_) => changing(id, &e),
+        _ => e,
+    })?;
     let mut experiment = store.experiment(id)?;
     freeze::check_frozen(&experiment)?;
+    // Before the request is admitted only what a crash left at work or without its state: a session that was paid
+    // for is kept whoever asks.
+    for run in &mut experiment.runs {
+        if run.outcome.state == State::Building || !run.dir.join("outcome.json").is_file() {
+            recover::recover(&experiment.versions, run)?;
+        }
+    }
+    if let Start::Again(run) = why {
+        with_session(&experiment, run)?;
+    }
+    admit()?;
     for run in &mut experiment.runs {
         recover::recover(&experiment.versions, run)?;
     }
     for review in &mut experiment.reviews {
         review::recover(&folder, review, why)?;
+    }
+    match why {
+        Start::Again(run) => forget_session(&mut experiment, run)?,
+        Start::Review(review) => reviews::admit(&folder, review)?,
+        Start::Continue => {}
     }
     ready()?;
     // Set from the outset by a stop that is there: no session may begin before the watcher looks.
@@ -239,7 +266,8 @@ pub fn start(
                 }
                 drop(held.take());
                 // A review asked for while this one ended: who asked saw the lock held and started nothing.
-                if work.stopped() || unwritable() || !review::waits(&work, &tried) {
+                // Also once stopped: it gives such a review that reason.
+                if unwritable() || !review::waits(&work, &tried) {
                     break;
                 }
                 match lock(&lock_file) {
@@ -257,40 +285,75 @@ pub fn start(
     })
 }
 
-/// Removes what the session of a lost or cut run left, so that the next start builds it anew: the caller says that it
-/// may pay again.
-pub fn forget_session(store: &Store, id: &str, run: &str) -> Result<()> {
-    check_id(id)?;
-    // Says what is wrong with an experiment that is not there or damaged.
-    store.experiment(id)?;
-    let _held = lock(&store.experiment_dir(id).join(worker::LOCK))
-        .map_err(|e| format!("\"{id}\" cannot be changed while it runs, stop it first: {e}"))?;
-    let experiment = store.experiment(id)?;
-    let run = experiment
+/// Where the run is that holds a session which may be given up, lost or cut: for `Store::build_again` and
+/// `Store::leave_out`. Call with the lock held and what a crash left at work recovered.
+fn with_session(experiment: &Experiment, run: &str) -> Result<usize> {
+    let at = experiment
         .runs
         .iter()
-        .find(|r| r.id == run)
-        .ok_or_else(|| format!("\"{id}\" has no run \"{run}\""))?;
-    let mut run = run.clone();
-    // A killed worker left it `Building`: recovered first, as a start would, so that a finished session is kept.
-    if run.outcome.state == State::Building {
-        recover::recover(&experiment.versions, &mut run)?;
-    }
+        .position(|r| r.id == run)
+        .ok_or_else(|| format!("\"{}\" has no run \"{run}\"", experiment.id))?;
+    let run = &experiment.runs[at];
     // A cut one too: going on with it can fail for ever. A missing `outcome.json` is damage, not a cut session.
     let cut = run.dir.join("outcome.json").is_file()
         && session::note(&run.dir)?.is_some_and(|note| !note.spent_nothing());
     if run.outcome.state != State::Waiting || !(run.outcome.lost || cut) {
         return Err(format!(
-            "run \"{}\" holds no session: only a lost one or one that was cut is built again",
+            "run \"{}\" holds no session: only a lost one or one that was cut is built again or left out",
             run.id
         ));
     }
+    Ok(at)
+}
+
+/// The transcript of the run's session, and its work folder.
+fn forget_work(experiment: &Experiment, run: &Run) {
     if let Some(version) = experiment.versions.iter().find(|v| v.id == run.version) {
         session::forget(&version.model, &run.dir);
     }
     build::clear_work(&run.dir);
+}
+
+/// Removes what the session of a lost or cut run left, so that this runner builds it anew: the caller says that it
+/// may pay again.
+fn forget_session(experiment: &mut Experiment, run: &str) -> Result<()> {
+    let at = with_session(experiment, run)?;
+    forget_work(experiment, &experiment.runs[at]);
+    let run = &mut experiment.runs[at];
     build::clear(&run.dir)?;
-    write_json(&run.dir.join("outcome.json"), &Outcome::default())
+    run.outcome = Outcome::default();
+    write_json(&run.dir.join("outcome.json"), &run.outcome)
+}
+
+/// `Store::leave_out`: the logs stay, as after a build that ended.
+pub fn leave_out(store: &Store, id: &str, run: &str) -> Result<()> {
+    check_id(id)?;
+    // Says what is wrong with an experiment that is not there or damaged.
+    store.experiment(id)?;
+    let _no_start = worker::hold_starts(store, id)?;
+    let _held = lock(&store.experiment_dir(id).join(worker::LOCK)).map_err(|e| changing(id, &e))?;
+    let mut experiment = store.experiment(id)?;
+    // A killed worker left it `Building`: recovered first, as a start would, so that a finished session is kept.
+    if let Some(cut) = experiment
+        .runs
+        .iter_mut()
+        .find(|r| r.id == run && r.outcome.state == State::Building)
+    {
+        recover::recover(&experiment.versions, cut)?;
+    }
+    let at = with_session(&experiment, run)?;
+    let run = &mut experiment.runs[at];
+    run.outcome.state = State::LeftOut;
+    run.outcome.reason = LEFT_OUT.into();
+    run.outcome.lost = false;
+    // First, so that nothing is removed of a run that stays as it was.
+    write_json(&run.dir.join("outcome.json"), &run.outcome)?;
+    forget_work(&experiment, &experiment.runs[at]);
+    Ok(())
+}
+
+pub fn changing(id: &str, why: &str) -> String {
+    format!("\"{id}\" cannot be changed while it runs, stop it first: {why}")
 }
 
 /// The lock of an experiment. A moment of patience: a look at it by `is_running` holds it for a moment.
@@ -308,7 +371,7 @@ fn lock(path: &Path) -> Result<File> {
             Err(TryLockError::Error(e)) => return Err(at(path)(e)),
         }
     }
-    Err("this experiment is already running".into())
+    Err(RUNNING.into())
 }
 
 fn run(work: &Work) {

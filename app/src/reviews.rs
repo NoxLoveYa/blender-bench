@@ -42,7 +42,7 @@ pub fn can_continue(experiment: &Experiment) -> bool {
     if counts.is_finished() {
         pending(experiment, false).is_some_and(|r| !is_spent(r, false))
     } else {
-        counts.done + counts.failed + lost(experiment) < counts.all
+        counts.done + counts.failed + counts.left_out + lost(experiment) < counts.all
     }
 }
 pub fn score<'a>(review: &'a Review, run: &str) -> Option<&'a Score> {

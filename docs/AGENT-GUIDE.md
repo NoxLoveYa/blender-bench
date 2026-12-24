@@ -220,7 +220,8 @@ Read the notes only when the owner asks you to.
 - `order`: run ids, the best first, one list for each place (two in a list are a tie). Runs left out share the place
   below the last one named.
 - `ranking[]`: `wins` is 0 to 100, the share of comparisons that the version's results won against results of other
-  versions; a tie counts half, and a failed run loses to every result that has pictures. Equal wins share a `place`.
+  versions; a tie counts half, and a failed run loses to every result that has pictures. Equal wins share a `place`. A
+  `left-out` run is in no comparison, and a version with no other is not listed.
 - `letters[]`: what the owner saw under which letter; their notes may use the letters.
 - `overall`, `versions[]` and `runs[]` hold the notes; only those with text are listed. `title` is the version's.
 - `blind`: the ranking was made while the names were hidden.
@@ -245,6 +246,7 @@ Read the notes only when the owner asks you to.
 | `stop <id>` | stops it, returns when its processes are gone; works on a damaged one too. A `start`, `continue`, `again` or `review` called before it starts nothing, also one that has not got that far | summary; of a damaged one only `id`, `status` (`stopped`), `running` (false), `damaged` (what is wrong) |
 | `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash; a cut build goes on in its own session. Not a `lost` run, nor a review that used its 6 sessions | summary |
 | `again <id> --run <run id>` | builds a `lost` or cut run anew, which spends one more session, then does what else is left. Only on the owner's word, and only while nothing works on the benchmark | summary, `spends[]` (the account that pays) |
+| `leave-out <id> --run <run id>` | ends a `lost` or cut run without paying for it again: it is `left-out`, for good, and counts for nothing. Spends and starts nothing. Only on the owner's word, and only while nothing works on the benchmark | summary |
 | `reviewers` | the reviewers to offer | `reviewers[]`: `model`, `title`, `account`, `effort`, `default`; `review_sessions`, `review_sessions_most` |
 | `review <id> [--reviewer <model>[:<effort>]] --by <name>` | asks for a review of a finished benchmark, returns at once (default: Fable 5.2, effort `high`; any full `claude-` or `gpt-` model id works) | `id`, `review`, `reviewer`, `review_sessions`, `review_sessions_most`, `warning` |
 | `ranking <id> [--review <review id>] [--quality 0-100]` | ranks by the newest review that is done, or the one given; quality is 75 % of the score unless said | `id`, `review`, `reviewer`, `quality_share`, `warning`, `ranking[]` (below) |
@@ -258,9 +260,9 @@ The id of a run is `<version>-<n>`, such as `try-working-2`.
 
 **Summary** (`list`, `stop`, `continue`, `wait`, and in `show`): `id`, `title`, `by`, `created` (Unix seconds),
 `case_id`, `version_ids`, `status`, `reason`, `running` (a process works on it now), `counts` (`all`, `waiting`,
-`building`, `built`, `photographing`, `done`, `failed`), `human`, `dir`.
+`building`, `built`, `photographing`, `done`, `failed`, `left-out`), `human`, `dir`.
 
-`status`: `running`, `finished` (every run is `done` or `failed`, and every review asked for is done or used its 6
+`status`: `running`, `finished` (every run is `done`, `failed` or `left-out`, and every review asked for is done or used its 6
 sessions, which `reason` then says of the newest one),
 `waits-for-owner` (the same, but with `--human first` and the owner has not ranked or skipped), `stopped` (someone ran
 `stop`), `stands-still` (no process and not finished; `reason` says why).
@@ -272,12 +274,13 @@ sessions, which `reason` then says of the newest one),
 `cost_usd`, `turns`, `resumed`, `lost`, `cached`, `checks`, `outside`, `dir`, `model_blend`, `model_glb`, `pictures` (`null` until
 `done`).
 
-A run's `state`: `waiting` → `building` → `built` → `photographing` → `done`, or `failed`.
+A run's `state`: `waiting` → `building` → `built` → `photographing` → `done`, or `failed`. A lost or cut one that the owner gave up is `left-out`.
 
 A build that was cut off (stop, crash, power loss, usage limit, sign-in or network) stays `waiting`, and `continue`
 goes on in the same session, so what it spent is not paid twice. `resumed` counts how often. A run with `lost` true is
 one whose session cannot be gone on with: **ask the owner before `again`**, since it pays for a whole new build.
-`again` also takes a cut run that is not `lost`, for one that `continue` fails on every time.
+`again` also takes a cut run that is not `lost`, for one that `continue` fails on every time. When the owner does not
+want to pay for either again, `leave-out` ends it.
 
 `cost_usd` of `averages` is over the builds with a known cost only: `cost_known_of` {`known`, `ended`} says how many of
 the ended builds those are.
@@ -285,10 +288,11 @@ the ended builds those are.
 **`reviews[]`** (in `wait` and `show`, newest last): `id`, `reviewer` {`model`, `effort`}, `state` (`waiting` →
 `reviewing` → `done`), `reason`, `passes` (done, of 3). `show` adds `by`, `started`, `sessions` (counted, of 6), `seconds`, `cost_usd`, `cached`, `warning`,
 `dir` and `scores[]`, empty until the review is done and while `human` is `waiting`: `run`, `shape`, `joins`, `materials`, `details`, `quality`,
-`spread`, `notes[]` (one of each pass). Failed runs have no score.
+`spread`, `notes[]` (one of each pass). Failed and left-out runs have no score.
 
 **`ranking[]`**, best first: `place` (from 1; equal scores share one), `version`, `score`, `close`, `quality`, `speed`,
 `seconds` (average build), `runs[]` (the score fields and `failed`; a failed run has only `run`, `quality` 0, `failed`).
+A `left-out` run is not among them and in no average; a version with no other run is not ranked.
 
 `warning` is a sentence when the reviewer's model is one of the compared models and the versions do not all use the same
 model: it may favour its own work. Else `null`.
@@ -382,7 +386,7 @@ conclude. If a note names a result by a letter, `pass-<n>.json` in the review's 
 | What you see | What to do |
 | --- | --- |
 | `stands-still`, a `reason` that starts "Claude Code:" or "Codex:" (usage limit, sign-in, network, a model the plan or the program does not have) | No further build of that program started; the other's went on. Tell the owner; `continue` when it is solved. |
-| A run `lost`, "Its session was cut off and cannot be gone on with" | `continue` leaves it. Tell the owner why and ask: `again <id> --run <run id>` pays for a new build. |
+| A run `lost`, "Its session was cut off and cannot be gone on with" | `continue` leaves it. Tell the owner why and ask: `again <id> --run <run id>` pays for a new build, `leave-out <id> --run <run id>` ends it unpaid, for good. |
 | "Codex cannot be told to skip ...AGENTS.md" | Tell the owner: the file must be moved away while GPT models run. Then `continue`. |
 | `stands-still`, "Its background process ended early" or "Interrupted" | A crash or a restart of the PC, or a disk that could not be written. `continue`: a build whose session had ended is finished, not built again. |
 | `continue` fails: a run "is built but cannot be finished" | Its files could not be moved. Remove what the error names, then `continue`. |

@@ -11,12 +11,12 @@ use crate::freeze::{check_case, commit_files, skills_repo};
 use crate::providers::provider_of;
 use crate::{
     Case, Damaged, Experiment, NewCase, Outcome, Result, Run, Skills, Store, Version, View,
-    judgement, reviews,
+    judgement, reviews, worker,
 };
 
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// `experiments/<id>/experiment.json`. It is written last, so a folder without it is half made.
+/// `experiments/<id>/experiment.json`. It is written last: see `published`.
 #[derive(Serialize, Deserialize)]
 pub struct ExperimentFile {
     pub title: String,
@@ -253,12 +253,25 @@ pub fn add_version(store: &Store, version: &Version) -> Result<()> {
     write_new_json(&store.version_file(&version.id), version)
 }
 
+/// Leaves the sign that the experiment in this folder was made to the end, for when `experiment.json` is lost later.
+pub fn mark_published(folder: &Path) {
+    // Without it that file is still the sign, so a failure is no failure to make the experiment.
+    if let Err(e) = fs::File::create(folder.join(worker::LOCK)) {
+        eprintln!("{}: {e}", folder.display());
+    }
+}
+
+/// Whether it was made to the end, and so is listed, damaged or not: `experiment.json` is written last, and only an
+/// experiment that had it gets the lock of its runners.
+fn published(folder: &Path) -> bool {
+    folder.join("experiment.json").is_file() || folder.join(worker::LOCK).is_file()
+}
+
 /// The ids of all experiments, also of those that do not read.
 pub fn ids(store: &Store) -> Result<Vec<String>> {
     let folders = entries(&store.root().join("experiments"))?.into_iter();
-    // `experiment.json` is written last, so one without it is half made.
     Ok(folders
-        .filter(|folder| folder.join("experiment.json").is_file())
+        .filter(|folder| published(folder))
         .map(|folder| {
             folder
                 .file_name()

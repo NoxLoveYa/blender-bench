@@ -1,6 +1,6 @@
 //! The reviews of an experiment on disk, and who can review.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +20,9 @@ pub const MOST_SESSIONS: u32 = 2 * PASSES;
 
 /// The effort of a reviewer when none is said.
 const EFFORT: &str = "high";
+
+/// Why a review waits while its request is not admitted: no worker takes up one that waits for a reason.
+const ASKED: &str = "Not started yet";
 
 /// The reviewers to offer, the default first: `MODELS`. Any other full id of either provider is accepted too.
 pub fn reviewers() -> Vec<OfferedReviewer> {
@@ -142,6 +145,10 @@ pub fn save(experiment: &Path, review: &Review) -> Result<()> {
 
 /// A new review that waits, never over one that is there; gives its id.
 pub fn add(experiment: &Path, reviewer: &Reviewer, by: &str) -> Result<String> {
+    publish(experiment, reviewer, by, "")
+}
+
+fn publish(experiment: &Path, reviewer: &Reviewer, by: &str, reason: &str) -> Result<String> {
     check(reviewer)?;
     let all = experiment.join("reviews");
     fs::create_dir_all(&all).map_err(at(&all))?;
@@ -167,7 +174,7 @@ pub fn add(experiment: &Path, reviewer: &Reviewer, by: &str) -> Result<String> {
             reviewer: reviewer.clone(),
             by: by.into(),
             state: ReviewState::Waiting,
-            reason: String::new(),
+            reason: reason.into(),
             started: None,
             seconds: 0.0,
             cost_usd: 0.0,
@@ -179,15 +186,41 @@ pub fn add(experiment: &Path, reviewer: &Reviewer, by: &str) -> Result<String> {
     Ok(id)
 }
 
-/// Gives a review whose runner did not start a reason, so that only `Store::start` does it later.
+fn find(experiment: &Path, id: &str) -> Result<Option<Review>> {
+    Ok(read(experiment)?.into_iter().find(|r| r.id == id))
+}
+
+/// Whether the review of `ask` is still held back.
+pub fn held_back(experiment: &Path, id: &str) -> Result<bool> {
+    Ok(find(experiment, id)?.is_some_and(|r| r.reason == ASKED))
+}
+
+/// Lets a worker take up the review of `ask`: only for a request that no stop wins over, with the starting lock or
+/// that of the experiment held.
+pub fn admit(experiment: &Path, id: &str) -> Result<()> {
+    if let Some(mut review) = find(experiment, id)?.filter(|r| r.reason == ASKED) {
+        review.reason.clear();
+        save(experiment, &review)?;
+    }
+    Ok(())
+}
+
+/// Gives a review whose request did not start a reason, so that only `Store::start` does it later. Called with the
+/// starting lock held.
 pub fn did_not_start(experiment: &Path, id: &str, why: &str) {
-    let Some(mut review) = read(experiment)
-        .ok()
-        .and_then(|all| all.into_iter().find(|r| r.id == id))
-    else {
+    // Once admitted it may be at a worker, which holds this lock and alone writes it then. Taken before the read.
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(experiment.join(worker::LOCK));
+    let is_free = lock.as_ref().is_ok_and(|file| file.try_lock().is_ok());
+    let Ok(Some(mut review)) = find(experiment, id) else {
         return;
     };
-    if review.state == ReviewState::Waiting && review.reason.is_empty() {
+    if review.state == ReviewState::Waiting
+        && (review.reason == ASKED || review.reason.is_empty() && is_free)
+    {
         review.reason = if why == worker::STOPPED_START {
             "Stopped".into()
         } else {
@@ -199,12 +232,12 @@ pub fn did_not_start(experiment: &Path, id: &str, why: &str) {
     }
 }
 
-/// `add` for a benchmark that is finished.
+/// A new review of a benchmark that is finished, held back until `admit`.
 pub fn ask(store: &Store, id: &str, reviewer: &Reviewer, by: &str) -> Result<String> {
     if !Counts::of(&store.experiment(id)?).is_finished() {
         return Err(format!(
             "\"{id}\" is not finished: a review needs all its pictures"
         ));
     }
-    add(&store.experiment_dir(id), reviewer, by)
+    publish(&store.experiment_dir(id), reviewer, by, ASKED)
 }

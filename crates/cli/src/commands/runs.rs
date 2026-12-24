@@ -178,6 +178,17 @@ pub fn again(args: Args) -> Result<Output> {
     Ok(Output::Json(value))
 }
 
+/// Ends a lost or cut run without another session.
+pub fn leave_out(args: Args) -> Result<Output> {
+    let id = args.word("the id of the benchmark")?;
+    let run = args.need("run")?;
+    let store = Store::find()?;
+    experiment(&store, id)?;
+    store.leave_out(id, run)?;
+    let (experiment, status) = look(&store, id)?;
+    Ok(Output::Json(report::summary(&experiment, &status)))
+}
+
 pub fn resume(args: Args) -> Result<Output> {
     // A `stop` from now on wins.
     let asked = SystemTime::now();
