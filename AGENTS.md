@@ -18,7 +18,7 @@ cargo clippy -p bench -p bbench --all-targets -- -D warnings
 cargo test -p bench -p bbench
 ```
 
-For `app`, add `-p blender-bench`. One test of `bbench`: `cargo test -p bbench --test cli <part of its name>`.
+Windows only: through `mq`, use `-Class test` for clippy too. For `app`, add `-p blender-bench`. One test of `bbench`: `cargo test -p bbench --test cli <part of its name>`.
 
 ## Never a real model run
 

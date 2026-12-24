@@ -121,9 +121,10 @@ other field. `agent.rs` is the one `match` between them. `providers::MODELS` is 
 `codex exec --json` (`codex.rs`), for Codex CLI 0.180.0.
 
 - Nothing of the owner's: `--ignore-user-config`, `--ignore-rules`, `--ephemeral`, and no project docs or folders above
-  the work folder. The owner's skills in `~/.agents/skills` and `~/.codex/skills` and those in `%ProgramData%\OpenAI\Codex\skills` are switched off by path, the bundled
-  ones by a setting. They are looked for as Codex does: 6 folders deep, through links, not in hidden folders, 2000
-  folders per root; a folder that cannot be read refuses the session.
+  the work folder. The owner's skills in `~/.agents/skills` and `~/.codex/skills` and the PC's in
+  `%ProgramData%\OpenAI\Codex\skills` are switched off by path, the bundled ones by a setting. They are looked for as
+  Codex does: 6 folders deep, through links, not in hidden folders, 2000 folders per root; a folder that cannot be read
+  refuses the session.
 - No web search, subagents, memories, apps, plugins, hooks, browser or computer use, or image generation (`SETTINGS`
   and `OFF`). `--strict-config` refuses a setting that a later Codex does not know. Codex calls `-c` deprecated: if it
   goes, `gpt-` sessions halt until `codex.rs` is changed.
