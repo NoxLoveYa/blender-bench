@@ -19,7 +19,7 @@ pub const TESTS: &[(&str, fn())] = &[
 ];
 
 /// A benchmark of one build that nothing has started yet, and its folder.
-fn created(bench: &Bench) -> (String, PathBuf) {
+pub fn created(bench: &Bench) -> (String, PathBuf) {
     let new = bench::NewExperiment {
         title: String::new(),
         case: "box".into(),

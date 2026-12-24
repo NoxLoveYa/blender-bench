@@ -1,0 +1,383 @@
+//! A build whose session is cut off goes on in that session, and is never paid for again without a word.
+
+use super::*;
+
+/// Run by `main.rs`.
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "a_stopped_build_goes_on_in_the_same_session",
+        a_stopped_build_goes_on_in_the_same_session,
+    ),
+    ("a_killed_worker_goes_on_too", a_killed_worker_goes_on_too),
+    (
+        "a_usage_limit_after_some_work_goes_on_in_the_time_that_is_left",
+        a_usage_limit_after_some_work_goes_on_in_the_time_that_is_left,
+    ),
+    (
+        "a_session_that_cannot_be_gone_on_with_is_not_paid_again_until_asked",
+        a_session_that_cannot_be_gone_on_with_is_not_paid_again_until_asked,
+    ),
+    (
+        "a_try_that_spent_nothing_starts_afresh",
+        a_try_that_spent_nothing_starts_afresh,
+    ),
+];
+
+/// What the builds were started with, in their order: of one program, told by its first argument.
+fn calls(bench: &Bench, first: &str) -> Vec<Value> {
+    let mut files: Vec<PathBuf> = fs::read_dir(bench.stub())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("call-")
+        })
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|file| serde_json::from_slice::<Value>(&fs::read(file).unwrap()).unwrap())
+        .filter(|call| call["args"][0] == first)
+        .collect()
+}
+
+fn args(call: &Value) -> Vec<&str> {
+    call["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect()
+}
+
+/// The argument after `name`.
+fn after<'a>(call: &'a Value, name: &str) -> Option<&'a str> {
+    let args = args(call);
+    let at = args.iter().position(|a| *a == name)?;
+    args.get(at + 1).copied()
+}
+
+fn runs(bench: &Bench, id: &str) -> Vec<Value> {
+    bench.ok(&["show", id])["runs"].as_array().unwrap().clone()
+}
+
+fn waits(bench: &Bench, id: &str) {
+    let (code, said) = bench.run(&["wait", id]);
+    assert_eq!(
+        (code, &said["result"]),
+        (3, &"stands-still".into()),
+        "{said}"
+    );
+}
+
+fn finishes(bench: &Bench, id: &str) {
+    let (code, said) = bench.run(&["wait", id]);
+    assert_eq!((code, &said["result"]), (0, &"finished".into()), "{said}");
+}
+
+/// Until the `n`th stand-in build since the start waits to be released. One that was killed leaves its mark.
+fn building(bench: &Bench, n: usize) {
+    wait_until("build", || count(&bench.stub(), "build-") == n);
+}
+
+fn a_stopped_build_goes_on_in_the_same_session() {
+    let bench = Bench::new("resume");
+    bench.ok(&[
+        "version",
+        "add",
+        "gpt",
+        "--title",
+        "t",
+        "--model",
+        "gpt-6.3-astra",
+        "--effort",
+        "low",
+        "--skills",
+        "none",
+    ]);
+    bench.hold();
+    let id = bench.start("a,gpt", "1");
+    building(&bench, 2);
+    bench.ok(&["stop", &id]);
+    let first = runs(&bench, &id);
+    for run in &first {
+        assert_eq!(
+            (&run["state"], &run["reason"], &run["lost"]),
+            (&"waiting".into(), &"Stopped".into(), &false.into()),
+            "{run}"
+        );
+        assert!(run["seconds"].as_f64().unwrap() > 0.0, "{run}");
+    }
+
+    // What the cleaning must leave: another session's files, and what is behind a junction.
+    let claude = after(&calls(&bench, "-p")[0], "--session-id")
+        .unwrap()
+        .to_string();
+    let state = bench.root.join("state");
+    let other = "11111111-2222-3333-4444-555555555555";
+    let project = state.join("claude/projects/work");
+    let day = state.join("codex/sessions/2026/01/01");
+    let elsewhere = bench.root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let kept = [
+        project.join(format!("{other}.jsonl")),
+        day.join(format!("rollout-2026-01-01T00-00-00-{other}.jsonl")),
+        elsewhere.join(format!("{claude}.jsonl")),
+    ];
+    for file in &kept {
+        fs::write(file, "").unwrap();
+    }
+    let linked = Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([&state.join(r"claude\projects\linked"), &elsewhere])
+        .output()
+        .unwrap();
+    assert!(linked.status.success(), "{linked:?}");
+
+    // A second cut.
+    bench.ok(&["continue", &id]);
+    building(&bench, 4);
+    bench.ok(&["stop", &id]);
+    let second = runs(&bench, &id);
+    for (before, run) in first.iter().zip(&second) {
+        assert_eq!(run["resumed"], 1, "{run}");
+        assert!(
+            run["seconds"].as_f64() > before["seconds"].as_f64(),
+            "{run}"
+        );
+    }
+
+    bench.release();
+    bench.ok(&["continue", &id]);
+    finishes(&bench, &id);
+    let done = runs(&bench, &id);
+    for (before, run) in second.iter().zip(&done) {
+        assert_eq!((&run["resumed"], &run["lost"]), (&2.into(), &false.into()));
+        assert!(
+            run["seconds"].as_f64() > before["seconds"].as_f64(),
+            "{run}"
+        );
+        // Nothing of a part is lost.
+        let dir = Path::new(run["dir"].as_str().unwrap());
+        assert!(dir.join("log.1.jsonl").is_file() && dir.join("log.2.jsonl").is_file());
+    }
+    // What the killed parts of Claude Code spent is in no total; Codex's total holds them, and counts once.
+    assert_eq!(
+        (&done[0]["cost_usd"], &done[0]["turns"]),
+        (&Value::Null, &0.into())
+    );
+    let cost = done[1]["cost_usd"].as_f64().unwrap();
+    assert!((cost - 1.2).abs() < 1e-9, "{cost}");
+    assert_eq!(done[1]["turns"], 3);
+
+    let builds = calls(&bench, "-p");
+    assert_eq!(builds.len(), 3);
+    for call in &builds[1..] {
+        assert_eq!(after(call, "--resume"), Some(claude.as_str()));
+        assert!(!args(call).contains(&"--session-id"));
+        assert_eq!(call["cwd"], builds[0]["cwd"]);
+        let prompt = call["prompt"].as_str().unwrap();
+        assert!(prompt.contains("interrupted") && !prompt.contains("A box"));
+    }
+    assert!(!args(&builds[0]).contains(&"--no-session-persistence"));
+
+    let builds = calls(&bench, "exec");
+    assert_eq!(builds.len(), 3);
+    let thread = after(&builds[1], "resume").unwrap();
+    for call in &builds[1..] {
+        let args = args(call);
+        assert_eq!(args[args.len() - 3..], ["resume", thread, "-"]);
+        for refused in ["--no-subagents", "--no-read-memories", "--ephemeral"] {
+            assert!(!args.contains(&refused), "{refused}");
+        }
+        assert!(args.contains(&"memories.use_memories=false"));
+        assert!(args.contains(&"--dangerously-bypass-approvals-and-sandbox"));
+        assert_eq!(call["cwd"], builds[0]["cwd"]);
+    }
+
+    // The session's own files are gone, and only they.
+    assert!(!project.join(format!("{claude}.jsonl")).exists());
+    assert!(!project.join(&claude).exists());
+    let rollouts = fs::read_dir(&day).unwrap().count();
+    assert_eq!(rollouts, 1);
+    for file in &kept {
+        assert!(file.is_file(), "{}", file.display());
+    }
+    assert!(!Path::new(builds[0]["cwd"].as_str().unwrap()).exists());
+}
+
+fn a_killed_worker_goes_on_too() {
+    let bench = Bench::new("killed");
+    bench.hold();
+    let (id, folder) = control::created(&bench);
+    // As `Store::start` launches it, so that this test has its process to kill.
+    let token = format!("start-{}-1", std::process::id());
+    fs::write(folder.join(&token), "").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bbench"));
+    command
+        .arg("--bench-worker")
+        .arg(&bench.root)
+        .args([&id, &token]);
+    bench.set_up(&mut command);
+    let mut worker = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    building(&bench, 1);
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    wait_until("lock of the dead worker", || !is_held(&folder.join("lock")));
+
+    bench.ok(&["continue", &id]);
+    building(&bench, 2);
+    bench.release();
+    finishes(&bench, &id);
+    let run = &runs(&bench, &id)[0];
+    assert_eq!(
+        (&run["state"], &run["resumed"]),
+        (&"done".into(), &1.into())
+    );
+    assert!(run["seconds"].as_f64().unwrap() > 0.0, "{run}");
+    let builds = calls(&bench, "-p");
+    assert_eq!(builds.len(), 2);
+    assert_eq!(
+        after(&builds[1], "--resume"),
+        after(&builds[0], "--session-id")
+    );
+    assert_eq!(builds[1]["cwd"], builds[0]["cwd"]);
+}
+
+fn a_usage_limit_after_some_work_goes_on_in_the_time_that_is_left() {
+    let bench = Bench::new("midway");
+    let limit = bench.stub().join("limit-mid");
+    fs::write(&limit, "").unwrap();
+    let id = bench.start("a", "1");
+    waits(&bench, &id);
+    let run = &runs(&bench, &id)[0];
+    assert_eq!(
+        (&run["state"], &run["reason"], &run["lost"]),
+        (
+            &"waiting".into(),
+            &"Claude Code: You've hit your limit".into(),
+            &false.into()
+        ),
+        "{run}"
+    );
+    bench.ok(&["continue", &id]);
+    finishes(&bench, &id);
+    let run = &runs(&bench, &id)[0];
+    // The cost is a total of the session, the turns are of each part.
+    assert_eq!(
+        (&run["cost_usd"], &run["turns"], &run["model_seconds"]),
+        (&0.5.into(), &5.into(), &1.0.into()),
+        "{run}"
+    );
+    assert_eq!(run["resumed"], 1);
+    assert_eq!(calls(&bench, "-p").len(), 2);
+
+    // A case of 5 minutes, and 400 seconds used.
+    fs::write(&limit, "").unwrap();
+    let id = bench.start("a", "1");
+    waits(&bench, &id);
+    let file = bench
+        .root
+        .join("experiments")
+        .join(&id)
+        .join("runs/a-1/outcome.json");
+    let mut outcome: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    outcome["seconds"] = 400.0.into();
+    fs::write(&file, outcome.to_string()).unwrap();
+    bench.ok(&["continue", &id]);
+    finishes(&bench, &id);
+    let run = &runs(&bench, &id)[0];
+    assert_eq!(
+        (&run["state"], &run["reason"], &run["seconds"]),
+        (&"failed".into(), &"Out of time".into(), &400.0.into()),
+        "{run}"
+    );
+    assert_eq!(calls(&bench, "-p").len(), 3);
+}
+
+fn a_session_that_cannot_be_gone_on_with_is_not_paid_again_until_asked() {
+    let bench = Bench::new("unresumable");
+    bench.hold();
+    let id = bench.start("a", "1");
+    building(&bench, 1);
+    let again = ["again", id.as_str(), "--run", "a-1"];
+    let refused = |why: &str| {
+        let (code, said) = bench.run(&again);
+        assert_eq!(code, 1, "{said}");
+        assert!(said["error"].as_str().unwrap().contains(why), "{said}");
+    };
+    refused("while it runs");
+    bench.ok(&["stop", &id]);
+    refused("is not lost");
+
+    fs::remove_dir_all(bench.root.join("state/claude/projects")).unwrap();
+    bench.release();
+    bench.ok(&["continue", &id]);
+    waits(&bench, &id);
+    let run = &runs(&bench, &id)[0];
+    assert_eq!(
+        (&run["state"], &run["lost"]),
+        (&"waiting".into(), &true.into())
+    );
+    let reason = run["reason"].as_str().unwrap();
+    assert!(reason.contains("spends one more session"), "{reason}");
+    // The one that the program refused spent nothing.
+    assert_eq!(calls(&bench, "-p").len(), 2);
+    bench.ok(&["continue", &id]);
+    waits(&bench, &id);
+    assert_eq!(calls(&bench, "-p").len(), 2);
+    assert_eq!(runs(&bench, &id)[0]["lost"], true);
+
+    let said = bench.ok(&again);
+    assert_eq!(said["spends"][0]["account"], "Claude allowance", "{said}");
+    assert_eq!(said["spends"][0]["builds"], 1, "{said}");
+    finishes(&bench, &id);
+    let run = &runs(&bench, &id)[0];
+    assert_eq!(
+        (&run["state"], &run["lost"], &run["resumed"]),
+        (&"done".into(), &false.into(), &0.into())
+    );
+    let builds = calls(&bench, "-p");
+    assert_eq!(builds.len(), 3);
+    let new = after(&builds[2], "--session-id").unwrap();
+    assert_ne!(Some(new), after(&builds[0], "--session-id"));
+
+    // Cut before there was a note of the session: its log shows work, and nothing says which session it was.
+    let (id, folder) = control::created(&bench);
+    let run = folder.join("runs/a-1");
+    let log = r#"{"type":"assistant","message":{"model":"claude-a"}}"#;
+    fs::write(run.join("log.jsonl"), log).unwrap();
+    fs::write(run.join("outcome.json"), r#"{"state":"building"}"#).unwrap();
+    bench.ok(&["continue", &id]);
+    waits(&bench, &id);
+    assert_eq!(runs(&bench, &id)[0]["lost"], true);
+    assert_eq!(calls(&bench, "-p").len(), 3);
+}
+
+fn a_try_that_spent_nothing_starts_afresh() {
+    let bench = Bench::new("unspent");
+    fs::write(bench.stub().join("limit-first"), "").unwrap();
+    let id = bench.start("a", "1");
+    waits(&bench, &id);
+    let run = &runs(&bench, &id)[0];
+    assert_eq!(
+        (&run["state"], &run["lost"]),
+        (&"waiting".into(), &false.into())
+    );
+    bench.ok(&["continue", &id]);
+    finishes(&bench, &id);
+    assert_eq!(runs(&bench, &id)[0]["resumed"], 0);
+    let builds = calls(&bench, "-p");
+    assert_eq!(builds.len(), 2);
+    let [first, second] = [0, 1].map(|n| after(&builds[n], "--session-id").unwrap());
+    assert_ne!(first, second);
+    // Also the session that was given up leaves no transcript.
+    let left = count(&bench.root.join("state/claude/projects/work"), "");
+    assert_eq!(left, 0);
+}

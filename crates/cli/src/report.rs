@@ -305,6 +305,8 @@ fn run(run: &Run, case: &Case, running: bool) -> Value {
         ("model_seconds", json!(outcome.model_seconds)),
         ("cost_usd", json!(known(outcome.cost_usd))),
         ("turns", json!(outcome.turns)),
+        ("resumed", json!(outcome.resumed)),
+        ("lost", json!(outcome.lost)),
         ("checks", json!(checks)),
         ("outside", json!(outcome.outside)),
         ("dir", json!(path(&run.dir))),

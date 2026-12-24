@@ -1,5 +1,5 @@
 //! What a crash, a restart or a full disk left half done. A session that had ended was paid for: its run is finished,
-//! never built again.
+//! never built again. One that was cut is gone on with, or waits for the word to build it again.
 
 use std::fs;
 use std::io;
@@ -7,19 +7,24 @@ use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::build;
+use super::session::{self, Fate, How};
 use crate::files::{at, write_json};
 use crate::result::Verdict;
 use crate::{Outcome, Result, Run, State, Version, agent};
+
+/// Why a cut run from before sessions were kept is lost.
+const OLDER: &str = "an older version of this program started it";
 
 /// Puts a run into a state that the work goes on from, and drops the reason it waited for. After an error, what this
 /// run left is all still there.
 pub fn recover(versions: &[Version], run: &mut Run) -> Result<()> {
     let file = run.dir.join("outcome.json");
     // It is written when the benchmark is made: a missing one is damage, and says nothing about what was spent.
-    let lost = !file.try_exists().map_err(at(&file))?;
-    if lost && !holds_session(&run.dir)? {
+    let gone = !file.try_exists().map_err(at(&file))?;
+    let mut finished = false;
+    if gone && !holds_session(&run.dir)? {
         fs::create_dir_all(&run.dir).map_err(at(&run.dir))?;
-    } else if lost || run.outcome.state == State::Building {
+    } else if gone || run.outcome.state == State::Building {
         let mut outcome = run.outcome.clone();
         if let Some(verdict) = ended(versions, run, &mut outcome)? {
             if let Some(folder) = build::noted_work(&run.dir)? {
@@ -27,9 +32,14 @@ pub fn recover(versions: &[Version], run: &mut Run) -> Result<()> {
                     format!("run \"{}\" is built but cannot be finished: {e}", run.id)
                 })?;
             }
-            build::settle(&mut outcome, verdict, &run.dir);
+            let failed = match verdict {
+                Verdict::Failed(reason) => Some(reason),
+                _ => None,
+            };
+            build::settle(&mut outcome, failed, &run.dir);
             run.outcome = outcome;
-        } else if lost {
+            finished = true;
+        } else if gone {
             return Err(format!(
                 "run \"{}\": outcome.json is missing and its log does not show a finished session, so it is not \
                  built again by itself. Nothing was deleted. To build it again, move {} away.",
@@ -37,25 +47,91 @@ pub fn recover(versions: &[Version], run: &mut Run) -> Result<()> {
                 run.dir.display()
             ));
         } else {
-            // Its work folder stayed behind, where a later build could read it.
-            build::clear_work(&run.dir);
-            run.outcome = Outcome::default();
+            cut(versions, run)?;
         }
     } else {
         match run.outcome.state {
             State::Photographing => run.outcome.state = State::Built,
-            State::Waiting if !run.outcome.reason.is_empty() => run.outcome = Outcome::default(),
+            // Only `Store::build_again` takes it up, and until then it says why.
+            State::Waiting if run.outcome.lost => return Ok(()),
+            State::Waiting if older(versions, run)? => {
+                session::lose(&run.dir, &mut run.outcome, OLDER);
+                return write_json(&file, &run.outcome);
+            }
+            State::Waiting if !run.outcome.reason.is_empty() => {}
             State::Built if !run.outcome.reason.is_empty() => {}
             _ => return Ok(()),
         }
         run.outcome.reason.clear();
     }
-    write_json(&file, &run.outcome)
+    write_json(&file, &run.outcome)?;
+    if finished && let Some(model) = model(versions, run) {
+        session::forget(model, &run.dir);
+    }
+    Ok(())
+}
+
+fn model<'a>(versions: &'a [Version], run: &Run) -> Option<&'a str> {
+    let version = versions.iter().find(|v| v.id == run.version);
+    version.map(|v| v.model.as_str())
+}
+
+/// A session that was cut before there was a note of it: it has a log that does not show that nothing was spent.
+fn older(versions: &[Version], run: &Run) -> Result<bool> {
+    let log = run.dir.join(session::LOG);
+    if session::note(&run.dir)?.is_some()
+        || !log.try_exists().map_err(at(&log))?
+        || run.outcome.reason.contains(" did not start: ")
+    {
+        return Ok(false);
+    }
+    let Some(model) = model(versions, run) else {
+        return Ok(true);
+    };
+    let part = agent::part(model, &session::read(&log)?)?;
+    Ok(part.worked || !part.refused)
+}
+
+/// The run was `Building` and its session did not end.
+fn cut(versions: &[Version], run: &mut Run) -> Result<()> {
+    let model = model(versions, run).ok_or_else(|| format!("no version {}", run.version))?;
+    let note = session::note(&run.dir)?;
+    let fate = match &note {
+        Some(note) if !note.spent_nothing() => session::fate(model, &run.dir, How::Crashed)?,
+        None if older(versions, run)? => Fate::Lost(OLDER),
+        _ => Fate::Fresh,
+    };
+    match fate {
+        Fate::Fresh => {
+            session::forget(model, &run.dir);
+            // Its work folder stayed behind, where a later build could read it.
+            build::clear_work(&run.dir);
+            session::note_nothing_spent(&run.dir)?;
+            run.outcome = Outcome::default();
+        }
+        Fate::Resume => {
+            let log = run.dir.join(session::LOG);
+            let ran = if log.try_exists().map_err(at(&log))? {
+                span(&log, run.outcome.started)?.1
+            } else {
+                0.0
+            };
+            run.outcome = Outcome {
+                started: run.outcome.started,
+                seconds: ran.max(note.map_or(0.0, |note| note.used)),
+                resumed: run.outcome.resumed,
+                ..Outcome::default()
+            };
+        }
+        Fate::Lost(why) => session::lose(&run.dir, &mut run.outcome, why),
+    }
+    Ok(())
 }
 
 fn holds_session(run: &Path) -> Result<bool> {
     for name in [
         "prompt.md",
+        "session.txt",
         "log.jsonl",
         "stderr.log",
         "work.txt",
@@ -71,8 +147,25 @@ fn holds_session(run: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// The start of a build, and the seconds from there to the last write of its log: the time that was not saved.
+fn span(log: &Path, started: Option<u64>) -> Result<(u64, f64)> {
+    let written = fs::metadata(log).map_err(at(log))?;
+    let start = match started {
+        Some(seconds) => UNIX_EPOCH + Duration::from_secs(seconds),
+        None => written.created().map_err(at(log))?,
+    };
+    let last = written.modified().map_err(at(log))?;
+    Ok((
+        start
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        last.duration_since(start).unwrap_or_default().as_secs_f64(),
+    ))
+}
+
 /// How the session of this run ended, with its numbers put into `outcome`. None when it was cut in the middle, or
-/// ended with a halt: such a run is built again.
+/// ended with a halt.
 fn ended(versions: &[Version], run: &Run, outcome: &mut Outcome) -> Result<Option<Verdict>> {
     // Saved right after the session: its time, and in `reason` why the model's build failed.
     if outcome.seconds > 0.0 {
@@ -83,40 +176,26 @@ fn ended(versions: &[Version], run: &Run, outcome: &mut Outcome) -> Result<Optio
             Verdict::Failed(reason)
         }));
     }
-    let Some(version) = versions.iter().find(|v| v.id == run.version) else {
+    let Some(model) = model(versions, run) else {
         return Ok(None);
     };
-    let log_file = run.dir.join("log.jsonl");
+    // Only the last part tells the end: an earlier one ended in a halt.
+    let log_file = run.dir.join(session::LOG);
     let log = match fs::read(&log_file) {
         Ok(log) => String::from_utf8_lossy(&log).into_owned(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         // Taken for a cut session, a log that is only locked would be paid for again.
         Err(e) => return Err(at(&log_file)(e)),
     };
-    let errors = build::read_lossy(&run.dir.join("stderr.log"));
-    let ending = agent::ending(&version.model, &log, &errors)?;
+    let errors = build::read_lossy(&run.dir.join(session::ERRORS));
+    let ending = agent::ending(model, &log, &errors)?;
     if matches!(ending.verdict, Verdict::Halt(_)) {
         return Ok(None);
     }
-    outcome.model_seconds = ending.model_seconds;
-    outcome.cost_usd = ending.cost_usd;
-    outcome.turns = ending.turns;
-    if let Some(folder) = build::noted_work(&run.dir)? {
-        outcome.outside = build::opened_outside(&log, &folder);
-    }
-    // The time was not saved: from the start to the last write of the log.
-    let written = fs::metadata(&log_file).map_err(at(&log_file))?;
-    let start = match outcome.started {
-        Some(seconds) => UNIX_EPOCH + Duration::from_secs(seconds),
-        None => written.created().map_err(at(&log_file))?,
-    };
-    let last = written.modified().map_err(at(&log_file))?;
-    outcome.seconds = last.duration_since(start).unwrap_or_default().as_secs_f64();
-    outcome.started = Some(
-        start
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-    );
+    let folder = build::noted_work(&run.dir)?;
+    build::numbers(model, &run.dir, folder.as_deref(), outcome)?;
+    let (started, seconds) = span(&log_file, outcome.started)?;
+    let used = session::note(&run.dir)?.map_or(0.0, |note| note.used);
+    (outcome.started, outcome.seconds) = (Some(started), seconds.max(used));
     Ok(Some(ending.verdict))
 }

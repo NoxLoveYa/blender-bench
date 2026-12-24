@@ -243,7 +243,8 @@ Read the notes only when the owner asks you to.
 | `show <id>` | everything of one | see below |
 | `wait <id> [--minutes n]` | waits until finished (reviews too), only the owner is awaited, standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]`, `reviews[]` |
 | `stop <id>` | stops it, returns when its processes are gone; works on a damaged one too | summary; of a damaged one only `id`, `status` (`stopped`), `running` (false), `damaged` (what is wrong) |
-| `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash | summary |
+| `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash; a cut build goes on in its own session. A `lost` run is left as it is | summary |
+| `again <id> --run <run id>` | builds a `lost` run anew, which spends one more session, then does what else is left. Only on the owner's word, and only while nothing works on the benchmark | summary, `spends[]` (the account that pays) |
 | `reviewers` | the reviewers to offer | `reviewers[]`: `model`, `title`, `account`, `effort`, `default`; `review_sessions`, `review_sessions_most` |
 | `review <id> [--reviewer <model>[:<effort>]] --by <name>` | asks for a review of a finished benchmark, returns at once (default: Fable 5.2, effort `high`; any full `claude-` or `gpt-` model id works) | `id`, `review`, `reviewer`, `review_sessions`, `review_sessions_most`, `warning` |
 | `ranking <id> [--review <review id>] [--quality 0-100]` | ranks by the newest review that is done, or the one given; quality is 75 % of the score unless said | `id`, `review`, `reviewer`, `quality_share`, `warning`, `ranking[]` (below) |
@@ -267,9 +268,14 @@ The id of a run is `<version>-<n>`, such as `try-working-2`.
 `waiting`), `case` (the frozen one), `versions[]` with `averages` (`done`, `failed`, `seconds`
 {`average`, `fastest`, `slowest`}, `cost_usd`, `cost_known_of`, `triangles`; `null` before there is a value) and `runs[]`: `id`,
 `version`, `number`, `state`, `reason`, `started`, `elapsed_seconds` (while building), `seconds`, `model_seconds`,
-`cost_usd`, `turns`, `checks`, `outside`, `dir`, `model_blend`, `model_glb`, `pictures` (`null` until `done`).
+`cost_usd`, `turns`, `resumed`, `lost`, `checks`, `outside`, `dir`, `model_blend`, `model_glb`, `pictures` (`null` until
+`done`).
 
 A run's `state`: `waiting` → `building` → `built` → `photographing` → `done`, or `failed`.
+
+A build that was cut off (stop, crash, power loss, usage limit, sign-in or network) stays `waiting`, and `continue`
+goes on in the same session, so what it spent is not paid twice. `resumed` counts how often. A run with `lost` true is
+one whose session cannot be gone on with: **ask the owner before `again`**, since it pays for a whole new build.
 
 `cost_usd` of `averages` is over the builds with a known cost only: `cost_known_of` {`known`, `ended`} says how many of
 the ended builds those are.
@@ -329,6 +335,9 @@ a newer edit, `start` again: a `working-copy` version file stays valid. `none` i
 - `seconds`: the whole build, from the start of Claude Code or Codex to its end. `model_seconds`: the part spent
   waiting for the model. `turns`: its steps.
 - `cost_usd`: at list price, also on a subscription. `null`: unknown, not free.
+- Of a build that was gone on with (`resumed` above 0), `seconds`, `model_seconds`, `cost_usd` and `turns` are sums
+  over its parts, without the pauses between them. A Claude Code build that was stopped or crashed has no known cost,
+  turns or model seconds, as that part never reported them.
 - `triangles`, `objects`, `materials`, `textures`, `non_manifold_edges`, `size` (metres: width, depth, height):
   measured on what renders. More triangles is not better.
 - `outside`: paths outside the work folder that the log shows. Not empty: the build may have seen something it should
@@ -364,6 +373,7 @@ conclude. If a note names a result by a letter, `pass-<n>.json` in the review's 
 | What you see | What to do |
 | --- | --- |
 | `stands-still`, a `reason` that starts "Claude Code:" or "Codex:" (usage limit, sign-in, network, a model the plan or the program does not have) | No further build of that program started; the other's went on. Tell the owner; `continue` when it is solved. |
+| A run `lost`, "Its session was cut off and cannot be gone on with" | `continue` leaves it. Tell the owner why and ask: `again <id> --run <run id>` pays for a new build. |
 | "Codex cannot be told to skip ...AGENTS.md" | Tell the owner: the file must be moved away while GPT models run. Then `continue`. |
 | `stands-still`, "Its background process ended early" or "Interrupted" | A crash or a restart of the PC, or a disk that could not be written. `continue`: a build whose session had ended is finished, not built again. |
 | `continue` fails: a run "is built but cannot be finished" | Its files could not be moved. Remove what the error names, then `continue`. |

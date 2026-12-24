@@ -119,8 +119,11 @@ impl Store {
     }
 
     /// Builds a `lost` run anew and does what else is left, as `start`. It spends one more session.
-    pub fn build_again(&self, _id: &str, _run: &str, _asked: SystemTime) -> Result<()> {
-        Err("not built yet".into())
+    pub fn build_again(&self, id: &str, run: &str, asked: SystemTime) -> Result<()> {
+        runner::forget_lost(self, id, run)?;
+        self.start(id, asked).map_err(|e| {
+            format!("run \"{run}\" is ready to be built again, but \"{id}\" did not start: {e}. Continuing it tries again.")
+        })
     }
 
     /// The owner's ranking and notes: the stored one, or a new one that holds only the letters of the results, drawn

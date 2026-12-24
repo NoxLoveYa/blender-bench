@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use super::price::{self, Usage};
-use crate::agent::Ending;
+use crate::agent::{Ending, Part};
 use crate::result::{self, Verdict};
 
 /// What an error says when the model itself is why the session ended: its context is full, or it was stopped for what
@@ -42,6 +42,36 @@ fn judge(message: String) -> Verdict {
     }
 }
 
+fn lines(log: &str) -> impl Iterator<Item = Value> {
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+}
+
+/// The id of the thread, which Codex says before its first request, also when it resumes one.
+pub fn session_in(log: &str) -> Option<String> {
+    lines(log)
+        .find(|line| line["type"] == "thread.started")
+        .and_then(|line| line["thread_id"].as_str().map(str::to_string))
+}
+
+pub fn part(log: &str) -> Part {
+    let mut part = Part {
+        worked: false,
+        refused: false,
+        silent: true,
+    };
+    for line in lines(log) {
+        match line["type"].as_str().unwrap_or_default() {
+            "thread.started" => part.silent = false,
+            "turn.failed" => part.refused = true,
+            "turn.completed" => part.worked |= line["usage"]["output_tokens"].as_u64() > Some(0),
+            kind if kind.starts_with("item.") => part.worked |= line["item"]["type"] != "error",
+            _ => {}
+        }
+    }
+    part
+}
+
 /// `stderr` explains a log without an end.
 pub fn ending(model: &str, log: &str, stderr: &str) -> Ending {
     let mut usage = Usage::default();
@@ -50,10 +80,7 @@ pub fn ending(model: &str, log: &str, stderr: &str) -> Ending {
     let mut error = String::new();
     let mut answer = None;
     let mut turns = 0;
-    for line in log
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-    {
+    for line in lines(log) {
         match line["type"].as_str().unwrap_or_default() {
             "item.completed" => {
                 let item = &line["item"];
