@@ -24,7 +24,7 @@ component Row inherits HorizontalLayout {
             picture: i == 0 ? root.item.first : i == 1 ? root.item.second : root.item.third;
             ground: root.item.ground;
             corners: root.fill;
-            icon: Icons.clock;
+            icon: root.item.damage != "" ? Icons.alert : Icons.clock;
             tells: root.index == 0 && i == 0;
             sized(w, h) => { Home.sized(w, h); }
         }
@@ -64,9 +64,27 @@ component Row inherits HorizontalLayout {
             accessible-role: none;
         }
 
-        Label {
+        if root.item.damage == "": Label {
             min-width: 0px;
             text: root.item.versions;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        if root.item.damage != "": Soft {
+            min-width: 0px;
+            text: "Its files are damaged";
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        if root.item.damage != "": Label {
+            min-width: 0px;
+            // Two lines.
+            max-height: 36px;
+            vertical-alignment: top;
+            text: root.item.damage;
+            wrap: word-wrap;
             overflow: elide;
             accessible-role: none;
         }
@@ -100,21 +118,22 @@ component Row inherits HorizontalLayout {
             }
         }
 
-        if root.item.ready: Rectangle {
+        if root.item.action != "": Rectangle {
             height: 32px;
 
             Button {
                 x: 0px;
                 width: self.preferred-width;
-                text: "Rank the results";
+                text: root.item.action;
                 small: true;
-                kind: ButtonKind.main;
+                kind: root.item.damage == "" ? ButtonKind.main : ButtonKind.plain;
+                enabled: !root.item.changing;
                 tab-stop: root.index == max(0, Home.current);
-                clicked => { Home.ranked(root.index); }
+                clicked => { Home.acted(root.index); }
             }
         }
 
-        if root.item.outcome == "" && !root.item.ready: Progress { value: root.item.share; }
+        if root.item.outcome == "" && root.item.action == "": Progress { value: root.item.share; }
 
         if root.item.outcome != "": Words {
             min-width: 0px;
@@ -123,14 +142,14 @@ component Row inherits HorizontalLayout {
             accessible-role: none;
         }
 
-        if !root.item.ready: Label {
+        if root.item.action == "": Label {
             text: root.item.progress;
             accessible-role: none;
         }
 
-        if root.item.halted != "": Label {
+        if root.item.held != "": Label {
             min-width: 0px;
-            text: root.item.halted;
+            text: root.item.held;
             overflow: elide;
             accessible-role: none;
         }
@@ -191,7 +210,8 @@ export component HomeScreen inherits PageScreen {
                 for row[i] in Home.rows: line := ListRow {
                     index: i;
                     look: list.look;
-                    name: row.title + (row.by != "" ? " " + row.by : "") + ". " + (row.case != "" ? row.case + ". " : "") + row.versions + ". " + row.state + ". " + (row.outcome != "" ? row.outcome + ". " : "") + row.progress + (row.halted != "" ? ". " + row.halted : "");
+                    name: row.damage != "" ? row.title + ". Its files are damaged. " + row.state + ". " + row.damage
+                        : row.title + (row.by != "" ? " " + row.by : "") + ". " + (row.case != "" ? row.case + ". " : "") + row.versions + ". " + row.state + ". " + (row.outcome != "" ? row.outcome + ". " : "") + row.progress + (row.held != "" ? ". " + row.held : "");
                     // A click opens it: none is chosen here.
                     chosen: false;
 

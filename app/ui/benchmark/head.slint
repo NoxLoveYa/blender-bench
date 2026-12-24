@@ -3,7 +3,7 @@ import { Benchmark, Nav, NewReview, RowMenu, Screen } from "../state.slint";
 
 // The top of the three screens of a benchmark.
 export component BenchmarkHead inherits Head {
-    // The screen itself asks for a first review, with the main button.
+    // The screen itself asks for a review.
     in property <bool> invited;
     // The screen itself has the way to the user's own ranking.
     in property <bool> shows-own;
@@ -40,7 +40,7 @@ export component BenchmarkHead inherits Head {
         clicked => { Nav.go(Screen.rank); }
     }
 
-    if !Benchmark.running && !Benchmark.unfinished && !root.invited && !Benchmark.hidden: Button {
+    if !Benchmark.running && Benchmark.built && !Benchmark.unfinished && !root.invited && !Benchmark.hidden: Button {
         text: Benchmark.reviewed ? "Review again" : "Review";
         kind: Benchmark.reviewed ? ButtonKind.plain : ButtonKind.main;
         enabled: !Benchmark.changing;

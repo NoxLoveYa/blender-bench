@@ -45,6 +45,19 @@ export component HiddenScreen inherits PageScreen {
                     }
                 }
 
+                // Its runs do not show, so neither does which one it is.
+                if Benchmark.again && !Benchmark.unfinished: HorizontalLayout {
+                    padding-top: 20px;
+                    alignment: center;
+
+                    Button {
+                        text: "Build again";
+                        kind: ButtonKind.main;
+                        enabled: !Benchmark.changing;
+                        clicked => { Benchmark.again-asked(); }
+                    }
+                }
+
                 if Benchmark.rankable: HorizontalLayout {
                     padding-top: 20px;
                     alignment: center;

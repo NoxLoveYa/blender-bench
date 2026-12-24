@@ -1,7 +1,7 @@
 import {
     Button, Icons, Label, ListRow, ListView, MenuButton, PageScreen, Soft, Tokens, Words
 } from "@nuk/nuk.slint";
-import { RowMenu, RunItem, Runs } from "../state.slint";
+import { Benchmark, RowMenu, RunItem, Runs } from "../state.slint";
 import { Shot } from "../shot.slint";
 import { BenchmarkHead } from "head.slint";
 
@@ -60,6 +60,15 @@ component Row inherits HorizontalLayout {
         small: true;
         tab-stop: root.current;
         clicked => { Runs.outside-asked(root.index); }
+    }
+
+    if root.run.again: Button {
+        cross-axis-self-alignment: center;
+        text: "Build again";
+        small: true;
+        tab-stop: root.current;
+        enabled: !Benchmark.changing;
+        clicked => { Runs.again-asked(root.index); }
     }
 
     Words {

@@ -2,11 +2,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::SystemTime;
 
 use bench::figures::Counts;
 use bench::{
-    Case, Checks, Experiment, Judgement, NewExperiment, Outcome, Result, ReviewState, Reviewer,
-    Run, SkillCommit, Skills, State, Version, View,
+    Case, Checks, Experiment, Judgement, MOST_SESSIONS, NewExperiment, Outcome, Result, Review,
+    ReviewState, Reviewer, Run, SkillCommit, Skills, State, Version, View,
 };
 use image::RgbaImage;
 
@@ -30,6 +31,8 @@ struct Data {
     versions: Vec<Version>,
     /// Newest first.
     experiments: Vec<Experiment>,
+    /// The ids of those whose files do not read.
+    damaged: Vec<String>,
     running: Vec<String>,
     changes: u64,
     now: u64,
@@ -133,6 +136,17 @@ fn by_codex(outcome: Outcome) -> Outcome {
 fn waiting(reason: &str) -> Outcome {
     Outcome {
         reason: reason.into(),
+        ..Outcome::default()
+    }
+}
+
+/// Its session was cut off and cannot be gone on with.
+fn lost() -> Outcome {
+    Outcome {
+        lost: true,
+        reason: "Its session was cut off and cannot be gone on with: the program does not know it any more. Building \
+                 it again spends one more session."
+            .into(),
         ..Outcome::default()
     }
 }
@@ -514,6 +528,46 @@ impl Demo {
         let review = reviews::finished(&mixed, reviews::of_the_mixed_one(), now - 90_000);
         mixed.reviews.push(review);
 
+        // One build was stopped twice and went on, and one could not.
+        let cut_off = experiment(
+            "15-stool",
+            "One stool, a longer brief",
+            now - 5 * 86_400,
+            &stool,
+            &[opus, sonnet],
+            vec![
+                vec![
+                    done(688.0, 1.49, 1764),
+                    // Claude Code does not say what a stopped part took.
+                    Outcome {
+                        resumed: 2,
+                        model_seconds: 0.0,
+                        turns: 0,
+                        ..done(1012.0, 0.0, 1902)
+                    },
+                ],
+                vec![done(571.0, 0.66, 1688), lost()],
+            ],
+        );
+        let mut spent = experiment(
+            "16-crate",
+            "Is Haiku enough?",
+            now - 6 * 86_400,
+            &crate_case,
+            &[sonnet, haiku],
+            vec![
+                vec![done(604.0, 0.71, 2048), done(655.0, 0.78, 2416)],
+                vec![done(402.0, 0.12, 1388), done(436.0, 0.13, 1467)],
+            ],
+        );
+        let review = reviews::asked(&spent, Reviewer::default());
+        spent.reviews.push(Review {
+            started: Some(now - 6 * 86_400 + 5400),
+            passes: 1,
+            sessions: MOST_SESSIONS,
+            ..review
+        });
+
         Self {
             state: Mutex::new(Data {
                 cases: vec![crate_case, stool],
@@ -533,7 +587,10 @@ impl Demo {
                     reviewed,
                     tie,
                     finished,
+                    cut_off,
+                    spent,
                 ],
+                damaged: vec![format!("{}-wooden-crate", now - 7 * 86_400)],
                 running: [
                     "5-crate", "10-stool", "14-stool", "4-stool", "3-crate", "8-crate",
                 ]
@@ -549,8 +606,33 @@ impl Demo {
     pub fn empty(now: u64) -> Self {
         let demo = Self::new(now);
         demo.state().experiments.clear();
+        demo.state().damaged.clear();
         demo.state().running.clear();
         demo
+    }
+
+    /// The files of "5-crate" were damaged while it ran, and what was left of "10-stool" is lost.
+    pub fn troubled(now: u64) -> Self {
+        let demo = Self::new(now);
+        demo.damage("5-crate");
+        let mut state = demo.state();
+        state.running.retain(|r| r != "10-stool");
+        let blind = state.experiments.iter_mut().find(|e| e.id == "10-stool");
+        for run in blind.into_iter().flat_map(|e| &mut e.runs) {
+            if run.outcome.state != State::Done {
+                run.outcome = lost();
+            }
+        }
+        drop(state);
+        demo
+    }
+
+    /// The files of this one do not read from now on.
+    pub fn damage(&self, id: &str) {
+        let mut state = self.state();
+        state.experiments.retain(|e| e.id != id);
+        state.damaged.push(id.into());
+        state.changes += 1;
     }
 
     /// The review of "8-crate" came to the usage limit.
@@ -651,7 +733,8 @@ impl Source for Demo {
 
     fn ids(&self) -> Result<Vec<String>> {
         let state = self.state();
-        Ok(state.experiments.iter().map(|e| e.id.clone()).collect())
+        let ids = state.experiments.iter().map(|e| &e.id);
+        Ok(ids.chain(&state.damaged).cloned().collect())
     }
 
     /// They change only by `start`, `stop`, `review` and the judgements, which count.
@@ -661,8 +744,17 @@ impl Source for Demo {
 
     fn experiment(&self, id: &str) -> Result<Experiment> {
         let state = self.state();
+        if state.damaged.iter().any(|d| d == id) {
+            let file = self.folder(id).join("experiment.json");
+            let why = "EOF while parsing an object at line 9 column 0";
+            return Err(format!("{}: {why}", file.display()));
+        }
         let found = state.experiments.iter().find(|e| e.id == id);
         found.cloned().ok_or_else(|| "It is not there.".into())
+    }
+
+    fn folder(&self, id: &str) -> PathBuf {
+        Path::new("demo").join(id)
     }
 
     fn create(&self, new: &NewExperiment) -> Result<String> {
@@ -690,14 +782,15 @@ impl Source for Demo {
     }
 
     /// Its next builds seem to begin, or its review, and stay so.
-    fn start(&self, id: &str) -> Result<()> {
+    fn start(&self, id: &str, _asked: SystemTime) -> Result<()> {
         let mut state = self.state();
         state.changes += 1;
         let started = Some(state.now);
         if let Some(experiment) = state.experiments.iter_mut().find(|e| e.id == id) {
             if Counts::of(experiment).is_finished() {
                 let mut reviews = experiment.reviews.iter_mut();
-                if let Some(review) = reviews.find(|r| r.state == ReviewState::Waiting) {
+                let is_next = |r: &&mut Review| r.state == ReviewState::Waiting && !r.is_spent();
+                if let Some(review) = reviews.find(is_next) {
                     review.state = ReviewState::Reviewing;
                     review.reason = String::new();
                     review.started = started;
@@ -706,7 +799,7 @@ impl Source for Demo {
             let waiting = experiment
                 .runs
                 .iter_mut()
-                .filter(|r| r.outcome.state == State::Waiting);
+                .filter(|r| r.outcome.state == State::Waiting && !r.outcome.lost);
             for (i, run) in waiting.enumerate() {
                 run.outcome = Outcome::default();
                 if i < experiment.parallel as usize {
@@ -722,7 +815,18 @@ impl Source for Demo {
         Ok(())
     }
 
-    fn review(&self, id: &str, reviewer: &Reviewer) -> Result<String> {
+    fn build_again(&self, id: &str, run: &str, asked: SystemTime) -> Result<()> {
+        let mut state = self.state();
+        let mut experiments = state.experiments.iter_mut();
+        let experiment = experiments.find(|e| e.id == id).ok_or("It is not there.")?;
+        if let Some(run) = experiment.runs.iter_mut().find(|r| r.id == run) {
+            run.outcome = Outcome::default();
+        }
+        drop(state);
+        self.start(id, asked)
+    }
+
+    fn review(&self, id: &str, reviewer: &Reviewer, asked: SystemTime) -> Result<String> {
         let mut state = self.state();
         let mut experiments = state.experiments.iter_mut();
         let experiment = experiments.find(|e| e.id == id).ok_or("It is not there.")?;
@@ -730,7 +834,7 @@ impl Source for Demo {
         let made = review.id.clone();
         experiment.reviews.push(review);
         drop(state);
-        self.start(id)?;
+        self.start(id, asked)?;
         Ok(made)
     }
 

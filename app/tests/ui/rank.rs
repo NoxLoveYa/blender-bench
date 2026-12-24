@@ -118,7 +118,10 @@ fn nothing_tells_who_made_a_result_before_the_blind_ranking() {
     opened.app.go(Screen::Home);
     opened.settle();
     let rows = window.global::<Home>().get_rows();
-    let row = rows.iter().find(|r| r.ready).unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r.action == "Rank the results")
+        .unwrap();
     assert_eq!(
         (row.state.as_str(), row.outcome.as_str()),
         ("Ready for your ranking", "")
@@ -154,7 +157,7 @@ fn a_halt_does_not_tell_whose_results_wait_for_the_blind_ranking() {
             }
         }
         let row = window.global::<Home>().get_rows().row_data(0).unwrap();
-        assert_eq!((row.halted.as_str(), row.outcome.as_str()), ("", ""));
+        assert_eq!((row.held.as_str(), row.outcome.as_str()), ("", ""));
     }
     // It still says that something is up.
     let sub = window.global::<Benchmark>().get_sub();

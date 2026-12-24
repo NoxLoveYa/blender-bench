@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bench::{Case, Experiment, NewExperiment, Reviewer, Version};
 use nuk::Kit;
@@ -19,7 +19,7 @@ use crate::reviews;
 use crate::screens::{compare, home, menu, new, rank, ranking, review, runs, version};
 use crate::source::Source;
 use crate::ui::{Answer, Benchmark, Home, MainWindow, Nav, Question, Screen, Shell};
-use crate::watch::{News, Watch};
+use crate::watch::{Damaged, News, Watch};
 use crate::words;
 use bench::figures::Counts;
 
@@ -39,8 +39,8 @@ pub struct Ask<'a> {
     pub cancel: &'a str,
 }
 
-const LOST: &str =
-    "The builds at work are lost. They start again from the beginning when you continue.";
+const CUT_OFF: &str =
+    "The builds at work are cut off. They go on where they were when you continue.";
 
 /// What was read last.
 #[derive(Default)]
@@ -51,7 +51,8 @@ pub struct Data {
     pub limit: Option<u32>,
     /// Newest first.
     pub experiments: Vec<Arc<Experiment>>,
-    /// The ids of those at work.
+    pub damaged: Vec<Damaged>,
+    /// The ids of those at work, damaged ones too.
     pub running: Vec<String>,
     /// The ids of those that are being started or stopped.
     changing: Vec<String>,
@@ -62,6 +63,10 @@ pub struct Data {
 impl Data {
     pub fn experiment(&self, id: &str) -> Option<&Experiment> {
         self.experiments.iter().map(|e| &**e).find(|e| e.id == id)
+    }
+
+    pub fn damaged(&self, id: &str) -> Option<&Damaged> {
+        self.damaged.iter().find(|d| d.id == id)
     }
 
     pub fn opened(&self) -> Option<&Experiment> {
@@ -75,6 +80,11 @@ impl Data {
 
     pub fn is_running(&self, id: &str) -> bool {
         self.running.iter().any(|r| r == id)
+    }
+
+    /// It is being started or stopped.
+    pub fn is_changing(&self, id: &str) -> bool {
+        self.changing.iter().any(|c| c == id)
     }
 }
 
@@ -208,6 +218,17 @@ impl App {
         benchmark.on_continued(move || {
             if let Some(id) = app.data(|d| d.open.clone()) {
                 app.start(id);
+            }
+        });
+        let app = self.clone();
+        benchmark.on_again_asked(move || {
+            let lost = app.data(|d| {
+                let mut runs = d.opened()?.runs.iter();
+                runs.find(|r| reviews::is_lost(&r.outcome))
+                    .map(|r| r.id.clone())
+            });
+            if let Some(run) = lost {
+                app.ask_to_build_again(run);
             }
         });
     }
@@ -377,7 +398,7 @@ impl App {
             None => return,
             // The home screen says it in its middle when there is nothing else to show.
             Some(Err(trouble)) => {
-                if self.data(|d| !d.experiments.is_empty()) {
+                if self.data(|d| !d.experiments.is_empty() || !d.damaged.is_empty()) {
                     self.kit().show_lasting("experiments", &trouble);
                 }
                 home.set_trouble(trouble.into());
@@ -399,6 +420,7 @@ impl App {
         {
             let mut data = self.0.data.borrow_mut();
             data.experiments = news.experiments;
+            data.damaged = news.damaged;
             data.running = news.running;
         }
         home.set_loaded(true);
@@ -410,21 +432,34 @@ impl App {
             _ => false,
         };
         if let (Some((gone, _)), None) = (&before, &now) {
-            self.close(&gone.title);
+            self.close(gone);
         } else if self.screen() == Screen::Home || !is_same {
             self.draw();
         }
     }
 
-    /// Somebody deleted the open benchmark.
-    fn close(&self, title: &str) {
-        self.0.data.borrow_mut().open = None;
+    /// Somebody deleted the open benchmark, or its files are damaged.
+    fn close(&self, gone: &Experiment) {
+        let (title, is_damaged) = (&gone.title, self.data(|d| d.damaged(&gone.id).is_some()));
         self.window().global::<crate::ui::Details>().set_open(false);
-        rank::gone(self);
+        if is_damaged {
+            // What was written is kept, also when it can't be saved now.
+            rank::left(self);
+        } else {
+            rank::gone(self);
+        }
+        self.0.data.borrow_mut().open = None;
         if shows_one(self.screen()) {
             self.go(Screen::Home);
-            self.kit()
-                .toast(&format!("\"{title}\" is not there any more."));
+            if is_damaged {
+                let id = &gone.id;
+                self.kit().error(&format!(
+                    "The files of \"{title}\" are damaged. The list has it as {id}."
+                ));
+            } else {
+                self.kit()
+                    .toast(&format!("\"{title}\" is not there any more."));
+            }
         }
     }
 
@@ -518,7 +553,8 @@ impl App {
 
     pub fn open_at(&self, id: &str, screen: Screen) {
         if self.data(|d| d.experiment(id).is_none()) {
-            return self.kit().error("This benchmark is not there any more.");
+            let why = self.data(|d| words::not_open(d.damaged(id)));
+            return self.kit().error(&why);
         }
         if self.data(|d| d.open.as_deref() != Some(id)) {
             self.0.data.borrow_mut().open = Some(id.to_owned());
@@ -538,7 +574,10 @@ impl App {
             };
             done(self);
         }
-        if self.data(|d| d.experiment(id).is_none()) {
+        if self.data(|d| d.damaged(id).is_some()) {
+            let why = self.data(|d| words::not_open(d.damaged(id)));
+            self.kit().error(&why);
+        } else if self.data(|d| d.experiment(id).is_none()) {
             self.kit()
                 .error(&format!("There is no benchmark with the id \"{id}\"."));
         } else if let Some(screen) = screen {
@@ -610,8 +649,10 @@ impl App {
             benchmark.set_title(experiment.title.as_str().into());
             benchmark.set_sub(words::benchmark_line(experiment, running).into());
             benchmark.set_running(running);
-            benchmark.set_changing(data.changing.contains(&experiment.id));
-            benchmark.set_unfinished(reviews::is_unfinished(experiment));
+            benchmark.set_changing(data.is_changing(&experiment.id));
+            benchmark.set_unfinished(reviews::can_continue(experiment));
+            benchmark.set_built(Counts::of(experiment).is_finished());
+            benchmark.set_again(!running && reviews::lost(experiment) > 0);
             benchmark.set_reviewed(reviews::newest(experiment).is_some());
             rank::draw_hidden(self, experiment, running);
         });
@@ -639,8 +680,32 @@ impl App {
         question.set_open(true);
     }
 
+    // `asked` is the moment of the click, not the one at which a thread gets to it.
     pub fn start(&self, id: String) {
-        self.change(id, |source, id| source.start(id));
+        let asked = SystemTime::now();
+        self.change(id, move |source, id| source.start(id, asked));
+    }
+
+    /// This lost run of the open benchmark.
+    pub fn ask_to_build_again(&self, run: String) {
+        let Some((id, text)) = self.data(|d| {
+            let experiment = d.opened()?;
+            let run = experiment.runs.iter().find(|r| r.id == run)?;
+            Some((experiment.id.clone(), words::build_again(experiment, run)))
+        }) else {
+            return;
+        };
+        let ask = Ask {
+            title: "Build it again?",
+            text: &text,
+            main: "Build again",
+            cancel: "Cancel",
+            ..Ask::default()
+        };
+        self.ask(&ask, move |app, _| {
+            let asked = SystemTime::now();
+            app.change(id, move |source, id| source.build_again(id, &run, asked));
+        });
     }
 
     fn stop(&self, id: String) {
@@ -652,8 +717,11 @@ impl App {
         let Some(id) = self.data(|d| d.open.clone()) else {
             return;
         };
+        let asked = SystemTime::now();
         self.go(Screen::Ranking);
-        self.change(id, move |source, id| source.review(id, &reviewer).map(drop));
+        self.change(id, move |source, id| {
+            source.review(id, &reviewer, asked).map(drop)
+        });
     }
 
     /// Its button rests until the window shows what came of it.
@@ -663,7 +731,7 @@ impl App {
         change: impl FnOnce(&dyn Source, &str) -> bench::Result<()> + Send + 'static,
     ) {
         self.0.data.borrow_mut().changing.push(id.clone());
-        self.draw_benchmark();
+        self.draw_buttons();
         self.work(
             move |source| (change(source, &id), id),
             |app, (changed, id)| {
@@ -674,11 +742,19 @@ impl App {
                     |_| id,
                     |app, id| {
                         app.0.data.borrow_mut().changing.retain(|c| *c != id);
-                        app.draw_benchmark();
+                        app.draw_buttons();
                     },
                 );
             },
         );
+    }
+
+    /// Of the open benchmark, and those on the rows of the list.
+    fn draw_buttons(&self) {
+        self.draw_benchmark();
+        if self.screen() == Screen::Home {
+            home::draw(self);
+        }
     }
 
     /// Makes a benchmark; `then` finds it among the others.
@@ -690,24 +766,28 @@ impl App {
         self.look_after(move |source| source.create(&new), then);
     }
 
-    /// Asks first when builds would be lost, or when it is somebody else's.
+    /// Asks first when builds would be cut off, or when it is somebody else's. Of a damaged one neither is known.
     pub fn ask_to_stop(&self, id: String) {
-        let Some((by, building)) = self.data(|d| {
-            let experiment = d.experiment(&id)?;
-            Some((experiment.by.clone(), Counts::of(experiment).building))
-        }) else {
-            return;
-        };
-        if by.is_empty() && building == 0 {
-            return self.stop(id);
-        }
-        let lost = if building > 0 { LOST } else { "" };
-        let whose = if by.is_empty() {
-            String::new()
+        let text = if self.data(|d| d.damaged(&id).is_some()) {
+            "Its files are damaged, so it does not show who started it or what is at work. Builds at work are cut off, and nothing goes on until the files are repaired.".into()
         } else {
-            format!("It is not yours: it was started by {by}. ")
+            let Some((by, building)) = self.data(|d| {
+                let experiment = d.experiment(&id)?;
+                Some((experiment.by.clone(), Counts::of(experiment).building))
+            }) else {
+                return;
+            };
+            if by.is_empty() && building == 0 {
+                return self.stop(id);
+            }
+            let cut_off = if building > 0 { CUT_OFF } else { "" };
+            let whose = if by.is_empty() {
+                String::new()
+            } else {
+                format!("It is not yours: it was started by {by}. ")
+            };
+            format!("{whose}{cut_off}")
         };
-        let text = format!("{whose}{lost}");
         let ask = Ask {
             title: "Stop this benchmark?",
             text: text.trim(),
@@ -802,8 +882,12 @@ impl App {
             |_| (),
             move |app, ()| {
                 let owners = app.data(|d| {
-                    let running = d.running.iter().filter_map(|id| d.experiment(id));
-                    running.map(|e| e.by.clone()).collect::<Vec<_>>()
+                    // Of a damaged one it is not known: it counts, and nobody is named.
+                    let owner = |id: &String| d.experiment(id).map(|e| e.by.clone());
+                    let running = d.running.iter();
+                    running
+                        .map(|id| owner(id).unwrap_or_default())
+                        .collect::<Vec<_>>()
                 });
                 let has_lost = rank::has_lost(app);
                 if owners.is_empty() && !has_lost {

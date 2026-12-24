@@ -1,6 +1,7 @@
 //! What changed on disk since the last look, whoever changed it. It works on the thread of the looks.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use bench::{Experiment, Result};
@@ -15,12 +16,25 @@ const REST: usize = 10;
 pub struct News {
     /// Newest first. One that did not change is the same `Arc` as before.
     pub experiments: Vec<Arc<Experiment>>,
-    /// The ids of those at work.
+    /// Those whose files do not read, by their ids.
+    pub damaged: Vec<Damaged>,
+    /// The ids of those at work, damaged ones too.
     pub running: Vec<String>,
 }
 
+/// A benchmark whose files do not read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Damaged {
+    pub id: String,
+    pub folder: PathBuf,
+    /// As the engine says it.
+    pub error: String,
+}
+
 struct Known {
-    experiment: Arc<Experiment>,
+    found: std::result::Result<Arc<Experiment>, Damaged>,
+    /// It did not read just now, and did before: another program may only hold a file for a moment.
+    in_doubt: bool,
     mark: u64,
     running: bool,
 }
@@ -60,43 +74,64 @@ impl Watch {
     fn look_at(&mut self, source: &dyn Source, id: &str, thorough: bool) -> bool {
         // Before the files: what a process wrote until it ended is seen now or in the next look.
         let running = source.is_running(id);
-        let old = self.known.get_mut(id);
-        if !thorough && old.as_ref().is_some_and(|old| !old.running && !running) {
+        let mut old = self.known.get_mut(id);
+        let rests = |old: &Known| !old.running && !running && !old.in_doubt;
+        if !thorough && old.as_deref().is_some_and(rests) {
             return false;
         }
         // Before the reading, for the same reason.
         let mark = source.mark(id);
-        let read = if old.as_ref().is_some_and(|old| old.mark == mark) {
-            None
-        } else {
-            // One that can't be read is left out, or stays as it was, and is tried again.
-            source.experiment(id).ok()
+        // The mark does not cover every file that can be damaged, so a damaged one is always read again.
+        let is_as_read = |old: &Known| old.mark == mark && old.found.is_ok() && !old.in_doubt;
+        let read = match &old {
+            Some(old) if is_as_read(old) => None,
+            _ => Some(source.experiment(id)),
         };
-        match (old, read) {
-            (Some(old), None) => std::mem::replace(&mut old.running, running) != running,
-            (_, Some(experiment)) => {
-                let known = Known {
-                    experiment: Arc::new(experiment),
-                    mark,
-                    running,
-                };
-                self.known.insert(id.to_owned(), known);
-                true
+        let was_running = old.as_deref().is_some_and(|old| old.running);
+        let found = match (read, &mut old) {
+            (Some(Ok(experiment)), _) => Ok(Arc::new(experiment)),
+            (Some(Err(_)), Some(old)) if old.found.is_ok() && !old.in_doubt => {
+                old.in_doubt = true;
+                old.running = running;
+                return was_running != running;
             }
-            (None, None) => false,
-        }
+            (Some(Err(error)), _) => Err(Damaged {
+                id: id.to_owned(),
+                folder: source.folder(id),
+                error,
+            }),
+            (None, old) => {
+                if let Some(old) = old {
+                    old.running = running;
+                }
+                return was_running != running;
+            }
+        };
+        let is_same = found.is_err() && old.is_some_and(|old| old.found == found);
+        let known = Known {
+            found,
+            in_doubt: false,
+            mark,
+            running,
+        };
+        self.known.insert(id.to_owned(), known);
+        !is_same || was_running != running
     }
 
     fn news(&self) -> News {
-        let mut all: Vec<_> = self.known.values().collect();
-        all.sort_by(|a, b| {
-            let key = |k: &Known| (k.experiment.created, k.experiment.id.clone());
-            key(b).cmp(&key(a))
-        });
-        let at_work = all.iter().filter(|k| k.running);
+        let found = || self.known.values().map(|k| &k.found);
+        let mut experiments: Vec<_> = found().flatten().cloned().collect();
+        experiments.sort_by(|a, b| (b.created, &b.id).cmp(&(a.created, &a.id)));
+        let damaged = found().filter_map(|f| f.as_ref().err());
+        let mut damaged: Vec<_> = damaged.cloned().collect();
+        damaged.sort_by(|a, b| a.id.cmp(&b.id));
+        let is_running = |id: &&String| self.known.get(*id).is_some_and(|k| k.running);
+        let ids = experiments.iter().map(|e| &e.id);
+        let ids = ids.chain(damaged.iter().map(|d| &d.id));
         News {
-            running: at_work.map(|k| k.experiment.id.clone()).collect(),
-            experiments: all.iter().map(|k| k.experiment.clone()).collect(),
+            running: ids.filter(is_running).cloned().collect(),
+            experiments,
+            damaged,
         }
     }
 }

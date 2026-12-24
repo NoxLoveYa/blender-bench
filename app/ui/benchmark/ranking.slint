@@ -289,7 +289,8 @@ component Now inherits Rectangle {
 
             Button {
                 text: root.now.action;
-                kind: root.now.invites ? ButtonKind.main : ButtonKind.plain;
+                // Beside "Continue", and beside a review that is there, it is the second choice.
+                kind: Benchmark.unfinished || Benchmark.reviewed ? ButtonKind.plain : ButtonKind.main;
                 enabled: !Benchmark.changing;
                 clicked => { NewReview.asked(); }
             }
@@ -455,8 +456,8 @@ export component RankingScreen inherits PageScreen {
 
     head := BenchmarkHead {
         page: true;
-        // The invitation below has the main button.
-        invited: Ranking.now.invites;
+        // The card below has the button.
+        invited: Ranking.now.action != "";
         shows-own: Ranking.own.there;
     }
 

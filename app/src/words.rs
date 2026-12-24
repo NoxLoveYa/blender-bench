@@ -7,6 +7,7 @@ use bench::{
 };
 
 use crate::reviews;
+use crate::watch::Damaged;
 
 /// Where there is no number.
 pub const NONE: &str = "-";
@@ -104,14 +105,39 @@ pub fn state(state: State) -> &'static str {
     }
 }
 
-/// "3 benchmarks, 1 running"
-pub fn benchmarks(all: usize, running: usize) -> String {
-    match (all, running) {
+/// "3 benchmarks, 1 running, 1 damaged"
+pub fn benchmarks(all: usize, running: usize, damaged: usize) -> String {
+    let line = match (all, running) {
         (0, _) => String::new(),
         (1, 0) => "1 benchmark".into(),
         (_, 0) => format!("{all} benchmarks"),
         (1, _) => "1 benchmark, running".into(),
         _ => format!("{all} benchmarks, {running} running"),
+    };
+    match (all, damaged) {
+        (_, 0) => line,
+        (1, _) => format!("{line}, damaged"),
+        _ => format!("{line}, {damaged} damaged"),
+    }
+}
+
+/// What is wrong with a damaged one: "experiment.json cannot be read: EOF while parsing a value at line 1 column 0."
+pub fn damage(damaged: &Damaged) -> String {
+    let folder = damaged.folder.display().to_string();
+    let error = damaged.error.strip_prefix(&folder);
+    let error = error.map(|e| e.trim_start_matches(['\\', '/']));
+    match error.and_then(|e| e.split_once(": ")) {
+        // The name of the file stays as it is.
+        Some((file, why)) => format!("{file} cannot be read: {}.", why.trim_end_matches('.')),
+        None => sentence(&damaged.error),
+    }
+}
+
+/// Of a benchmark the window can't open.
+pub fn not_open(damaged: Option<&Damaged>) -> String {
+    match damaged {
+        Some(damaged) => format!("The files of {} are damaged.", damaged.id),
+        None => "This benchmark is not there any more.".into(),
     }
 }
 
@@ -124,7 +150,8 @@ fn waits_for_place(outcome: &Outcome) -> bool {
 
 /// The programs that halted, each with its first reason: the builds of the other one go on.
 fn halts(experiment: &Experiment) -> Vec<(&'static str, &str)> {
-    let waiting = |o: &&Outcome| o.state == State::Waiting;
+    // A lost one keeps its reason, and nothing goes on with it.
+    let waiting = |o: &&Outcome| o.state == State::Waiting && !o.lost;
     [Provider::Claude, Provider::OpenAi]
         .iter()
         .filter_map(|provider| {
@@ -150,6 +177,13 @@ pub fn halted(experiment: &Experiment) -> String {
 /// The state of a run, and why. Only the build that came to a limit has the reason: those behind it are told here.
 pub fn run_line(experiment: &Experiment, run: &Run, running: bool) -> String {
     let of = &run.outcome;
+    if reviews::is_lost(of) {
+        return if running {
+            "Cut off. You can build it again when the others have ended.".into()
+        } else {
+            "Cut off. It cannot go on where it was.".into()
+        };
+    }
     if of.state == State::Waiting && (of.reason.is_empty() || waits_for_place(of)) {
         let version = experiment.versions.iter().find(|v| v.id == run.version);
         let program = version
@@ -194,7 +228,10 @@ pub fn benchmark_line(experiment: &Experiment, running: bool) -> String {
     let line = capital(&parts.join(", "));
     if counts.is_finished() {
         // The builds are done: what is left is a review.
-        let review = reviews::pending(experiment).map(|review| {
+        let review = reviews::pending(experiment, running).map(|review| {
+            if reviews::is_spent(review, running) {
+                return format!("{line}. Its review has no result.");
+            }
             let (title, _) = pending_review(review, running, true);
             format!("{line}. {}", sentence(&title))
         });
@@ -207,6 +244,7 @@ pub fn benchmark_line(experiment: &Experiment, running: bool) -> String {
             let halted = format!("{program} halted: ");
             sentence(&reason.replacen(&format!("{program}: "), &halted, 1))
         })
+        .chain(lost(experiment, running))
         .collect();
     let halts = halts.join(" ");
     if running {
@@ -230,11 +268,76 @@ pub fn benchmark_line(experiment: &Experiment, running: bool) -> String {
         .iter()
         .map(|r| &r.outcome)
         // One that waited for a place has no trouble.
-        .filter(|o| o.state == State::Waiting && !waits_for_place(o));
+        .filter(|o| o.state == State::Waiting && !waits_for_place(o) && !o.lost);
     match waits.map(|o| o.reason.as_str()).find(|r| !r.is_empty()) {
         Some(reason) => format!("{line}. {}", sentence(reason)),
         None => line,
     }
+}
+
+/// What the user has to do for the builds that were cut off and cannot go on. `None` while others are built: then
+/// nothing can be done yet.
+fn lost(experiment: &Experiment, running: bool) -> Option<String> {
+    match reviews::lost(experiment) {
+        _ if running => None,
+        0 => None,
+        1 => Some("1 build has to start again.".into()),
+        n => Some(format!("{n} builds have to start again.")),
+    }
+}
+
+/// On a row of the list, what does not go on by itself: "Codex halted, 1 to build again".
+pub fn held(experiment: &Experiment) -> String {
+    let halted = match experiment.hides_names() {
+        // Which program it was could tell whose results are there already.
+        true => String::new(),
+        false => halted(experiment),
+    };
+    let lost = match reviews::lost(experiment) {
+        0 => String::new(),
+        n => format!("{n} to build again"),
+    };
+    let parts = [halted, lost];
+    let parts: Vec<_> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+    parts.join(", ")
+}
+
+/// Before a build that was cut off is built again: what that takes.
+pub fn build_again(experiment: &Experiment, run: &Run) -> String {
+    let version = experiment.versions.iter().find(|v| v.id == run.version);
+    let provider = version.and_then(|v| Provider::of(&v.model));
+    let mut others = experiment.versions.iter().map(|v| Provider::of(&v.model));
+    let (which, takes) = match version {
+        Some(version) if !experiment.hides_names() => (
+            format!("{} of {}", self::run(run.number), version.title),
+            format!(
+                "one more session of {} on your {}",
+                model(&version.model),
+                account(provider)
+            ),
+        ),
+        _ if others.all(|other| other == provider) => (
+            "A build".into(),
+            format!("one more session on your {}", account(provider)),
+        ),
+        // The account would tell which version it is of.
+        _ => (
+            "A build".into(),
+            format!(
+                "one more session on your {} or your {}",
+                Provider::Claude.account(),
+                Provider::OpenAi.account()
+            ),
+        ),
+    };
+    let rest = if reviews::can_continue(experiment) {
+        " The other builds that are left go on too."
+    } else {
+        ""
+    };
+    format!(
+        "{which} was cut off and cannot go on where it was. It starts from the beginning and takes {takes}.{rest}"
+    )
 }
 
 /// "A", "A and B", "A, B and C"
@@ -254,7 +357,7 @@ pub fn quit(owners: &[String]) -> String {
     others.sort();
     others.dedup();
     let names = list(others.iter().map(|o| o.as_str()));
-    let (goes_on, lost) = if owners.len() == 1 {
+    let (goes_on, cut) = if owners.len() == 1 {
         ("It goes on", "When you stop it, its")
     } else {
         ("They go on", "When you stop them, their")
@@ -267,7 +370,7 @@ pub fn quit(owners: &[String]) -> String {
         (n, all) => format!(" {n} of the {all} were started by {names}."),
     };
     format!(
-        "{goes_on} in the background without this app.{whose} {lost} builds at work are lost and start over later."
+        "{goes_on} in the background without this app.{whose} {cut} builds at work are cut off, and go on where they were when you continue."
     )
 }
 
@@ -354,6 +457,16 @@ pub fn hidden(experiment: &Experiment, running: bool) -> (&'static str, &'static
             "There is nothing to rank",
             "No build of this benchmark has a result.",
         )
+    } else if !running && !reviews::can_continue(experiment) && reviews::lost(experiment) > 1 {
+        (
+            "Some builds were cut off",
+            "They cannot go on where they were. Build them again, one after the other, and rank the results here once every build has ended.",
+        )
+    } else if !running && !reviews::can_continue(experiment) {
+        (
+            "A build was cut off",
+            "It cannot go on where it was. Build it again, and rank the results here once every build has ended.",
+        )
     } else if running {
         (
             "The results stay hidden until you rank them",
@@ -376,7 +489,8 @@ fn hidden_line(experiment: &Experiment, running: bool) -> String {
     let line = capital(&parts.join(", "));
     // Which program it was could tell whose results are there already.
     let halted = !halts(experiment).is_empty();
-    let review = match (reviews::pending(experiment), reviews::newest(experiment)) {
+    let pending = reviews::pending(experiment, running);
+    let review = match (pending, reviews::newest(experiment)) {
         (Some(_), _) if running && counts.is_finished() => "An AI review is under way.",
         (None, Some(_)) => "The AI review is done, shown after your ranking.",
         _ if counts.building > 0 && halted => {
@@ -384,7 +498,10 @@ fn hidden_line(experiment: &Experiment, running: bool) -> String {
         }
         _ if counts.building > 0 => return format!("{line}, {} building", counts.building),
         _ if halted => "Some builds halted. Continue goes on with them.",
-        _ => return line,
+        _ => match &lost(experiment, running) {
+            Some(lost) => return format!("{line}. {lost}"),
+            None => return line,
+        },
     };
     format!("{line}. {review}")
 }
@@ -599,6 +716,14 @@ pub fn pending_review(review: &Review, running: bool, is_built: bool) -> (String
             "It starts by itself once every build has ended and has its pictures.".into(),
         );
     }
+    if reviews::is_spent(review, running) {
+        return (
+            format!("The review by {model} has no result"),
+            format!(
+                "It used all {MOST_SESSIONS} sessions a review may take, and too few gave a usable answer. Only a new review can give a result."
+            ),
+        );
+    }
     if is_review_halted(review, running) {
         let left = match review.passes {
             0 => "Continue starts it again.".into(),
@@ -668,11 +793,23 @@ pub fn outcome(outcome: &Outcome) -> String {
     if waits_for_place(outcome) {
         return FREE_PLACE.into();
     }
-    let state = state(outcome.state);
+    let mut state = state(outcome.state).to_owned();
+    if outcome.state != State::Waiting && outcome.resumed > 0 {
+        state = format!("{state}, resumed{}", times(outcome.resumed));
+    }
     if outcome.reason.is_empty() {
-        state.into()
+        state
     } else {
         format!("{state}. {}", sentence(&outcome.reason))
+    }
+}
+
+/// After a verb: "", " twice", " 3 times"
+fn times(count: u32) -> String {
+    match count {
+        0 | 1 => String::new(),
+        2 => " twice".into(),
+        n => format!(" {n} times"),
     }
 }
 
@@ -692,8 +829,24 @@ fn count(number: u32, one: &str, more: &str) -> String {
 /// All there is to know about a run, a line for each kind.
 pub fn details(experiment: &Experiment, run: &Run, running: bool) -> String {
     let of = &run.outcome;
-    let mut lines = vec![sentence(&run_line(experiment, run, running))];
-    if !matches!(of.state, State::Waiting | State::Building) {
+    let mut lines = vec![if reviews::is_lost(of) && !of.reason.is_empty() {
+        sentence(&of.reason)
+    } else {
+        sentence(&run_line(experiment, run, running))
+    }];
+    let has_ended = !matches!(of.state, State::Waiting | State::Building);
+    if of.resumed > 0 && !of.lost {
+        let what = match has_ended {
+            false => "",
+            true if of.cost_usd > 0.0 => " Its time and cost are of all parts.",
+            true => " Its time is of all parts.",
+        };
+        lines.push(format!(
+            "It was cut off{} and went on where it was.{what}",
+            times(of.resumed)
+        ));
+    }
+    if has_ended {
         let took = duration(of.seconds);
         // 0 is unknown, of both.
         lines.push(if of.model_seconds > 0.0 {
@@ -705,6 +858,8 @@ pub fn details(experiment: &Experiment, run: &Run, running: bool) -> String {
         let turns = count(of.turns, "turn", "turns");
         lines.push(if of.cost_usd > 0.0 {
             format!("{turns} for {} at list price.", money(of.cost_usd))
+        } else if of.resumed > 0 && of.turns == 0 {
+            "Its cost and turns are unknown: a part that was cut off did not report them.".into()
         } else {
             format!("{turns}. The cost is unknown.")
         });

@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use bench::{Case, Experiment, Judgement, NewExperiment, Result, Reviewer, SkillCommit, Version};
 use blender_bench::source::{Disk, Source};
@@ -17,6 +18,8 @@ pub struct Bench {
     pub root: PathBuf,
     pub running: Mutex<Vec<String>>,
     pub stopped: Mutex<Vec<String>>,
+    /// The benchmark and the run of each `build_again`.
+    pub built_again: Mutex<Vec<(String, String)>>,
     /// The experiments that were read.
     pub read: Mutex<Vec<String>>,
     /// Why nothing can be saved now; "" when it can.
@@ -33,6 +36,7 @@ impl Bench {
             root,
             running: Mutex::default(),
             stopped: Mutex::default(),
+            built_again: Mutex::default(),
             read: Mutex::default(),
             refuses: Mutex::default(),
         })
@@ -139,15 +143,23 @@ impl Source for Bench {
         self.read.lock().unwrap().push(id.into());
         self.disk.experiment(id)
     }
+    fn folder(&self, id: &str) -> PathBuf {
+        self.disk.folder(id)
+    }
     fn create(&self, new: &NewExperiment) -> Result<String> {
         self.disk.create(new)
     }
-    fn start(&self, id: &str) -> Result<()> {
+    fn start(&self, id: &str, _asked: SystemTime) -> Result<()> {
         self.running.lock().unwrap().push(id.into());
         Ok(())
     }
-    fn review(&self, id: &str, _reviewer: &Reviewer) -> Result<String> {
-        self.start(id)?;
+    fn build_again(&self, id: &str, run: &str, asked: SystemTime) -> Result<()> {
+        let again = (id.into(), run.into());
+        self.built_again.lock().unwrap().push(again);
+        self.start(id, asked)
+    }
+    fn review(&self, id: &str, _reviewer: &Reviewer, asked: SystemTime) -> Result<String> {
+        self.start(id, asked)?;
         Ok("review-1".into())
     }
     fn judge(&self, id: &str) -> Result<Judgement> {

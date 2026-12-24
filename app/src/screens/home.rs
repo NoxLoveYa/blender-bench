@@ -12,6 +12,7 @@ use crate::app::Data;
 use crate::pictures::Want;
 use crate::reviews;
 use crate::ui::{CardMenu, Home, HomeRow, Icons, Screen};
+use crate::watch::Damaged;
 use crate::words;
 use bench::figures::Counts;
 
@@ -30,16 +31,24 @@ pub fn connect(app: &App) {
     home.set_rows(ModelRc::from(app.home().rows.clone()));
     let this = app.clone();
     home.on_opened(move |i| {
-        let id = this.data(|d| d.experiments.get(i as usize).map(|e| e.id.clone()));
-        if let Some(id) = id {
-            this.open(&id);
+        let Some(id) = id_at(&this, i) else {
+            return;
+        };
+        // Its folder is all there is to look at in a damaged one.
+        match this.data(|d| d.damaged(&id).map(|d| d.folder.clone())) {
+            Some(folder) => this.open_folder(folder),
+            None => this.open(&id),
         }
     });
     let this = app.clone();
-    home.on_ranked(move |i| {
-        let id = this.data(|d| d.experiments.get(i as usize).map(|e| e.id.clone()));
-        if let Some(id) = id {
-            this.open_at(&id, Screen::Rank);
+    home.on_acted(move |i| {
+        let Some(id) = id_at(&this, i) else {
+            return;
+        };
+        match this.data(|d| d.damaged(&id).map(|d| d.folder.clone())) {
+            Some(_) if this.data(|d| d.is_running(&id)) => this.ask_to_stop(id),
+            Some(folder) => this.open_folder(folder),
+            None => this.open_at(&id, Screen::Rank),
         }
     });
     let this = app.clone();
@@ -51,6 +60,12 @@ pub fn connect(app: &App) {
             redraw(&this);
         }
     });
+}
+
+/// The benchmark on this row.
+pub fn id_at(app: &App, row: i32) -> Option<String> {
+    let row = usize::try_from(row).ok()?;
+    Some(app.home().rows.row_data(row)?.id.into())
 }
 
 /// One finished result of each of the first versions; `None` for a version without one.
@@ -101,15 +116,22 @@ pub fn redraw(app: &App) {
 pub fn draw(app: &App) {
     let window = app.window();
     let icons = window.global::<Icons>();
-    let (rows, running) = app.data(|data| {
-        let rows = data.experiments.iter();
-        (
-            rows.map(|e| row(app, data, &icons, e)).collect::<Vec<_>>(),
-            data.running.len(),
-        )
+    let (rows, line) = app.data(|data| {
+        let damaged = |running| {
+            let of = move |d: &&Damaged| data.is_running(&d.id) == running;
+            let rows = data.damaged.iter().filter(of);
+            rows.map(|d| damaged_row(data, &icons, d))
+        };
+        // One at work needs the user, and may be in no other list. One at rest pushes nothing down.
+        let rows = damaged(true)
+            .chain(data.experiments.iter().map(|e| row(app, data, &icons, e)))
+            .chain(damaged(false))
+            .collect::<Vec<_>>();
+        let line = words::benchmarks(rows.len(), data.running.len(), data.damaged.len());
+        (rows, line)
     });
     let home = window.global::<Home>();
-    home.set_sub(words::benchmarks(rows.len(), running).into());
+    home.set_sub(line.into());
 
     // The chosen row and the one whose menu is open are told by their number: they go with their benchmark.
     let model = &app.home().rows;
@@ -130,12 +152,33 @@ pub fn draw(app: &App) {
     }
 }
 
+fn damaged_row(data: &Data, icons: &Icons, damaged: &Damaged) -> HomeRow {
+    let running = data.is_running(&damaged.id);
+    let (state, icon, action) = if running {
+        ("Running", icons.get_play(), "Stop")
+    } else {
+        ("Not running", icons.get_pause(), "Open its folder")
+    };
+    HomeRow {
+        id: damaged.id.as_str().into(),
+        title: damaged.id.as_str().into(),
+        damage: words::damage(damaged).into(),
+        state: state.into(),
+        icon,
+        action: action.into(),
+        changing: data.is_changing(&damaged.id),
+        pictures: 1,
+        ..HomeRow::default()
+    }
+}
+
 fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRow {
     let counts = Counts::of(experiment);
     let running = data.is_running(&experiment.id);
     let hidden = experiment.hides_names();
     let ready = hidden && rank::is_ready(experiment);
-    let pending = reviews::pending(experiment).filter(|_| counts.is_finished() && !ready);
+    let pending = reviews::pending(experiment, running);
+    let pending = pending.filter(|_| counts.is_finished() && !ready);
     let (state, icon) = if ready {
         ("Ready for your ranking", icons.get_eye_off())
     } else if running && pending.is_some() {
@@ -144,7 +187,7 @@ fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRo
         ("Running", icons.get_play())
     } else if counts.is_finished() {
         ("Finished", icons.get_check_circle())
-    } else if counts.done + counts.failed == 0 {
+    } else if counts.done + counts.failed + reviews::lost(experiment) == 0 {
         ("Not started", icons.get_clock())
     } else {
         ("Stopped", icons.get_pause())
@@ -166,7 +209,7 @@ fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRo
         versions: words::list(experiment.versions.iter().map(|v| v.title.as_str())).into(),
         state: state.into(),
         icon,
-        ready,
+        action: if ready { "Rank the results" } else { "" }.into(),
         progress: match pending.filter(|_| running) {
             Some(review) => words::pass(review),
             None => words::progress(counts),
@@ -179,19 +222,22 @@ fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRo
         outcome: if running || hidden {
             String::new()
         } else {
-            let unfinished = || pending.map(|_| "Its review is not finished".into());
+            let unfinished = || {
+                pending.map(|r| {
+                    if reviews::is_spent(r, running) {
+                        "Its review has no result".into()
+                    } else {
+                        "Its review is not finished".into()
+                    }
+                })
+            };
             reviews::outcome(experiment)
                 .or_else(unfinished)
                 .or_else(|| ranking::own_outcome(experiment))
                 .unwrap_or_default()
         }
         .into(),
-        halted: if hidden {
-            String::new()
-        } else {
-            words::halted(experiment)
-        }
-        .into(),
+        held: words::held(experiment).into(),
         when: words::ago(app.now().saturating_sub(experiment.created)).into(),
         pictures: shown.len() as i32,
         first: picture(0),
@@ -202,5 +248,6 @@ fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRo
             .find(|s| s.image.size().width > 0)
             .map(|s| s.ground)
             .unwrap_or_default(),
+        ..HomeRow::default()
     }
 }

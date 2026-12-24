@@ -7,7 +7,7 @@ use slint::{ComponentHandle as _, ModelRc};
 
 use crate::App;
 use crate::reviews;
-use crate::screens::{compare, rank, runs};
+use crate::screens::{compare, home, rank, runs};
 use crate::ui::{CardMenu, Icons, MenuRow, RowMenu, Screen};
 
 #[derive(Clone)]
@@ -18,6 +18,8 @@ enum Act {
     /// What this window shows, in another one.
     ThisWindow,
     Start(String),
+    /// This lost run of the open benchmark.
+    BuildAgain(String),
     Stop(String),
     Folder(PathBuf),
     Details(usize),
@@ -59,11 +61,10 @@ pub fn connect(app: &App) {
 fn rows(app: &App, group: &str, index: i32) -> ModelRc<MenuRow> {
     let window = app.window();
     let icons = window.global::<Icons>();
-    let index = index.max(0) as usize;
     let acts = match group {
-        "home" => of_experiment(app, &icons, index),
+        "home" => home::id_at(app, index).map_or_else(Vec::new, |id| of_listed(app, &icons, &id)),
         "head" => of_opened(app, &icons),
-        _ => of_run(app, &icons, index),
+        _ => of_run(app, &icons, index.max(0) as usize),
     };
     let (rows, acts): (Vec<_>, Vec<_>) = acts.into_iter().unzip();
     app.menu().0.replace(acts);
@@ -78,9 +79,18 @@ fn row(text: &str, icon: slint::SharedString) -> MenuRow {
     }
 }
 
-fn of_experiment(app: &App, icons: &Icons, index: usize) -> Vec<(MenuRow, Act)> {
+fn of_listed(app: &App, icons: &Icons, id: &str) -> Vec<(MenuRow, Act)> {
     app.data(|data| {
-        let Some(experiment) = data.experiments.get(index) else {
+        if let Some(damaged) = data.damaged(id) {
+            let folder = (
+                row("Open its folder", icons.get_link_out()),
+                Act::Folder(damaged.folder.clone()),
+            );
+            let stop = (row("Stop", icons.get_pause()), Act::Stop(id.to_owned()));
+            let stop = data.is_running(id).then_some(stop);
+            return stop.into_iter().chain([folder]).collect();
+        }
+        let Some(experiment) = data.experiment(id) else {
             return Vec::new();
         };
         let id = || experiment.id.clone();
@@ -123,7 +133,7 @@ fn of_experiment(app: &App, icons: &Icons, index: usize) -> Vec<(MenuRow, Act)> 
                 },
                 Act::Stop(id()),
             ));
-        } else if reviews::is_unfinished(experiment) {
+        } else if reviews::can_continue(experiment) {
             rows.push((
                 MenuRow {
                     gap: true,
@@ -164,12 +174,24 @@ fn of_opened(app: &App, icons: &Icons) -> Vec<(MenuRow, Act)> {
 }
 
 fn of_run(app: &App, icons: &Icons, index: usize) -> Vec<(MenuRow, Act)> {
-    let Some((run, is_done)) = runs::at(app, index) else {
+    let Some(run) = runs::at(app, index) else {
         return Vec::new();
     };
     let mut rows = vec![(row("Details", icons.get_info()), Act::Details(index))];
-    if is_done {
-        rows.push((row("Compare", icons.get_layers()), Act::Compare(run.id)));
+    if run.outcome.state == bench::State::Done {
+        rows.push((
+            row("Compare", icons.get_layers()),
+            Act::Compare(run.id.clone()),
+        ));
+    }
+    if app.data(|d| {
+        d.opened()
+            .is_some_and(|e| runs::can_build_again(d, e, &run))
+    }) {
+        rows.push((
+            row("Build again", icons.get_play()),
+            Act::BuildAgain(run.id.clone()),
+        ));
     }
     rows.push((
         row("Open its folder", icons.get_link_out()),
@@ -185,6 +207,7 @@ fn pick(app: &App, index: i32) {
         Some(Act::Window(id)) => app.open_window(Some(id), None),
         Some(Act::ThisWindow) => app.open_this_in_a_window(),
         Some(Act::Start(id)) => app.start(id),
+        Some(Act::BuildAgain(run)) => app.ask_to_build_again(run),
         Some(Act::Stop(id)) => app.ask_to_stop(id),
         Some(Act::Folder(folder)) => app.open_folder(folder),
         Some(Act::Details(index)) => runs::show_details(app, index),
