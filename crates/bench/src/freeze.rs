@@ -200,6 +200,7 @@ fn fill(
             created,
             by: new.by.clone(),
             parallel: new.parallel,
+            human_first: new.human_first,
             case: case.id.clone(),
             versions: new.versions.clone(),
             runs,
@@ -355,6 +356,7 @@ mod tests {
             parallel: 1,
             by: String::new(),
             review: None,
+            human_first: false,
         };
         assert!(store.create(&new).is_err());
         new.repeats = 2;

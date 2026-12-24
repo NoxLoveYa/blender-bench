@@ -26,6 +26,7 @@ fn planned(store: &Store, args: &Args) -> Result<(NewExperiment, Value)> {
         parallel: args.number("parallel")?.unwrap_or(2),
         by: args.get("by")?.unwrap_or_default().trim().into(),
         review: args.get("reviewer")?.map(review::reviewer),
+        human_first: false,
     };
     if !(1..=4).contains(&new.parallel) {
         return Err("--parallel is 1 to 4".into());

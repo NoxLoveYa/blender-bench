@@ -86,6 +86,8 @@ fn experiment(
         runs,
         case_dir: root.join("case"),
         reviews: Vec::new(),
+        human_first: false,
+        judgement: None,
     }
 }
 

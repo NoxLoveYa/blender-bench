@@ -247,6 +247,7 @@ fn start(app: &App) {
             parallel: form.parallel,
             by: String::new(),
             review: None,
+            human_first: false,
         }
     };
     app.form().starting.set(true);

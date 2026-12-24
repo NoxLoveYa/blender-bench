@@ -1,6 +1,6 @@
 //! What is counted: how far a benchmark is, how long one can take, the averages of a version, and the ranking.
 
-use crate::{Experiment, PASSES, Review, ReviewState, Reviewer, Run, State, Version};
+use crate::{Experiment, Judgement, PASSES, Review, ReviewState, Reviewer, Run, State, Version};
 
 /// The share of quality in a score when none is said; the rest is speed.
 pub const QUALITY_SHARE: f32 = 0.75;
@@ -121,6 +121,24 @@ pub fn ranking(experiment: &Experiment, review: &Review, quality_share: f32) -> 
         (ranked[i].0.place, ranked[i].0.close) = (place, close);
     }
     ranked.into_iter().map(|(rank, _)| rank).collect()
+}
+
+/// The place of one version in the owner's ranking. It stands beside `Rank`, the model's: the two are never mixed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HumanRank {
+    /// The id of the version.
+    pub version: String,
+    /// 0 to 100: the share of the comparisons that its results won against results of other versions, a tie counting
+    /// half. 50 when there is nothing to compare with.
+    pub wins: f64,
+    /// From 1; equal wins share one.
+    pub place: u32,
+}
+
+/// The versions by the owner's order, the best first; empty while the order is empty. A failed run loses against
+/// every run with pictures and ties with the other failed ones.
+pub fn human_ranking(experiment: &Experiment, judgement: &Judgement) -> Vec<HumanRank> {
+    todo!()
 }
 
 /// Whether the reviewer may favour its own work: its model is one of the compared ones, and they are not all the same.
@@ -290,6 +308,8 @@ mod tests {
             ],
             case_dir: "".into(),
             reviews: vec![],
+            human_first: false,
+            judgement: None,
         };
         let times = Times {
             average: 200.0,
@@ -348,6 +368,8 @@ mod tests {
             runs: vec![],
             case_dir: "".into(),
             reviews: vec![],
+            human_first: false,
+            judgement: None,
         };
         for (i, &(version, seconds, score)) in runs.iter().enumerate() {
             let state = score.map_or(State::Failed, |_| State::Done);

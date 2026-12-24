@@ -72,6 +72,8 @@ pub struct NewExperiment {
     pub by: String,
     /// Reviewed by itself once all pictures are there. None: no review.
     pub review: Option<Reviewer>,
+    /// The benchmark waits for the owner's blind ranking. Else the owner ranks whenever they like, or never.
+    pub human_first: bool,
 }
 
 /// The Claude model that reviews, chosen by the user. `default` is the first of `reviewers`.
@@ -148,6 +150,59 @@ pub struct Score {
     pub notes: Vec<String>,
 }
 
+/// The owner's ranking and notes, one per benchmark: `experiments/<id>/judgement.json`. Only `Store` writes it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Judgement {
+    /// Run ids in a random order drawn once and kept: the first is shown as `letter(0)`, "A". Only runs with pictures.
+    pub labels: Vec<String>,
+    /// Run ids, the best first; one inner list is a tie. The runs left out share the place below the last one named.
+    #[serde(default)]
+    pub order: Vec<Vec<String>>,
+    /// Notes on single results.
+    #[serde(default)]
+    pub runs: Vec<RunNote>,
+    /// Notes on a version as a whole, over all its builds.
+    #[serde(default)]
+    pub versions: Vec<VersionNote>,
+    /// About the whole comparison.
+    #[serde(default)]
+    pub overall: String,
+    /// Unix seconds, when the ranking was submitted. From then on `order`, `labels` and `blind` are fixed.
+    #[serde(default)]
+    pub ranked: Option<u64>,
+    /// Unix milliseconds of the last write; every write gives a greater one. A save with an older one is refused.
+    #[serde(default)]
+    pub changed: u64,
+    /// The ranking was submitted while the benchmark hid its names.
+    #[serde(default)]
+    pub blind: bool,
+    /// Unix seconds, when the owner chose to see the names without ranking.
+    #[serde(default)]
+    pub skipped: Option<u64>,
+}
+
+/// What is better and what is worse about one result; either may be empty.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunNote {
+    /// The id of the run.
+    pub run: String,
+    #[serde(default)]
+    pub better: String,
+    #[serde(default)]
+    pub worse: String,
+}
+
+/// The same for a version.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VersionNote {
+    /// The id of the version.
+    pub version: String,
+    #[serde(default)]
+    pub better: String,
+    #[serde(default)]
+    pub worse: String,
+}
+
 /// A case to be added to the store.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewCase {
@@ -188,6 +243,10 @@ pub struct Experiment {
     pub case_dir: PathBuf,
     /// The reviews asked for, the newest last.
     pub reviews: Vec<Review>,
+    /// The benchmark waits for the owner's blind ranking.
+    pub human_first: bool,
+    /// The owner's; none until the owner looked at it.
+    pub judgement: Option<Judgement>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

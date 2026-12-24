@@ -346,6 +346,8 @@ mod tests {
             runs: vec![run],
             case_dir: "".into(),
             reviews: Vec::new(),
+            human_first: false,
+            judgement: None,
         }
     }
 

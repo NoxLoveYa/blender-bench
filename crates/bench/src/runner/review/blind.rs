@@ -3,7 +3,6 @@
 
 use std::fmt::Write;
 use std::fs::{self, File};
-use std::hash::{BuildHasher, RandomState};
 use std::io::BufWriter;
 use std::path::Path;
 
@@ -12,6 +11,7 @@ use image::{DynamicImage, ImageReader, Rgb, RgbImage};
 
 use crate::files::{at, entries};
 use crate::freeze::{frames_dir, is_video};
+use crate::letters::{letter, shuffled};
 use crate::{Experiment, Result, Run};
 
 const PROMPT: &str = include_str!("prompt.md");
@@ -27,26 +27,6 @@ pub struct Blind {
     /// Letter and run id, in the order of the letters.
     pub labels: Vec<(String, String)>,
     pub prompt: String,
-}
-
-/// `A` to `Z`, then `AA` and on.
-fn letter(n: usize) -> String {
-    let last = char::from(b'A' + (n % 26) as u8);
-    match n / 26 {
-        0 => last.into(),
-        before => letter(before - 1) + &last.to_string(),
-    }
-}
-
-fn shuffled<T>(items: Vec<T>) -> Vec<T> {
-    let random = RandomState::new();
-    let mut keyed: Vec<(u64, T)> = items
-        .into_iter()
-        .enumerate()
-        .map(|(i, item)| (random.hash_one(i), item))
-        .collect();
-    keyed.sort_by_key(|(key, _)| *key);
-    keyed.into_iter().map(|(_, item)| item).collect()
 }
 
 fn is_one_of(file: &Path, kinds: &[&str]) -> bool {
@@ -229,23 +209,4 @@ pub fn fill(folder: &Path, experiment: &Experiment, runs: &[&Run]) -> Result<Bli
         .replace("{labels}", &letters.join(", "))
         .replace("{task}", task.trim_end());
     Ok(Blind { labels, prompt })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn letters_and_their_order_are_of_each_pass() {
-        assert_eq!(
-            [0, 25, 26, 27, 52].map(letter),
-            ["A", "Z", "AA", "AB", "BA"]
-        );
-        let items: Vec<u32> = (0..50).collect();
-        let (first, second) = (shuffled(items.clone()), shuffled(items.clone()));
-        assert_ne!(first, second);
-        let mut sorted = first;
-        sorted.sort_unstable();
-        assert_eq!(sorted, items);
-    }
 }
