@@ -15,7 +15,12 @@ const LIMIT: Duration = Duration::from_secs(20 * 60);
 
 pub fn photograph(work: &Work, run: &Run) {
     let mut outcome = run.outcome.clone();
-    let _place = match work.place(run, &outcome, places::take_picture, || false) {
+    let waits = |reason: &str| {
+        let mut waiting = outcome.clone();
+        waiting.reason = reason.into();
+        work.save(run, &waiting);
+    };
+    let _place = match work.place(places::take_picture, || false, waits) {
         Ok(Some(place)) => place,
         Ok(None) => return,
         Err(reason) => {

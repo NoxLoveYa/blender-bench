@@ -12,9 +12,21 @@ pub struct ResultLine {
     pub terminal_reason: Option<String>,
     pub stop_reason: Option<String>,
     pub result: Option<String>,
+    /// The answer of a session with `--json-schema`.
+    pub structured_output: Option<Value>,
     pub duration_api_ms: f64,
     pub total_cost_usd: f64,
     pub num_turns: u32,
+}
+
+impl ResultLine {
+    /// The structured answer; else what the text holds as JSON, with or without a code fence.
+    pub fn answer(self) -> Option<Value> {
+        self.structured_output.or_else(|| {
+            let text = self.result?;
+            serde_json::from_str(&text[text.find('{')?..=text.rfind('}')?]).ok()
+        })
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -55,7 +67,11 @@ pub fn judge(line: Option<&ResultLine>, stderr: &str) -> Verdict {
     let text = line.result.as_deref().unwrap_or_default();
     let of_the_model = matches!(
         reason,
-        "max_turns" | "prompt_too_long" | "blocking_limit" | "image_error"
+        "max_turns"
+            | "prompt_too_long"
+            | "blocking_limit"
+            | "image_error"
+            | "structured_output_retry_exhausted"
     ) || line.subtype == "error_max_turns"
         || line.stop_reason.as_deref() == Some("refusal")
         || text.contains("output token maximum");

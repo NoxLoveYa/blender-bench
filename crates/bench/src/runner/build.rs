@@ -31,6 +31,11 @@ fn random_name() -> String {
     format!("{:016x}", RandomState::new().build_hasher().finish())
 }
 
+/// A new work folder, not yet made, with a parent of its own: `..` shows the session no other one.
+pub fn new_work() -> PathBuf {
+    work_root().join(random_name()).join(random_name())
+}
+
 /// Removes a work folder and its private parent, and nothing that is not one.
 pub fn remove_work(folder: &Path) {
     let root = work_root();
@@ -42,7 +47,16 @@ pub fn remove_work(folder: &Path) {
 pub fn build(work: &Work, run: &Run) {
     let halted = || work.halted.load(Ordering::SeqCst);
     // Its clock starts only once it has a place.
-    let _place = match work.place(run, &Outcome::default(), places::take, halted) {
+    let waits = |reason: &str| {
+        work.save(
+            run,
+            &Outcome {
+                reason: reason.into(),
+                ..Outcome::default()
+            },
+        );
+    };
+    let _place = match work.place(places::take, halted, waits) {
         Ok(Some(place)) => place,
         Ok(None) => return,
         Err(reason) => {
@@ -61,8 +75,7 @@ pub fn build(work: &Work, run: &Run) {
         started: Some(now()),
         ..Outcome::default()
     };
-    // A parent of its own: `..` shows the build no other build.
-    let folder = work_root().join(random_name()).join(random_name());
+    let folder = new_work();
     work.save(run, &outcome);
     let mut verdict = attempt(work, run, &folder, &mut outcome).unwrap_or_else(Verdict::Halt);
     // Files that did not get into the run would look like files the model did not write.
@@ -237,6 +250,6 @@ fn check_files(out: &Path) -> std::result::Result<(), String> {
     Ok(())
 }
 
-fn read_lossy(file: &Path) -> String {
+pub fn read_lossy(file: &Path) -> String {
     String::from_utf8_lossy(&fs::read(file).unwrap_or_default()).into_owned()
 }

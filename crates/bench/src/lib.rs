@@ -111,7 +111,11 @@ impl Store {
     /// Asks for a blind review of a finished benchmark and starts the background process if none runs; gives the id
     /// of the review. No review is ever overwritten: each call adds one. `by` is empty for the user.
     pub fn review(&self, id: &str, reviewer: &Reviewer, by: &str) -> Result<String> {
-        todo!("{id} {reviewer:?} {by}")
+        let review = reviews::ask(self, id, reviewer, by)?;
+        worker::start(self, id).map_err(|e| {
+            format!("{review} of \"{id}\" is asked for but did not start: {e}. Continuing the benchmark tries again.")
+        })?;
+        Ok(review)
     }
 
     /// Stops a benchmark, whoever started it, and waits until its processes are gone. None at work is no error.

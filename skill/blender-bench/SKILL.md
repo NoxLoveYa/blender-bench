@@ -7,15 +7,18 @@ description: Benchmark or compare Blender skills, agents or models. Use when the
 
 The tool is `C:\bs\bs-projects\blender-bench\bin\bbench.exe` (call it by this path). It prints JSON; errors go to stderr
 with exit code 1. It gives one modelling case to several versions (model, effort, state of the skills), builds each
-1 to 5 times and renders all results alike.
+1 to 5 times and renders all results alike. A blind review by a Claude model can score the results, and `ranking` orders
+the versions by quality and time.
 
 ## Spending rules
 
-- Every build is a real Claude Code session on the user's allowance. Start only what the user asked for.
-- Run `plan` first and tell them the number of builds and the longest time.
+- Every build is a real Claude Code session on the user's allowance, and a review is three more. Start only what the
+  user asked for.
+- Run `plan` first and tell them the number of builds, the longest time and the review sessions.
 - The smallest useful test first: 2 versions, 1 build each.
-- Compare versions within one benchmark only. There is no quality score: look at the pictures, and say it is your
-  judgement.
+- Compare versions within one benchmark and one review only. A score is one model's opinion of the pictures: where
+  `close` is true, do not call one better. Without a review, say the ranking is your own judgement.
+- If `warning` is set, tell the user: the reviewer may favour its own model.
 - Never stop or continue a benchmark that you did not start (`by` in `list`).
 
 ## A normal run
@@ -29,8 +32,11 @@ $bb = 'C:\bs\bs-projects\blender-bench\bin\bbench.exe'
 & $bb wait <id>                                                             # exit 4: call it again
 & $bb show <id>                                                             # times, costs, checks, picture paths
 & $bb compare <id> --view <view> --out <file.png>                           # then open the picture
+& $bb review <id> --by <your name>                                          # if the user wants scores; then wait
+& $bb ranking <id>                                                          # places, scores, notes
 ```
 
+`plan` and `start` take `--reviewer <model>` to have it reviewed by itself; `reviewers` lists them.
 `wait` exits 0 when finished, 3 when it stands still (`reason` says why; `continue <id>` goes on) and 4 after 5
 minutes (`--minutes n`). The benchmark runs in the background and survives your command and your session.
 

@@ -1,6 +1,6 @@
 //! What is counted: how far a benchmark is, how long one can take, the averages of a version, and the ranking.
 
-use crate::{Experiment, Review, Reviewer, Run, State, Version};
+use crate::{Experiment, PASSES, Review, ReviewState, Reviewer, Run, State, Version};
 
 /// The share of quality in a score when none is said; the rest is speed.
 pub const QUALITY_SHARE: f32 = 0.75;
@@ -24,15 +24,94 @@ pub struct Rank {
     pub close: bool,
 }
 
+/// Scores closer than this are never told apart.
+const CLOSE: f64 = 2.0;
+/// The standard deviation of three normal values is their range divided by this.
+const RANGE_OF_THREE: f64 = 1.693;
+
+/// Without the dust of adding up floating numbers.
+pub(crate) fn round(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// The quality of one version, and the variance of that mean from how far its runs and the passes are apart.
+fn quality_of(experiment: &Experiment, review: &Review, version: &str) -> (f64, f64) {
+    let (mut qualities, mut passes) = (Vec::new(), Vec::new());
+    for run in experiment.runs.iter().filter(|r| r.version == version) {
+        // A failed run has no score.
+        let score = review.scores.iter().find(|s| s.run == run.id);
+        qualities.push(score.map_or(0.0, |s| s.quality));
+        let deviation = score.map_or(0.0, |s| s.spread) / RANGE_OF_THREE;
+        passes.push(deviation * deviation / f64::from(PASSES));
+    }
+    let Some(quality) = mean(&qualities) else {
+        return (0.0, 0.0);
+    };
+    let n = qualities.len() as f64;
+    let between = if qualities.len() < 2 {
+        0.0
+    } else {
+        qualities.iter().map(|q| (q - quality).powi(2)).sum::<f64>() / (n - 1.0)
+    };
+    (quality, between.max(mean(&passes).unwrap_or(0.0)) / n)
+}
+
 /// The versions of an experiment by a finished review of it, the best first; empty while the review is not done.
 /// `quality_share` is 0 to 1.
 pub fn ranking(experiment: &Experiment, review: &Review, quality_share: f32) -> Vec<Rank> {
-    todo!(
-        "{} {} {quality_share} {}",
-        experiment.id,
-        review.id,
-        QUALITY_SHARE
-    )
+    if review.state != ReviewState::Done {
+        return Vec::new();
+    }
+    let share = f64::from(quality_share.clamp(0.0, 1.0));
+    let times: Vec<f64> = experiment
+        .versions
+        .iter()
+        .map(|v| averages(experiment, &v.id).time.map_or(0.0, |t| t.average))
+        .collect();
+    let fastest = times
+        .iter()
+        .copied()
+        .filter(|&t| t > 0.0)
+        .fold(f64::MAX, f64::min);
+    let mut ranked: Vec<(Rank, f64)> = experiment
+        .versions
+        .iter()
+        .zip(times)
+        .map(|(version, seconds)| {
+            let (quality, variance) = quality_of(experiment, review, &version.id);
+            let speed = if seconds > 0.0 {
+                100.0 * fastest / seconds
+            } else {
+                100.0
+            };
+            let rank = Rank {
+                version: version.id.clone(),
+                quality: round(quality),
+                seconds: round(seconds),
+                speed: round(speed),
+                score: round(share * quality + (1.0 - share) * speed),
+                place: 0,
+                close: false,
+            };
+            (rank, variance)
+        })
+        .collect();
+    ranked.sort_by(|(a, _), (b, _)| b.score.total_cmp(&a.score));
+    for i in 0..ranked.len() {
+        let mut place = i as u32 + 1;
+        let mut close = false;
+        if i > 0 {
+            let (above, variance) = &ranked[i - 1];
+            let gap = above.score - ranked[i].0.score;
+            let noise = share * (variance + ranked[i].1).sqrt();
+            close = gap < CLOSE.max(noise);
+            if gap == 0.0 {
+                place = above.place;
+            }
+        }
+        (ranked[i].0.place, ranked[i].0.close) = (place, close);
+    }
+    ranked.into_iter().map(|(rank, _)| rank).collect()
 }
 
 /// Whether the reviewer may favour its own work: its model is one of the compared ones, and they are not all the same.
@@ -140,7 +219,7 @@ pub fn averages(experiment: &Experiment, version: &str) -> Averages {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Case, Checks, Outcome};
+    use crate::{Case, Checks, Outcome, Score};
 
     use super::*;
 
@@ -217,5 +296,143 @@ mod tests {
         };
         assert_eq!(averages(&experiment, "a"), a);
         assert_eq!(averages(&experiment, "c"), Averages::default());
+    }
+
+    /// Version, seconds, and quality and spread; None: it failed.
+    type Given = (&'static str, f64, Option<(f64, f64)>);
+
+    /// Versions `a` and `b`. Each run is one `Given`.
+    fn reviewed(runs: &[Given]) -> (Experiment, Review) {
+        let mut review = Review {
+            id: "review-1".into(),
+            reviewer: Reviewer::default(),
+            by: String::new(),
+            state: ReviewState::Done,
+            reason: String::new(),
+            started: None,
+            seconds: 0.0,
+            cost_usd: 0.0,
+            passes: PASSES,
+            scores: vec![],
+        };
+        let mut experiment = Experiment {
+            id: "e".into(),
+            title: "e".into(),
+            created: 0,
+            by: String::new(),
+            parallel: 1,
+            case: Case {
+                id: "c".into(),
+                title: "c".into(),
+                minutes: 30,
+                views: vec![],
+            },
+            versions: ["a", "b"]
+                .map(|id| Version {
+                    id: id.into(),
+                    title: id.into(),
+                    model: "claude-opus-5-6".into(),
+                    effort: "medium".into(),
+                    skills: crate::Skills::None,
+                })
+                .into(),
+            runs: vec![],
+            case_dir: "".into(),
+            reviews: vec![],
+        };
+        for (i, &(version, seconds, score)) in runs.iter().enumerate() {
+            let state = score.map_or(State::Failed, |_| State::Done);
+            let mut one = run(version, state, seconds, 0.0, None);
+            one.id = i.to_string();
+            if let Some((quality, spread)) = score {
+                review.scores.push(Score {
+                    run: one.id.clone(),
+                    shape: 0.0,
+                    joins: 0.0,
+                    materials: 0.0,
+                    details: 0.0,
+                    quality,
+                    spread,
+                    notes: vec![],
+                });
+            }
+            experiment.runs.push(one);
+        }
+        (experiment, review)
+    }
+
+    /// Version, place, quality, speed, score, close.
+    type Row = (String, u32, f64, f64, f64, bool);
+
+    fn rows(runs: &[Given]) -> Vec<Row> {
+        let (experiment, review) = reviewed(runs);
+        ranking(&experiment, &review, QUALITY_SHARE)
+            .into_iter()
+            .map(|r| (r.version, r.place, r.quality, r.speed, r.score, r.close))
+            .collect()
+    }
+
+    fn row(version: &str, place: u32, quality: f64, speed: f64, score: f64, close: bool) -> Row {
+        (version.into(), place, quality, speed, score, close)
+    }
+
+    #[test]
+    fn a_ranking_by_hand() {
+        // `b` has a failed run, which counts 0. The runs are so far apart that 10 points say nothing:
+        // variances 50 / 2 and 4050 / 2, so 0.75 * sqrt(2050) = 34.
+        let runs = [
+            ("a", 100.0, Some((80.0, 6.0))),
+            ("a", 300.0, Some((70.0, 3.0))),
+            ("b", 100.0, Some((90.0, 0.0))),
+            ("b", 100.0, None),
+        ];
+        assert_eq!(
+            rows(&runs),
+            [
+                row("a", 1, 75.0, 50.0, 68.75, false),
+                row("b", 2, 45.0, 100.0, 58.75, true),
+            ]
+        );
+        let (experiment, review) = reviewed(&runs);
+        // By speed alone, and by quality alone.
+        assert_eq!(ranking(&experiment, &review, 0.0)[0].version, "b");
+        assert_eq!(ranking(&experiment, &review, 1.0)[0].score, 75.0);
+        let mut unfinished = review;
+        unfinished.state = ReviewState::Reviewing;
+        assert!(ranking(&experiment, &unfinished, 0.75).is_empty());
+    }
+
+    #[test]
+    fn one_run_per_version_is_close_by_the_passes() {
+        let second = |first_spread, quality| {
+            rows(&[
+                ("a", 100.0, Some((80.0, first_spread))),
+                ("b", 100.0, Some((quality, 0.0))),
+            ])[1]
+                .clone()
+        };
+        // Below the 2 points that are never told apart.
+        assert_eq!(second(0.0, 78.0), row("b", 2, 78.0, 100.0, 83.5, true));
+        assert_eq!(second(0.0, 75.0), row("b", 2, 75.0, 100.0, 81.25, false));
+        // The passes on `a` are 16.93 apart: 0.75 * sqrt(10² / 3) = 4.3, more than the 3.75 between them.
+        assert_eq!(second(16.93, 75.0), row("b", 2, 75.0, 100.0, 81.25, true));
+    }
+
+    #[test]
+    fn all_failed_still_ranks_by_speed() {
+        assert_eq!(
+            rows(&[("a", 40.0, None), ("b", 10.0, None)]),
+            [
+                row("b", 1, 0.0, 100.0, 25.0, false),
+                row("a", 2, 0.0, 25.0, 6.25, false),
+            ]
+        );
+        assert_eq!(
+            rows(&[("a", 10.0, None), ("b", 10.0, None)]),
+            [
+                row("a", 1, 0.0, 100.0, 25.0, false),
+                row("b", 1, 0.0, 100.0, 25.0, true),
+            ]
+        );
     }
 }

@@ -1,10 +1,10 @@
-//! How Claude Code is started for one build.
+//! How Claude Code is started for a build or for a pass of a review.
 
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{Result, Version};
+use crate::{Result, Reviewer, Version};
 
 const BLENDER: &str = r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe";
 
@@ -50,11 +50,11 @@ fn nested(name: &str) -> bool {
         || name == "AI_AGENT"
 }
 
-/// The command of one build, without its input and output. `agent` is the system prompt to add.
-pub fn command(version: &Version, work: &Path, agent: Option<&Path>) -> Result<Command> {
+/// What every session gets: its folder, model and effort, no user settings and nothing of the caller's session.
+fn session(model: &str, effort: &str, work: &Path) -> Result<Command> {
     let mut command = Command::new(program()?);
     command.current_dir(work);
-    command.args(["-p", "--model", &version.model, "--effort", &version.effort]);
+    command.args(["-p", "--model", model, "--effort", effort]);
     command.args([
         "--setting-sources",
         "project",
@@ -62,15 +62,6 @@ pub fn command(version: &Version, work: &Path, agent: Option<&Path>) -> Result<C
         "--no-session-persistence",
     ]);
     command.args(["--output-format", "stream-json", "--verbose"]);
-    command.args([
-        "--permission-mode",
-        "bypassPermissions",
-        "--disallowedTools",
-        DENIED,
-    ]);
-    if let Some(file) = agent {
-        command.arg("--append-system-prompt-file").arg(file);
-    }
     for (name, _) in env::vars_os() {
         if name.to_str().is_some_and(nested) {
             command.env_remove(name);
@@ -80,6 +71,38 @@ pub fn command(version: &Version, work: &Path, agent: Option<&Path>) -> Result<C
     command.env("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", "1");
     command.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
     command.env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1");
+    Ok(command)
+}
+
+/// The command of one build, without its input and output. `agent` is the system prompt to add.
+pub fn command(version: &Version, work: &Path, agent: Option<&Path>) -> Result<Command> {
+    let mut command = session(&version.model, &version.effort, work)?;
+    command.args([
+        "--permission-mode",
+        "bypassPermissions",
+        "--disallowedTools",
+        DENIED,
+    ]);
+    if let Some(file) = agent {
+        command.arg("--append-system-prompt-file").arg(file);
+    }
     command.env("BLENDER_EXE", blender());
+    Ok(command)
+}
+
+/// The command of one pass of a review: it can read the files of its folder and do nothing else, and answers as
+/// `schema` says. `--restricted` refuses a read outside, and nobody answers a prompt for permission.
+pub fn review_command(reviewer: &Reviewer, work: &Path, schema: &str) -> Result<Command> {
+    let mut command = session(&reviewer.model, &reviewer.effort, work)?;
+    command.args([
+        "--restricted",
+        "--tools",
+        "Read",
+        "--disable-slash-commands",
+        "--permission-prompts",
+        "none",
+        "--json-schema",
+        schema,
+    ]);
     Ok(command)
 }

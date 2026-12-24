@@ -1,7 +1,8 @@
 # How blender-bench works
 
 It gives the same Blender case to several versions (a Claude model, an effort and a commit of the skills), up to five
-times each, then renders every result with the same cameras. `crates/bench` does the work and knows no UI. `app` is the
+times each, then renders every result with the same cameras. A Claude model can then score the results without knowing
+who made them. `crates/bench` does the work and knows no UI. `app` is the
 window (native-ui-kit), `crates/cli` is `bbench`, the same for agents (`docs/AGENT-GUIDE.md`). Both share the types in
 `crates/bench/src/model.rs` and the calls in `lib.rs`.
 
@@ -19,6 +20,8 @@ experiments/<id>/                          not tracked
   versions/<id>/version.json, skills/, agent.md     frozen; no skills or agent.md for `none`
   runs/<version>-<n>/outcome.json, prompt.md, log.jsonl, stderr.log, photograph.log, work.txt,
                      out/, work/ (what else the build left), shots/<view>.png, shots/turn/00.png to 35.png
+  reviews/review-<n>/review.json, work.txt, pass-<p>.json (run, letter, marks, note),
+                     pass-<p>.prompt.md, .log.jsonl, .stderr.log (pass-<p>-again.*: its second try)
 ```
 
 JSON files are written to a temporary name, then renamed, so that a reader never sees half a file. Ids (folder and file
@@ -60,7 +63,7 @@ The icon is `app/assets/icon.svg`, with drawings of its own for 16 to 48 px (`ic
 ## Places
 
 At most `limit` jobs run on the PC at once (`bbench limit`, 4; 1 to 8), over all experiments and processes: a build
-takes a place, a picture job takes one too, and only one picture job runs at a time. A place is a locked file in
+takes a place, a review takes one for all its passes, a picture job takes one too, and only one picture job runs at a time. A place is a locked file in
 `%LOCALAPPDATA%\blender-bench\` (`places.rs`), so Windows frees it when its process dies. A run without a place stays
 `waiting` (a built one `built`) with "Waits for a free place"; `started` and its clock begin after. Places are not
 given out in the order they were asked for. `BENCH_STATE_DIR` moves the folder, for tests.
@@ -109,6 +112,28 @@ drawn as wire or box is left out too.
 `photograph.py` exits 3 when the model's files are at fault (the run is `Failed`, with the reason in `shots/broken.txt`).
 Any other failure leaves the run `Built`, and the next start tries again.
 
+## Reviews
+
+A review is asked for by `NewExperiment.review` (written as `review-1` when the experiment is made) or `Store::review`
+(a finished benchmark only). Each one adds a folder; none is overwritten. The same runner does them after the pictures,
+once every run has ended, one at a time (`runner/review.rs`). A stop, a halt or a crash leaves it `Waiting`; the next
+start goes on and keeps the passes done. A review that halts does not hold back the next one. A benchmark whose runs
+all failed gets `Done` with no scores and no session.
+
+- **Three passes**, one after another, each a fresh session over all runs with pictures. A run's score is the mean.
+- **Blind** (`review/blind.rs`): a folder with random names like a build's, holding `reference/<view>`, the case's
+  other pictures in `refs/`, and `<letter>/` with the views and the turntable frames at yaw 40, 140, 220 and 320 that no
+  view is within 10 degrees of. Letters and their order are random in each pass. Every picture is decoded and written
+  anew as JPEG, because Blender puts the path of the .blend into its PNGs, and all pictures of a pass go into one
+  request. The prompt (`review/prompt.md`) holds the case's prompt and each result's size and triangles: nothing about
+  versions, models, skills, times or costs.
+- The session (`claude::review_command`): as a build's, but `--restricted --tools Read --permission-prompts none` and no
+  bypass, so it can read inside its folder and nothing else. It answers through `--json-schema`. An answer that does
+  not fit (`review/answer.rs`) is asked for once again, then the review waits. 30 minutes at most per session.
+- The ranking is a pure function (`figures::ranking`); its rules are in `docs/AGENT-GUIDE.md`, "What a score means".
+- One session sees all pictures. A real reviewer has seen 46; past about 40 results they may not fit, and a pass would
+  have to score in groups.
+
 ## Environment
 
 `BENCH_SKILLS_REPO` (default `D:\Project\blender-dev-agents`), `BLENDER_EXE` (default Blender 5.3 in Program Files),
@@ -118,6 +143,3 @@ with `cases` and `versions`; without it, the nearest one over the exe or the cur
 
 `tools/build.ps1` builds `bin/bbench.exe` and `bin/blender-bench.exe`, also while they run.
 
-## Later
-
-A blind review with a score for each result, and the ranking with quality and time.

@@ -2,6 +2,7 @@
 
 pub mod compare;
 pub mod open;
+pub mod review;
 pub mod runs;
 pub mod setup;
 
