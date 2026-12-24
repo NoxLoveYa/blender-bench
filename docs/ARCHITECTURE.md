@@ -23,7 +23,7 @@ experiments/<id>/                          not tracked
                      out/, work/ (what else the build left), shots/<view>.png, shots/turn/00.png to 35.png
   judgement.json         the owner's ranking and notes; judgement.lock: one write at a time
   reviews/review-<n>/review.json, work.txt, pass-<p>.json (run, letter, marks, note),
-                     pass-<p>.prompt.md, .log.jsonl, .stderr.log (pass-<p>-again.*: its second try),
+                     pass-<p>.prompt.md, .log.jsonl, .stderr.log (pass-<p>-2.*, -3.* and on: its later sessions),
                      pass-<p>.damaged-<n>.json (a marks file that could not be used, kept)
 ```
 
@@ -163,7 +163,8 @@ A session reads its own earlier tokens from the provider's cache, at a fraction 
 also begin alike, but a request's tokens can be read from there only once it is answered:
 
 - So a fresh build waits while another of its version has started and not yet answered (`runner/stagger.rs`): until
-  that log shows work of the model, its build is over, or 60 s have passed. It waits before its run gets to disk: it
+  that log shows work of the model, its build is over, or 60 s have passed since that build took its turn, its
+  preparation included. It waits before its run gets to disk: it
   stays `waiting`, keeps its place, spends nothing and its clock does not run. Other versions and resumed sessions do not
   wait. This holds within one runner: two benchmarks do not see each other.
 - A session gets no `DISABLE_PROMPT_CACHING*` or `FORCE_PROMPT_CACHING_5M` of whoever started the runner.
@@ -177,7 +178,9 @@ also begin alike, but a request's tokens can be read from there only once it is 
 The log says it: for Claude Code its last `result` line (`result.rs`), for Codex how the last turn ended
 (`codex/log.rs`).
 
-- No error: `Built` if both files are there and start as their format does, else `Failed`.
+- No error: `Built` if both files are there and start as their format does, else `Failed`. A file that is there but
+  cannot be read now, as while another program holds it, is neither: after 2 s of tries the run stays `Building`, and
+  the next start finishes it without a session.
 - Out of time: `Failed`, and the time counts.
 - The model's fault (context or turn limit, refusal, output limit): `Failed`.
 - All else, usage limit, network, sign-in, API, a model the account or program does not have, an unknown error or no
@@ -197,7 +200,9 @@ A session is paid for once:
 A build whose session did not end (a stop, a crash, power loss, a usage limit, a sign-in or network halt) goes on in
 that session (`runner/session.rs`):
 
-- `session.txt` holds the session's id and the seconds used before the last part. Claude Code is given the id
+- `session.txt` holds the session's id and the seconds used before the last part. If these are not a number from 0 on,
+  the note is damaged: the run stays `waiting` with that reason and gets no session, and `again` builds it anew. The
+  other runs go on. Claude Code is given the id
   (`--session-id`), written there before the program starts. Codex makes its own and says it in `thread.started`,
   before its first request, so the log holds it.
 - The work folder stays where it is until the build ended. The next part is `claude -p --resume <id>` or
@@ -207,17 +212,34 @@ that session (`runner/session.rs`):
 - `seconds` adds up the parts, and a part gets what is left of the case's minutes; with nothing left the run is
   `Failed`, "Out of time". After a crash the cut part counts up to the last write of its log. `resumed` counts the parts
   after the first.
-- A run is built afresh only when its log shows that nothing was spent: the program did not start, or it ended with an
-  error at its first request. Builds and reviews judge that by the same rule (`Part::unpaid`): in doubt it was spent.
-- A cut session that cannot be gone on with (no id, no work folder, the program knows no such session, or a run from
-  before sessions were kept) is `waiting` with `lost`. No start touches it: only `Store::build_again`
+- A run is built afresh only on proof that nothing was spent. What is missing, cut or garbled is none. The program did
+  not start; or it was the first part, its log shows no work of a model, and either the log shows that the request was
+  turned down (below) or the program ended by itself within 60 s and left its log empty. All else is gone on with if
+  the id is sure, and is `lost` if not.
+- A cut session that cannot be gone on with (no id, no work folder, the program knows no such session, its record is
+  not surely of the work folder, or a run from before sessions were kept) is `waiting` with `lost`. No start touches
+  it: only `Store::build_again`
   (`bbench again`) removes what it left and builds it anew. It does the same for a cut run that is not `lost`, whose
   resumes may fail for ever.
 - When a build ended, or is built again, the program's transcript of that one session is deleted: the files under
   `projects/` of `CLAUDE_CONFIG_DIR` (`~/.claude`), and the rollouts under `sessions/` and `archived_sessions/` of
-  `CODEX_HOME` (`~/.codex`), that have the id in their name. Stand-ins have these folders under `BENCH_STATE_DIR`. What
-  else the programs note about a session stays: Claude Code's `file-history/`, `tasks/` and `session-env/`, Codex's
+  `CODEX_HOME` (`~/.codex`), that have the id in their name. Stand-ins have these folders under `BENCH_STATE_DIR`.
+- A damaged note or log could name a session of the owner's own work. So before a session is gone on with or removed,
+  each of its records (`<id>.jsonl`, a rollout) must say it is of the run's work folder: the first `cwd` in a Claude
+  Code transcript, that of the `session_meta` line of a Codex rollout; the two random names are compared. A record
+  that says another folder or none, or cannot be read, is left as it is, and a cut run of it is `lost`. Without any
+  record there is nothing to protect.
+- What else the programs note about a session stays: Claude Code's `file-history/`, `tasks/` and `session-env/`, Codex's
   databases (id, folder, first prompt) and `session_index.jsonl`.
+
+"Turned down" (`Part::unpaid`), for builds and reviews alike, is only what is recognized; anything else was paid for:
+
+- Claude Code: it wrote every message itself (`<synthetic>`), one of them has the error `rate_limit`, `billing_error`,
+  `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold` or `model_not_found`, and `result` is an error
+  whose `total_cost_usd`, four numbers of `usage` and numbers of every model in `modelUsage` are there and 0.
+- Codex: the turn failed with no item but errors, and each `error` and `turn.failed` starts with one of `REFUSALS`
+  (`codex/log.rs`, from the source of 0.180.0: usage limit, credits, spend cap, quota, plan, sign-in token, 401, a
+  request that could not be sent). Or the log is empty and `stderr` says "Not logged in".
 
 The numbers of a build that was gone on with are of all its parts, each counted once. Both programs report cost as a
 running total of the session. Claude Code saves that total only when it ends by itself, so after a part that was killed
@@ -254,7 +276,8 @@ scores and no session.
   A pass is done when its `pass-<p>.json` holds its marks, whatever `review.json` counts. When the state cannot be
   written, no further session starts.
 - **Blind** (`review/blind.rs`): a folder with random names like a build's, holding `reference/<view>`, the case's
-  other pictures in `refs/`, and `<letter>/` with the views and the turntable frames at yaw 40, 140, 220 and 320 that no
+  other pictures in `refs/` (all of the frozen case: a junction, symlink or other reparse point anywhere in `refs/`
+  refuses the case, at `case add`, at a start and before a pass), and `<letter>/` with the views and the turntable frames at yaw 40, 140, 220 and 320 that no
   view is within 10 degrees of. Letters and their order are random in each pass. The copies are numbered, so that no
   two source names fall on one file. Every picture is decoded and written
   anew as JPEG, because Blender puts the path of the .blend into its PNGs, and all pictures of a pass go into one
@@ -269,8 +292,8 @@ scores and no session.
 - **`MOST_SESSIONS`, 6, over the whole life of a review.** `review.json` counts a session in `sessions` before it starts,
   and none starts when that cannot be written. One that halted and whose log shows no work of a model at all is given
   back (`Part::unpaid`); in doubt it counts. At 6 the review is spent: nothing starts it again, and no worker is
-  started for it alone. A `review.json` without the count takes its passes or session logs, which can be too few, as a
-  pass done again wrote over its log.
+  started for it alone. Each session has log files of its own, and `cached` counts all. A `review.json` without the
+  count is of an older program, whose passes done again wrote over their logs: if it is not done, it counts as spent.
 - A session that did not finish, as after a refusal or a full context, is not tried again. 30 minutes
   at most per session.
 - The ranking is a pure function (`figures::ranking`); its rules are in `docs/AGENT-GUIDE.md`, "What a score means".

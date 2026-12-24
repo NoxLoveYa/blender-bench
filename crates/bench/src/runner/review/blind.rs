@@ -10,7 +10,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageReader, Rgb, RgbImage};
 
 use crate::files::{at, entries};
-use crate::freeze::{frames_dir, is_video};
+use crate::freeze::{check_links, frames_dir, is_video, lies_in};
 use crate::letters::{letter, shuffled};
 use crate::{Experiment, Result, Run};
 
@@ -94,6 +94,15 @@ fn name_of(file: &Path) -> String {
         .into_owned()
 }
 
+/// A file of the frozen case, and none of elsewhere on the PC, goes to a reviewer.
+fn check_in_case(experiment: &Experiment, file: &Path) -> Result<()> {
+    if lies_in(&experiment.case_dir, file)? {
+        Ok(())
+    } else {
+        Err(format!("{} leads out of the case folder", file.display()))
+    }
+}
+
 /// The case's pictures that are not the reference of a view, the frames of a video among them; each is listed with
 /// the name it had under `shown`, and copied into `to`.
 fn other_references(
@@ -129,6 +138,7 @@ fn other_references(
             && !(is_video(&file) && frames_dir(&file).is_dir())
             && is_one_of(&file, &["png", "jpg", "jpeg", "webp", "gif"])
         {
+            check_in_case(experiment, &file)?;
             let written = put(&file, to, &numbered(pictures))?;
             let _ = writeln!(lines, "- refs/{written}: \"{shown}{name}\"");
             pictures.push(format!("refs/{written}"));
@@ -156,11 +166,9 @@ pub fn fill(
     let mut pictures = Vec::new();
     for view in &experiment.case.views {
         if let Some(file) = &view.reference {
-            let written = put(
-                &experiment.case_dir.join(file),
-                &folder.join("reference"),
-                &numbered(&pictures),
-            )?;
+            let file = experiment.case_dir.join(file);
+            check_in_case(experiment, &file)?;
+            let written = put(&file, &folder.join("reference"), &numbered(&pictures))?;
             pictures.push(format!("reference/{written}"));
             let _ = writeln!(
                 reference,
@@ -171,6 +179,8 @@ pub fn fill(
         }
     }
     let refs = experiment.case_dir.join("refs");
+    // Before the walk, which would follow a junction.
+    check_links(&refs)?;
     other_references(
         experiment,
         &refs,

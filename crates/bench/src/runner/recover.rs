@@ -36,7 +36,8 @@ pub fn recover(versions: &[Version], run: &mut Run) -> Result<()> {
                 Verdict::Failed(reason) => Some(reason),
                 _ => None,
             };
-            build::settle(&mut outcome, failed, &run.dir);
+            build::settle(&mut outcome, failed, &run.dir)
+                .map_err(|e| format!("run \"{}\" is built but cannot be finished: {e}", run.id))?;
             run.outcome = outcome;
             finished = true;
         } else if gone {
@@ -79,7 +80,8 @@ fn model<'a>(versions: &'a [Version], run: &Run) -> Option<&'a str> {
 /// A session that was cut before there was a note of it: it has a log that does not show that nothing was spent.
 fn older(versions: &[Version], run: &Run) -> Result<bool> {
     let log = run.dir.join(session::LOG);
-    if session::note(&run.dir)?.is_some()
+    // A damaged note is one too: the build says what is wrong with it.
+    if !matches!(session::note(&run.dir), Ok(None))
         || !log.try_exists().map_err(at(&log))?
         || run.outcome.reason.contains(" did not start: ")
     {
@@ -88,17 +90,25 @@ fn older(versions: &[Version], run: &Run) -> Result<bool> {
     let Some(model) = model(versions, run) else {
         return Ok(true);
     };
-    let part = agent::part(model, &session::read(&log)?)?;
+    let errors = session::read(&run.dir.join(session::ERRORS))?;
+    let part = agent::part(model, &session::read(&log)?, &errors)?;
     Ok(!part.unpaid)
 }
 
 /// The run was `Building` and its session did not end.
 fn cut(versions: &[Version], run: &mut Run) -> Result<()> {
     let model = model(versions, run).ok_or_else(|| format!("no version {}", run.version))?;
-    let note = session::note(&run.dir)?;
+    let note = match session::note(&run.dir) {
+        Ok(note) => note,
+        // Only this run waits, and gets no session: what it used is not known.
+        Err(why) => {
+            (run.outcome.state, run.outcome.reason) = (State::Waiting, why);
+            return Ok(());
+        }
+    };
     run.outcome.cached = build::cached(model, &run.dir);
     let fate = match &note {
-        Some(note) if !note.spent_nothing() => session::fate(model, &run.dir, How::Crashed)?,
+        Some(note) if !note.spent_nothing() => session::fate(model, &run.dir, How::Cut)?,
         None if older(versions, run)? => Fate::Lost(OLDER),
         _ => Fate::Fresh,
     };
@@ -197,7 +207,87 @@ fn ended(versions: &[Version], run: &Run, outcome: &mut Outcome) -> Result<Optio
     let folder = build::noted_work(&run.dir)?;
     build::numbers(model, &run.dir, folder.as_deref(), outcome)?;
     let (started, seconds) = span(&log_file, outcome.started)?;
-    let used = session::note(&run.dir)?.map_or(0.0, |note| note.used);
+    // A finished session is finished also with a damaged note: that only loses the time of earlier parts.
+    let used = session::note(&run.dir)
+        .ok()
+        .flatten()
+        .map_or(0.0, |note| note.used);
     (outcome.started, outcome.seconds) = (Some(started), seconds.max(used));
     Ok(Some(ending.verdict))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::Skills;
+
+    /// A run that its worker left `Building`, with this much time saved.
+    fn building(name: &str, seconds: f64) -> (PathBuf, Vec<Version>, Run) {
+        let dir = std::env::temp_dir().join(format!("bench-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("out")).unwrap();
+        let outcome = Outcome {
+            state: State::Building,
+            seconds,
+            ..Outcome::default()
+        };
+        write_json(&dir.join("outcome.json"), &outcome).unwrap();
+        let version = Version {
+            id: "a".into(),
+            title: "a".into(),
+            model: "claude-a".into(),
+            effort: "low".into(),
+            skills: Skills::None,
+        };
+        let run = Run {
+            id: "a-1".into(),
+            version: "a".into(),
+            number: 1,
+            dir: dir.clone(),
+            outcome,
+        };
+        (dir, vec![version], run)
+    }
+
+    #[test]
+    fn a_locked_file_leaves_a_paid_build_to_be_finished_later() {
+        let (dir, versions, mut run) = building("locked", 10.0);
+        fs::write(dir.join("out/model.blend"), "BLENDER").unwrap();
+        fs::write(dir.join("out/model.glb"), "glTF").unwrap();
+        let saved = fs::read(dir.join("outcome.json")).unwrap();
+        let held = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(dir.join("out/model.glb"))
+            .unwrap();
+        let error = recover(&versions, &mut run).unwrap_err();
+        assert!(error.contains("model.glb"), "{error}");
+        assert_eq!(fs::read(dir.join("outcome.json")).unwrap(), saved);
+        drop(held);
+        recover(&versions, &mut run).unwrap();
+        assert_eq!(run.outcome.state, State::Built, "{}", run.outcome.reason);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_note_stops_only_its_own_run() {
+        let (dir, versions, mut run) = building("damaged-note", 0.0);
+        let note = "11111111-2222-4333-8444-555555555555\ninf\n";
+        fs::write(dir.join("session.txt"), note).unwrap();
+        // No error, which would stop the start of the whole benchmark.
+        recover(&versions, &mut run).unwrap();
+        assert_eq!(
+            (run.outcome.state, run.outcome.lost),
+            (State::Waiting, false)
+        );
+        assert!(
+            run.outcome.reason.contains("damaged"),
+            "{}",
+            run.outcome.reason
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

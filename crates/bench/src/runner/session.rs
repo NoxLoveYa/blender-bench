@@ -39,13 +39,19 @@ pub fn note(run: &Path) -> Result<Option<Note>> {
         Err(e) => return Err(at(&file)(e)),
     };
     let mut lines = text.lines();
-    Ok(Some(Note {
-        id: lines.next().unwrap_or_default().into(),
-        used: lines
-            .next()
-            .and_then(|used| used.parse().ok())
-            .unwrap_or(0.0),
-    }))
+    let id = lines.next().unwrap_or_default().into();
+    // A damaged time must not pass for none, which would give the session its whole time again.
+    let used = lines
+        .next()
+        .and_then(|used| used.parse::<f64>().ok())
+        .filter(|used| (0.0..=1e9).contains(used));
+    let Some(used) = used else {
+        return Err(format!(
+            "{} is damaged: it does not say how long the session has run, so it is not gone on with",
+            file.display()
+        ));
+    };
+    Ok(Some(Note { id, used }))
 }
 
 pub fn write_note(run: &Path, id: &str, used: f64) -> Result<()> {
@@ -124,11 +130,12 @@ pub fn id(run: &Path) -> Result<Option<String>> {
     Ok(logs(run)?.iter().find_map(|log| agent::session_in(log)))
 }
 
-/// Removes the transcript that the program keeps of the run's session. A failure costs only disk space.
+/// Removes the transcript that the program keeps of the run's session, if it is surely of the run's work folder. A
+/// failure costs only disk space.
 pub fn forget(model: &str, run: &Path) {
-    let forgotten = id(run).and_then(|id| match id {
-        Some(id) => agent::forget_session(model, &id),
-        None => Ok(()),
+    let forgotten = id(run).and_then(|id| match (id, build::noted_work(run)?) {
+        (Some(id), Some(folder)) => agent::forget_session(model, &id, &folder),
+        _ => Ok(()),
     });
     if let Err(e) = forgotten {
         eprintln!("the transcript of {}: {e}", run.display());
@@ -139,11 +146,10 @@ pub fn forget(model: &str, run: &Path) {
 #[derive(Clone, Copy, PartialEq)]
 pub enum How {
     NotStarted,
-    /// By itself, or out of time.
-    Exited,
-    Stopped,
-    /// The process that watched it is gone.
-    Crashed,
+    /// By itself, so soon that it cannot have got anywhere without a word of it.
+    EndedAtOnce,
+    /// Later, or stopped, or the process that watched it is gone.
+    Cut,
 }
 
 pub enum Fate {
@@ -153,26 +159,28 @@ pub enum Fate {
     Lost(&'static str),
 }
 
-/// What becomes of a run whose session did not end. What it spent decides, and in doubt it is not built afresh.
+/// What becomes of a run whose session did not end. Once the program may have been started, it is built afresh only
+/// on proof that nothing was spent; what is missing or damaged is none.
 pub fn fate(model: &str, run: &Path, how: How) -> Result<Fate> {
     let first = note(run)?.is_none_or(|note| note.used == 0.0) && parts_aside(run).next().is_none();
-    let file = run.join(LOG);
-    if first && (how == How::NotStarted || !file.try_exists().map_err(at(&file))?) {
+    if first && how == How::NotStarted {
         return Ok(Fate::Fresh);
     }
+    let file = run.join(LOG);
     let log = read(&file)?;
-    let part = agent::part(model, &log)?;
-    if !first && !part.worked && agent::knows_no_session(model, &log, &read(&run.join(ERRORS))?)? {
+    let errors = read(&run.join(ERRORS))?;
+    let part = agent::part(model, &log, &errors)?;
+    if !part.worked && agent::knows_no_session(model, &log, &errors)? {
         return Ok(Fate::Lost("the program does not know it any more"));
     }
     // A usage limit or a sign-in error at the very first request, or a program that never began.
-    if first && (part.unpaid || how == How::Exited && part.silent) {
+    let never_began =
+        how == How::EndedAtOnce && log.trim().is_empty() && file.try_exists().map_err(at(&file))?;
+    if first && !part.worked && (part.unpaid || never_began) {
         return Ok(Fate::Fresh);
     }
     Ok(match id(run)? {
         Some(_) => Fate::Resume,
-        // Codex says its id before its first request: none, under our eyes, is no session.
-        None if how != How::Crashed && !part.worked => Fate::Fresh,
         None => Fate::Lost("its id was not saved"),
     })
 }
@@ -195,4 +203,63 @@ pub fn lose(run: &Path, outcome: &mut Outcome, why: &str) {
         resumed: outcome.resumed,
         ..Outcome::default()
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "11111111-2222-4333-8444-555555555555";
+
+    fn run_folder(name: &str) -> PathBuf {
+        let run = std::env::temp_dir().join(format!("bench-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&run);
+        fs::create_dir_all(&run).unwrap();
+        run
+    }
+
+    #[test]
+    fn a_cut_session_is_built_afresh_only_on_proof() {
+        let run = run_folder("fate");
+        let fate_of = |model: &str, id: &str, log: Option<&str>, how: How| {
+            write_note(&run, id, 0.0).unwrap();
+            let file = run.join(LOG);
+            let _ = fs::remove_file(&file);
+            if let Some(log) = log {
+                fs::write(&file, log).unwrap();
+            }
+            match fate(model, &run, how).unwrap() {
+                Fate::Fresh => "fresh",
+                Fate::Resume => "resume",
+                Fate::Lost(_) => "lost",
+            }
+        };
+        let garbled = r#"{"type":"assist"#;
+        for log in [None, Some(""), Some(garbled)] {
+            assert_eq!(fate_of("claude-a", ID, log, How::Cut), "resume", "{log:?}");
+            assert_eq!(fate_of("gpt-6-luna", "", log, How::Cut), "lost", "{log:?}");
+        }
+        // At once and without a word, it never began. Without the log, or with half a line, that is not sure.
+        let at_once = |log| fate_of("gpt-6-luna", "", log, How::EndedAtOnce);
+        assert_eq!(at_once(Some("")), "fresh");
+        assert_eq!(at_once(Some(garbled)), "lost");
+        assert_eq!(at_once(None), "lost");
+        // Work counts, also without a word of a session.
+        let worked = r#"{"type":"item.completed","item":{"type":"reasoning"}}"#;
+        assert_eq!(at_once(Some(worked)), "lost");
+        assert_eq!(fate_of("claude-a", ID, None, How::NotStarted), "fresh");
+        fs::remove_dir_all(&run).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_time_in_the_note_is_an_error_not_a_fresh_allowance() {
+        let run = run_folder("note");
+        for used in ["inf", "1e300", "-1", "NaN", "soon", ""] {
+            fs::write(run.join(NOTE), format!("{ID}\n{used}\n")).unwrap();
+            assert!(note(&run).is_err_and(|e| e.contains("damaged")), "{used}");
+        }
+        write_note(&run, ID, 12.5).unwrap();
+        assert_eq!(note(&run).unwrap().unwrap().used, 12.5);
+        fs::remove_dir_all(&run).unwrap();
+    }
 }

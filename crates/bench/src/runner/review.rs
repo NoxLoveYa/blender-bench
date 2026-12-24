@@ -12,8 +12,8 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::build;
 use super::{STOPPED, Start, Work};
+use super::{build, session};
 use crate::agent::{self, ReviewInput};
 use crate::figures::Counts;
 use crate::files::{at, write_json};
@@ -212,7 +212,8 @@ fn pass(
     review: &mut Review,
 ) -> Result<Vec<answer::Mark>> {
     let mut why = String::new();
-    for name in [format!("pass-{n}"), format!("pass-{n}-again")] {
+    for _ in 0..2 {
+        let name = session_name(folder, n);
         match session(work, experiment, runs, folder, &name, review) {
             Ok(marks) => {
                 write_marks(&folder.join(format!("pass-{n}.json")), &marks)?;
@@ -223,6 +224,17 @@ fn pass(
         }
     }
     Err(format!("The reviewer's answer does not fit: {why}"))
+}
+
+/// What the files of the next session of pass `n` begin with: each session has its own, also over a continue.
+fn session_name(folder: &Path, n: u32) -> String {
+    let mut name = format!("pass-{n}");
+    let mut count = 1;
+    while folder.join(format!("{name}.log.jsonl")).exists() {
+        count += 1;
+        name = format!("pass-{n}-{count}");
+    }
+    name
 }
 
 /// A full disk or a virus scanner may let go in a moment, and the session need not be paid for again.
@@ -261,7 +273,7 @@ fn ask(
     review: &mut Review,
 ) -> std::result::Result<Vec<answer::Mark>, Trouble> {
     let halt = Trouble::Halt;
-    // Before anything is written: the second try of a pass would else write over the log of a session.
+    // Before anything of a session is written.
     if review.sessions >= MOST_SESSIONS {
         return Err(halt(reviews::spent_reason()));
     }
@@ -284,7 +296,8 @@ fn ask(
     let open = |e| halt(at(folder)(e));
     command
         .stdin(Stdio::from(File::open(&prompt_file).map_err(open)?))
-        .stdout(Stdio::from(File::create(&log_file).map_err(open)?))
+        // A log is never written over: it says what a session used.
+        .stdout(Stdio::from(File::create_new(&log_file).map_err(open)?))
         .stderr(Stdio::from(File::create(&error_file).map_err(open)?));
 
     let program = provider.program();
@@ -315,12 +328,8 @@ fn ask(
         .map_err(|e| halt(format!("{program}: {e}")))?;
     review.seconds += ran.as_secs_f64();
     let log = build::read_lossy(&log_file);
-    let ending = agent::ending(
-        &review.reviewer.model,
-        &log,
-        &build::read_lossy(&error_file),
-    )
-    .map_err(halt)?;
+    let errors = build::read_lossy(&error_file);
+    let ending = agent::ending(&review.reviewer.model, &log, &errors).map_err(halt)?;
     review.cost_usd += ending.cost_usd;
     match ended {
         Ended::Stopped => return Err(halt("Stopped".into())),
@@ -332,8 +341,10 @@ fn ask(
         // A refusal or a full context would only come again.
         Verdict::Failed(reason) => return Err(halt(reason)),
         Verdict::Halt(reason) => {
-            // So that halts which spend nothing cannot use a review up.
-            if agent::part(&review.reviewer.model, &log).is_ok_and(|part| part.unpaid) {
+            // So that halts which spend nothing cannot use a review up. A log that cannot be read shows nothing.
+            let part = session::read(&log_file)
+                .and_then(|log| agent::part(&review.reviewer.model, &log, &errors));
+            if part.is_ok_and(|part| part.unpaid) {
                 review.sessions -= 1;
             }
             // Nor would another review of this provider get further now.

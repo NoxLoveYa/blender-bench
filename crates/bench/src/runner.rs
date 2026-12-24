@@ -277,8 +277,9 @@ pub fn forget_session(store: &Store, id: &str, run: &str) -> Result<()> {
         recover::recover(&experiment.versions, &mut run)?;
     }
     // A cut one too: going on with it can fail for ever. A missing `outcome.json` is damage, not a cut session.
+    // With a damaged note too: building it again is the way out of one.
     let cut = run.dir.join("outcome.json").is_file()
-        && session::note(&run.dir)?.is_some_and(|note| !note.spent_nothing());
+        && session::note(&run.dir).map_or(true, |note| note.is_some_and(|n| !n.spent_nothing()));
     if run.outcome.state != State::Waiting || !(run.outcome.lost || cut) {
         return Err(format!(
             "run \"{}\" holds no session: only a lost one or one that was cut is built again",

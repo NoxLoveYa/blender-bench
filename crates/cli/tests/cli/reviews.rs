@@ -162,6 +162,13 @@ fn a_review_never_starts_a_seventh_session() {
         assert_eq!(on_disk()["sessions"], total, "{said}");
     }
     assert_eq!(sessions(&bench), 7);
+    // Every session kept its own log, the one that was given back too.
+    let logs = fs::read_dir(folder.join("reviews/review-1"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".log.jsonl"))
+        .count();
+    assert_eq!(logs, 7);
     let spent = bench::spent_reason();
     let shown = bench.ok(&["show", &id]);
     assert_eq!(shown["reviews"][0]["sessions"], 6, "{shown}");
@@ -171,18 +178,16 @@ fn a_review_never_starts_a_seventh_session() {
     assert_eq!(code, 1, "{said}");
     assert!(said["error"].as_str().unwrap().contains(&spent), "{said}");
 
-    // As a program that kept no count left it: its logs give the number.
+    // As a program that kept no count left it: its logs can tell of fewer sessions than it had.
     let old = folder.join("reviews/review-2");
     fs::create_dir(&old).unwrap();
     let mut review = on_disk();
     review.as_object_mut().unwrap().remove("sessions");
     review["reason"] = "".into();
     fs::write(old.join("review.json"), review.to_string()).unwrap();
-    for n in 1..=3 {
-        fs::write(old.join(format!("pass-{n}.log.jsonl")), "").unwrap();
-        fs::write(old.join(format!("pass-{n}-again.log.jsonl")), "").unwrap();
-    }
-    assert_eq!(bench.ok(&["show", &id])["reviews"][1]["sessions"], 6);
+    fs::write(old.join("pass-1.log.jsonl"), "").unwrap();
+    let shown = bench.ok(&["show", &id]);
+    assert_eq!(shown["reviews"][1]["reason"], spent.as_str(), "{shown}");
     bench.ok(&["continue", &id]);
     assert_eq!(bench.run(&["wait", &id]).0, 0);
     assert_eq!(sessions(&bench), 7);

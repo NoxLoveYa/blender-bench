@@ -18,6 +18,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_session_that_cannot_be_gone_on_with_is_not_paid_again_until_asked,
     ),
     (
+        "a_session_of_another_folder_is_neither_gone_on_with_nor_removed",
+        a_session_of_another_folder_is_neither_gone_on_with_nor_removed,
+    ),
+    (
         "a_try_that_spent_nothing_starts_afresh",
         a_try_that_spent_nothing_starts_afresh,
     ),
@@ -369,6 +373,38 @@ fn a_session_that_cannot_be_gone_on_with_is_not_paid_again_until_asked() {
     waits(&bench, &id);
     assert_eq!(runs(&bench, &id)[0]["lost"], true);
     assert_eq!(calls(&bench, "-p").len(), 3);
+}
+
+fn a_session_of_another_folder_is_neither_gone_on_with_nor_removed() {
+    let bench = Bench::new("foreign");
+    bench.hold();
+    let id = bench.start("a", "1");
+    building(&bench, 1);
+    bench.ok(&["stop", &id]);
+
+    // A damaged note names a session of the owner's own work.
+    let other = "11111111-2222-4333-8444-555555555555";
+    let project = bench.root.join("state/claude/projects/other");
+    let transcript = project.join(format!("{other}.jsonl"));
+    fs::create_dir_all(project.join(other)).unwrap();
+    fs::write(&transcript, r#"{"type":"user","cwd":"C:\\mine"}"#).unwrap();
+    let note = bench
+        .root
+        .join("experiments")
+        .join(&id)
+        .join("runs/a-1/session.txt");
+    let used = fs::read_to_string(&note).unwrap();
+    let used = used.lines().nth(1).unwrap();
+    fs::write(&note, format!("{other}\n{used}\n")).unwrap();
+
+    bench.release();
+    bench.ok(&["continue", &id]);
+    waits(&bench, &id);
+    assert_eq!(runs(&bench, &id)[0]["lost"], true);
+    assert_eq!(calls(&bench, "-p").len(), 1);
+    bench.ok(&["again", &id, "--run", "a-1"]);
+    finishes(&bench, &id);
+    assert!(transcript.is_file() && project.join(other).is_dir());
 }
 
 fn a_try_that_spent_nothing_starts_afresh() {
