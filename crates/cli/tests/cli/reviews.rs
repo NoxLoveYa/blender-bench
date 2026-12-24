@@ -46,7 +46,119 @@ pub const TESTS: &[(&str, fn())] = &[
         "a_log_that_cannot_be_read_buys_nothing",
         a_log_that_cannot_be_read_buys_nothing,
     ),
+    (
+        "a_review_finds_an_answer_after_a_gap_in_its_sessions",
+        a_review_finds_an_answer_after_a_gap_in_its_sessions,
+    ),
+    (
+        "a_review_session_after_a_gap_writes_over_nothing",
+        a_review_session_after_a_gap_writes_over_nothing,
+    ),
+    (
+        "a_review_skips_letters_of_other_runs",
+        a_review_skips_letters_of_other_runs,
+    ),
+    (
+        "a_refused_review_that_is_held_is_asked_for_again",
+        a_refused_review_that_is_held_is_asked_for_again,
+    ),
 ];
+
+/// A done review whose first pass took two sessions, with the files of its first session and its marks lost: gives the
+/// review's folder, the id and the lost marks.
+fn lose_the_first_log(bench: &Bench, sessions_used: u32) -> (PathBuf, String, Vec<u8>) {
+    fs::write(bench.stub().join("bad"), "1").unwrap();
+    let id = reviewed(bench);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    let folder = review_folder(bench, &id, "review-1");
+    let marks = fs::read(folder.join("pass-1.json")).unwrap();
+    fs::remove_file(folder.join("pass-1.json")).unwrap();
+    fs::remove_file(folder.join("pass-1.log.jsonl")).unwrap();
+    rewrite(&folder, |review| {
+        review["state"] = "reviewing".into();
+        (review["passes"], review["sessions"]) = (2.into(), sessions_used.into());
+    });
+    (folder, id, marks)
+}
+
+fn a_review_finds_an_answer_after_a_gap_in_its_sessions() {
+    let bench = Bench::new("gap-answer");
+    let (folder, id, marks) = lose_the_first_log(&bench, 6);
+    bench.ok(&["continue", &id]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert_eq!(review_states(&bench, &id), ["done"]);
+    assert_eq!(fs::read(folder.join("pass-1.json")).unwrap(), marks);
+    assert_eq!(sessions(&bench), 4);
+}
+
+fn a_review_session_after_a_gap_writes_over_nothing() {
+    let bench = Bench::new("gap-session");
+    let (folder, id, _) = lose_the_first_log(&bench, 4);
+    // Nothing tells the letters of the second session, so the pass is bought again.
+    fs::remove_file(folder.join("pass-1-2.letters.json")).unwrap();
+    let left = [
+        "pass-1.prompt.md",
+        "pass-1.stderr.log",
+        "pass-1-2.prompt.md",
+        "pass-1-2.log.jsonl",
+    ];
+    for name in left {
+        fs::write(folder.join(name), "as it was").unwrap();
+    }
+    bench.ok(&["continue", &id]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert_eq!(review_states(&bench, &id), ["done"]);
+    assert_eq!(sessions(&bench), 5);
+    for name in left {
+        let now = fs::read_to_string(folder.join(name)).unwrap();
+        assert_eq!(now, "as it was", "{name}");
+    }
+    assert!(folder.join("pass-1-3.log.jsonl").is_file());
+}
+
+fn a_review_skips_letters_of_other_runs() {
+    let bench = Bench::new("other-letters");
+    let id = reviewed(&bench);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    let folder = review_folder(&bench, &id, "review-1");
+    lose_the_second_pass(&folder, 3);
+    fs::write(folder.join("pass-2.letters.json"), r#"[["A","a-9"]]"#).unwrap();
+    bench.ok(&["continue", &id]);
+    let (code, said) = bench.run(&["wait", &id]);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(sessions(&bench), 4);
+
+    // With no session left, such letters do not keep it from being spent.
+    lose_the_second_pass(&folder, 6);
+    fs::write(folder.join("pass-2-2.letters.json"), r#"[["A","a-9"]]"#).unwrap();
+    rewrite(&folder, |review| review["state"] = "waiting".into());
+    let shown = bench.ok(&["show", &id]);
+    let spent = bench::spent_reason();
+    assert_eq!(shown["reviews"][0]["reason"], spent.as_str(), "{shown}");
+}
+
+fn a_refused_review_that_is_held_is_asked_for_again() {
+    let bench = Bench::new("held-refusal");
+    let id = reviewed(&bench);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    let folder = review_folder(&bench, &id, "review-2");
+    let args = ["review", &id, "--by", "test"];
+    // Shared for reading only: it cannot be written or removed.
+    let (error, held) = control::stopped_on_the_way_after(&bench, &id, &args, || {
+        fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(folder.join("review.json"))
+            .unwrap()
+    });
+    assert!(error.contains("Ask for it again"), "{error}");
+    assert!(folder.is_dir());
+    drop(held);
+    bench.ok(&["continue", &id]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert!(!folder.exists());
+    assert_eq!(sessions(&bench), 3);
+}
 
 fn review_folder(bench: &Bench, id: &str, review: &str) -> PathBuf {
     let reviews = bench.root.join("experiments").join(id).join("reviews");

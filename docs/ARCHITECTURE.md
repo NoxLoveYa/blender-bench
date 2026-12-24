@@ -55,8 +55,9 @@ one experiment, which runs a `Runner` to its end. It returns when the worker has
   are the recovery that a start does, the removal of what `build_again` builds anew, and the letting go of a review's
   reason done. (`build_again` of a run that a crash left `building` can still be refused after that recovery.)
 - A review that is asked for is written with a reason ("Not started yet"), so no runner takes it up; admission removes
-  the reason. `review` looks at the stop before it writes it. One that is refused later is removed, and one that a
-  starter that died left is removed by the next start, so that no `continue` pays for it.
+  the reason. `review` looks at the stop before it writes it. One that is refused later is removed; one that stayed, as
+  while another program holds it or after its starter died, is removed by the next start, so that no `continue` pays
+  for it. When its state cannot be read, the error of `review` says that it is unknown.
 - A session is started only after a look at `stop` under `stop.lock` (`Work::launch`), which `stop` holds to write it.
 - The answer is a `start-*` note that the starter makes empty. The worker claims it before it changes anything, by
   renaming it to `*.claim`, then fills it and renames it to `*.answer`. After 60 s the starter deletes a note that is
@@ -339,8 +340,9 @@ scores and no session.
 - **A paid answer is not bought again.** Which run is behind which letter is written to `pass-<p>.letters.json`, beside
   the log and never in the reviewer's folder, before the session starts. Before a pass gets a new session, a finished
   one of it whose marks never got to `pass-<p>.json` gives them, also when all 6 are used. An answer that does not fit
-  loses its letters and is not read again. While a log cannot be read, the review waits. Sessions of an older program
-  have no letters.
+  loses its letters and is not read again, and letters that do not name exactly the runs that are scored are skipped.
+  The sessions of a pass are those that any of its files names, also after a gap, and a new one is numbered above them
+  all. While a log cannot be read, the review waits. Sessions of an older program have no letters.
 - A session that did not finish, as after a refusal or a full context, is not tried again. 30 minutes
   at most per session.
 - The ranking is a pure function (`figures::ranking`); its rules are in `docs/AGENT-GUIDE.md`, "What a score means".

@@ -11,7 +11,8 @@ use crate::files::{at, entries, read_json, write_json};
 use crate::providers::provider_of;
 use crate::store::EFFORTS;
 use crate::{
-    MODELS, OfferedReviewer, Result, Review, ReviewState, Reviewer, Store, agent, runner, worker,
+    MODELS, OfferedReviewer, Result, Review, ReviewState, Reviewer, Run, State, Store, agent,
+    runner, worker,
 };
 
 /// Sessions of one review. Each scores every result.
@@ -77,6 +78,11 @@ pub fn spent_reason() -> String {
     )
 }
 
+/// The runs that a review scores: a failed one has no pictures, it counts 0 and is not shown.
+pub fn scored(runs: &[Run]) -> impl Iterator<Item = &Run> {
+    runs.iter().filter(|r| r.outcome.state == State::Done)
+}
+
 /// The share, 0 to 1, of the input of the review's sessions that came from the prompt cache; `experiment` is its
 /// folder. From the logs that are there; None when they do not say.
 pub fn cached(experiment: &Path, review: &Review) -> Option<f64> {
@@ -109,7 +115,7 @@ fn sessions_on_disk(review: &Path) -> Result<u32> {
     Ok(logs.max(passes_on_disk(review)))
 }
 
-fn read_one(folder: &Path, file: &Path) -> Result<Review> {
+fn read_one(folder: &Path, file: &Path, runs: Option<&[String]>) -> Result<Review> {
     let value: Value = read_json(file)?;
     let counted = value.get("sessions").is_some();
     let mut review: Review =
@@ -128,7 +134,7 @@ fn read_one(folder: &Path, file: &Path) -> Result<Review> {
         review.passes = (1..=PASSES)
             .filter(|&n| {
                 folder.join(format!("pass-{n}.json")).is_file()
-                    || runner::may_have_answer(folder, model, n)
+                    || runner::may_have_answer(folder, model, n, runs)
             })
             .count() as u32;
         if review.state == ReviewState::Waiting && review.is_spent() {
@@ -138,15 +144,16 @@ fn read_one(folder: &Path, file: &Path) -> Result<Review> {
     Ok(review)
 }
 
-/// The reviews of the experiment in this folder, the newest last. A folder without `review.json` is half made.
-pub fn read(experiment: &Path) -> Result<Vec<Review>> {
+/// The reviews of the experiment in this folder, the newest last. A folder without `review.json` is half made. `runs`:
+/// the ids of those that are scored, if the caller knows them.
+pub fn read(experiment: &Path, runs: Option<&[String]>) -> Result<Vec<Review>> {
     let mut found: Vec<(u32, Review)> = Vec::new();
     for folder in entries(&experiment.join("reviews"))? {
         let file = folder.join("review.json");
         let Some(number) = number(&folder).filter(|_| file.is_file()) else {
             continue;
         };
-        let mut review = read_one(&folder, &file)?;
+        let mut review = read_one(&folder, &file, runs)?;
         review.id = format!("review-{number}");
         found.push((number, review));
     }
@@ -202,7 +209,7 @@ fn publish(experiment: &Path, reviewer: &Reviewer, by: &str, reason: &str) -> Re
 }
 
 fn find(experiment: &Path, id: &str) -> Result<Option<Review>> {
-    Ok(read(experiment)?.into_iter().find(|r| r.id == id))
+    Ok(read(experiment, None)?.into_iter().find(|r| r.id == id))
 }
 
 /// Whether the review of `ask` is still held back.
@@ -227,9 +234,9 @@ fn remove(experiment: &Path, id: &str) {
     }
 }
 
-/// Removes the review of a request that did not start, if nothing of it has begun, so that nothing pays for it later.
-/// False: it stays. Called with the starting lock held.
-pub fn withdraw(experiment: &Path, id: &str) -> bool {
+/// Takes back the review of a request that gave an error. True: nothing of it has begun and nothing pays for it later.
+/// False: it was admitted and stays. An error: which of the two cannot be known. Called with the starting lock held.
+pub fn withdraw(experiment: &Path, id: &str) -> Result<bool> {
     // Once admitted it may be at a worker, which holds this lock and alone writes it then. Taken before the read.
     let lock = File::options()
         .write(true)
@@ -237,23 +244,26 @@ pub fn withdraw(experiment: &Path, id: &str) -> bool {
         .truncate(false)
         .open(experiment.join(worker::LOCK));
     let is_free = lock.as_ref().is_ok_and(|file| file.try_lock().is_ok());
-    let Ok(Some(mut review)) = find(experiment, id) else {
-        return false;
+    let Some(mut review) = find(experiment, id)? else {
+        return Ok(true);
     };
     if review.state != ReviewState::Waiting
         || review.sessions > 0
         || !(review.reason == ASKED || is_free)
     {
-        return false;
+        return Ok(false);
     }
-    // Marked first: what cannot be removed now is never done, and the next start removes it.
-    review.reason = ASKED.into();
-    if let Err(e) = save(experiment, &review) {
-        eprintln!("{e}");
-        return false;
+    // An admitted one that no worker has is marked first: what cannot be removed now is then never done.
+    if review.reason != ASKED {
+        review.reason = ASKED.into();
+        if let Err(e) = save(experiment, &review) {
+            eprintln!("{e}");
+            return Ok(false);
+        }
     }
-    remove(experiment, id);
-    true
+    // Quietly, as `bbench` prints its error alone: one that stays is never done, and the next start removes it.
+    let _ = fs::remove_dir_all(folder(experiment, id));
+    Ok(true)
 }
 
 /// Removes the reviews that were never admitted, as a starter that died leaves them, but not `asked`, which is about
@@ -292,7 +302,7 @@ mod tests {
             let record = folder(&experiment, "review-1").join("review.json");
             fs::copy(record, other.join("review.json")).unwrap();
         }
-        let ids: Vec<String> = read(&experiment)
+        let ids: Vec<String> = read(&experiment, None)
             .unwrap()
             .into_iter()
             .map(|r| r.id)
