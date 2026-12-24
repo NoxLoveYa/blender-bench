@@ -32,14 +32,17 @@ component WindowKeys inherits FocusScope {
 
 export component MainWindow inherits AppWindow {
     in property <string> name;
-    in property <image> app-icon;
 
     property <bool> shows-one: Nav.screen == Screen.compare || Nav.screen == Screen.runs || Nav.screen == Screen.averages;
     // In the taskbar it tells the windows apart.
     out property <string> caption: root.shows-one ? Benchmark.title + " - " + root.name : root.name;
 
     title: root.caption;
-    icon: root.app-icon;
+    // Drawn for the size of the taskbar, which is 24 px at 100 %: Windows makes a larger one smaller without care.
+    icon: 1px / 1phx <= 1 ? @image-url("../assets/icon-24.png")
+        : 1px / 1phx <= 1.34 ? @image-url("../assets/icon-32.png")
+        : 1px / 1phx <= 2 ? @image-url("../assets/icon-48.png")
+        : @image-url("../assets/icon-64.png");
 
     WindowKeys {
         y: 0px;
