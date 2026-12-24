@@ -756,6 +756,41 @@ impl App {
         );
     }
 
+    /// A window of its own is to close: false while its last texts are on their way, or are lost if it does. Then it closes
+    /// by itself, or asks.
+    pub fn may_close(&self) -> bool {
+        rank::left(self);
+        if !rank::is_saving(self) && !rank::has_lost(self) {
+            return true;
+        }
+        // After the save.
+        self.look_after(
+            |_| (),
+            |app, ()| {
+                if rank::has_lost(app) {
+                    app.ask_to_lose("Close");
+                } else {
+                    end();
+                }
+            },
+        );
+        false
+    }
+
+    /// Before notes that could not be saved are gone. `main`: "Quit" or "Close".
+    fn ask_to_lose(&self, main: &str) {
+        // It read the ranking away.
+        self.draw();
+        let ask = Ask {
+            title: &format!("{main} without saving your notes?"),
+            text: "The last changes of your ranking and notes could not be saved.",
+            main,
+            cancel: "Cancel",
+            ..Ask::default()
+        };
+        self.ask(&ask, |_, _| end());
+    }
+
     /// Ends the app. While benchmarks run it asks what becomes of them; `show` brings the window up for that.
     pub fn quit(&self, show: impl FnOnce(&MainWindow) + Send + 'static) {
         // Its save is on its way before the look below.
@@ -772,18 +807,11 @@ impl App {
                     return end();
                 }
                 show(&app.window());
+                if has_lost {
+                    return app.ask_to_lose("Quit");
+                }
                 // It read the ranking away.
                 app.draw();
-                if has_lost {
-                    let ask = Ask {
-                        title: "Quit without saving your notes?",
-                        text: "The last changes of your ranking and notes could not be saved.",
-                        main: "Quit",
-                        cancel: "Cancel",
-                        ..Ask::default()
-                    };
-                    return app.ask(&ask, |_, _| end());
-                }
                 let one = owners.len() == 1;
                 let ask = Ask {
                     title: if one {

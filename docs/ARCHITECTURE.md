@@ -54,7 +54,8 @@ The main app has the tray icon and one instance. `--window` is a window in a pro
 shows the list, without `--screen` the results, or the runs while there are none. `--demo` goes with any of them.
 
 Windows read the store, call `start` and `stop`, and write the owner's ranking and notes. Closing or quitting never
-ends a benchmark, unless the user picks "Stop them and quit". Each visible window looks at the store once a second (`app/src/watch.rs`), at benchmarks at rest
+ends a benchmark, unless the user picks "Stop them and quit". Quitting, and closing a `--window`, asks before notes that could
+not be saved are lost. Each visible window looks at the store once a second (`app/src/watch.rs`), at benchmarks at rest
 every tenth time, and reads only what changed. The theme is shared through `%LOCALAPPDATA%\blender-bench\theme.txt`
 (the demo: `blender-bench-demo`), and so are the last choices: the reviewer (`reviewer.txt`), when the owner ranks
 (`ranking.txt`) and how much quality counts (`quality.txt`).

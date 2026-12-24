@@ -16,7 +16,7 @@ use nuk_desktop::{
     single_instance::{self, Instance},
     tray::{Entry, IconImage, Tray, TrayEvent, TrayHandle, TrayModel},
 };
-use slint::ComponentHandle;
+use slint::{CloseRequestResponse, ComponentHandle};
 
 /// What people read.
 const NAME: &str = "Blender Bench";
@@ -38,6 +38,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(id) = &args.benchmark {
             app.open_asked(id, args.screen);
         }
+        let this = app.clone();
+        window.window().on_close_requested(move || {
+            if this.may_close() {
+                CloseRequestResponse::HideWindow
+            } else {
+                CloseRequestResponse::KeepWindowShown
+            }
+        });
         // Until it is closed.
         window.run()?;
         app.finish();

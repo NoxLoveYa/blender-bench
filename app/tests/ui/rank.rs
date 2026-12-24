@@ -256,6 +256,38 @@ fn a_refused_save_keeps_the_text() {
 }
 
 #[test]
+fn a_window_asks_before_it_closes_on_a_text_it_could_not_save() {
+    let bench = Bench::new("rank-close");
+    bench.add_blind("a");
+    let opened = open_with(bench.clone(), 1280, 800);
+    let rank = opened.window.global::<Rank>();
+    let question = opened.window.global::<Question>();
+    opened.app.open("a");
+    opened.settle();
+    assert!(opened.app.may_close(), "nothing was written");
+    opened.app.open("a");
+    opened.settle();
+    *bench.refuses.lock().unwrap() = "The disk is full.";
+    rank.invoke_typed(Note::Worse, 0, "Too thin".into());
+    for _ in 0..2 {
+        assert!(!opened.app.may_close());
+        opened.settle();
+        assert!(question.get_open());
+        assert_eq!(question.get_title(), "Close without saving your notes?");
+        question.invoke_answered(Answer::Cancel);
+        opened.settle();
+        assert_eq!(rank.get_tiles().row_data(0).unwrap().worse.text, "Too thin");
+    }
+    // There is room again: it closes without a question.
+    *bench.refuses.lock().unwrap() = "";
+    let closes = opened.app.may_close();
+    opened.settle();
+    assert!(!closes && !question.get_open());
+    let saved = bench.experiment("a").unwrap().judgement.unwrap();
+    assert_eq!(saved.runs[0].worse, "Too thin");
+}
+
+#[test]
 fn of_two_windows_none_loses_a_word() {
     let bench = Bench::new("rank-two");
     bench.add_blind("a");
