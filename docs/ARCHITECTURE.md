@@ -2,7 +2,7 @@
 
 It gives the same Blender case to several versions (a Claude model, an effort and a commit of the skills), up to five
 times each, then renders every result with the same cameras. A Claude model can then score the results without knowing
-who made them. `crates/bench` does the work and knows no UI. `app` is the
+who made them, and the owner can rank them blind and write notes. `crates/bench` does the work and knows no UI. `app` is the
 window (native-ui-kit), `crates/cli` is `bbench`, the same for agents (`docs/AGENT-GUIDE.md`). Both share the types in
 `crates/bench/src/model.rs` and the calls in `lib.rs`.
 
@@ -20,6 +20,7 @@ experiments/<id>/                          not tracked
   versions/<id>/version.json, skills/, agent.md     frozen; no skills or agent.md for `none`
   runs/<version>-<n>/outcome.json, prompt.md, log.jsonl, stderr.log, photograph.log, work.txt,
                      out/, work/ (what else the build left), shots/<view>.png, shots/turn/00.png to 35.png
+  judgement.json         the owner's ranking and notes; judgement.lock: one write at a time
   reviews/review-<n>/review.json, work.txt, pass-<p>.json (run, letter, marks, note),
                      pass-<p>.prompt.md, .log.jsonl, .stderr.log (pass-<p>-again.*: its second try)
 ```
@@ -130,6 +131,23 @@ all failed gets `Done` with no scores and no session.
 - The ranking is a pure function (`figures::ranking`); its rules are in `docs/AGENT-GUIDE.md`, "What a score means".
 - One session sees all pictures. A real reviewer has seen 46; past about 40 results they may not fit, and a pass would
   have to score in groups.
+
+## The owner's ranking
+
+`Judgement` in `judgement.json` (`judgement.rs`), one per benchmark. Only the window writes it, through `Store`; `bbench`
+only reads (`notes`).
+
+- `Store::judge` draws the letters of the results (those with pictures) once and keeps them, so that a restart shows
+  the same ones. It needs every run ended.
+- Every write takes `judgement.lock` and gives a greater `changed` (Unix milliseconds). A save that was read before
+  the last write is refused, so that one window cannot drop the text of another.
+- `save_judgement` keeps `ranked`, `blind` and `skipped` as stored. After `submit_ranking` the order and the letters
+  are fixed; notes stay editable. `skip_ranking` shows the names without a ranking.
+- `NewExperiment.human_first` (in `experiment.json`): `Experiment::hides_names` is true once all pictures are there,
+  until the owner ranked or skipped. The window and `bbench` then hide who is who, and the review's scores. No process
+  waits for the owner: it is only this state. With no picture at all, nothing is hidden.
+- `figures::human_ranking` counts the wins of each version's results over those of the others. The rules are in
+  `docs/AGENT-GUIDE.md`, "notes". It is never mixed with `figures::ranking`.
 
 ## Environment
 
