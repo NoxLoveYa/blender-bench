@@ -23,18 +23,23 @@ const HELP: &str = "bbench: benchmarks of Blender skills and models. Prints JSON
               --skills none|working-copy|<commit>
   commits [--limit <n>]
   plan  --case <id> --versions <a,b> --builds <1-5> [--parallel <1-4>] [--title <text>]
-  start --case <id> --versions <a,b> --builds <1-5> [--parallel <1-4>] [--title <text>] --by <name>
+        [--reviewer <model>[:<effort>]]
+  start --case <id> --versions <a,b> --builds <1-5> [--parallel <1-4>] [--title <text>]
+        [--reviewer <model>[:<effort>]] --by <name>
   list
   show <id>
   wait <id> [--minutes <n>]      exit 0 finished, 3 stands still, 4 time is up
   stop <id>
   continue <id>
+  reviewers
+  review <id> [--reviewer <model>[:<effort>]] --by <name>
+  ranking <id> [--review <review id>] [--quality <0-100>]
   compare <id> (--view <name> | --turn <degrees>) [--runs <a,b>] --out <file.png>
   open [<id>] [--screen runs|compare|averages]
   limit [1-8]                    jobs at once on this PC
   guide                          the full guide
 
-Every build spends the owner's Claude allowance: run plan first.
+Every build and every review spends the owner's Claude allowance: run plan first.
 ";
 
 pub enum Output {
@@ -63,7 +68,11 @@ fn run(mut argv: Vec<String>) -> Result<Output> {
         "case add" => &["title", "minutes", "prompt", "view", "ref"],
         "version add" => &["title", "model", "effort", "skills"],
         "commits" => &["limit"],
-        "plan" | "start" => &["case", "versions", "builds", "parallel", "title", "by"],
+        "plan" | "start" => &[
+            "case", "versions", "builds", "parallel", "title", "by", "reviewer",
+        ],
+        "review" => &["reviewer", "by"],
+        "ranking" => &["review", "quality"],
         "wait" => &["minutes"],
         "compare" => &["view", "turn", "runs", "out"],
         "open" => &["screen"],
@@ -83,6 +92,9 @@ fn run(mut argv: Vec<String>) -> Result<Output> {
         "wait" => commands::runs::wait(args),
         "stop" => commands::runs::stop(args),
         "continue" => commands::runs::resume(args),
+        "reviewers" => commands::review::reviewers(args),
+        "review" => commands::review::review(args),
+        "ranking" => commands::review::ranking(args),
         "compare" => commands::compare::compare(args),
         "open" => commands::open::open(args),
         "limit" => commands::setup::limit(args),

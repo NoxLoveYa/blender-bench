@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use bench::{NewExperiment, Result, Store, figures};
 use serde_json::{Value, json};
 
-use super::experiment;
+use super::{experiment, review};
 use crate::Output;
 use crate::args::Args;
 use crate::report::{self, Status};
@@ -25,7 +25,7 @@ fn planned(store: &Store, args: &Args) -> Result<(NewExperiment, Value)> {
         repeats: args.number("builds")?.ok_or("--builds is missing")?,
         parallel: args.number("parallel")?.unwrap_or(2),
         by: args.get("by")?.unwrap_or_default().trim().into(),
-        review: None,
+        review: args.get("reviewer")?.map(review::reviewer),
     };
     if !(1..=4).contains(&new.parallel) {
         return Err("--parallel is 1 to 4".into());
@@ -42,6 +42,9 @@ fn planned(store: &Store, args: &Args) -> Result<(NewExperiment, Value)> {
         "minutes_per_build": case.minutes,
         "longest_minutes": figures::longest_minutes(builds, new.parallel.min(places), case.minutes),
         "places": places,
+        "reviewer": new.review.as_ref().map(report::reviewer),
+        "review_sessions": new.review.as_ref().map_or(0, |_| bench::PASSES),
+        "warning": new.review.as_ref().and_then(|r| report::warning(&versions, r)),
     });
     Ok((new, plan))
 }

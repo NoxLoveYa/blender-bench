@@ -5,7 +5,7 @@
 
 use std::ffi::c_void;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -31,7 +31,11 @@ fn main() {
 }
 
 fn run_tests(filter: Option<&String>) {
-    let tests: [(&str, fn()); 5] = [
+    let tests: [(&str, fn()); 6] = [
+        (
+            "a_review_is_blind_and_goes_on_after_a_halt",
+            a_review_is_blind_and_goes_on_after_a_halt,
+        ),
         (
             "bad_arguments_are_errors_and_change_nothing",
             bad_arguments_are_errors_and_change_nothing,
@@ -106,12 +110,21 @@ fn counted(kind: &str, work: impl FnOnce()) {
     fs::remove_file(marker).unwrap();
 }
 
-/// The model `claude-limit` hits its usage limit; all others deliver.
+const USAGE_LIMIT: &str = r#"{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"You've hit your limit"}"#;
+
+/// The model `claude-limit` hits its usage limit, `claude-kaput` fails; all others deliver.
 fn stand_in_claude(args: &[String]) {
     let stub = PathBuf::from(std::env::var_os("BENCH_STUB_DIR").unwrap());
+    if let Some(schema) = args.iter().position(|a| a == "--json-schema") {
+        return stand_in_reviewer(args, &args[schema + 1], &stub);
+    }
     if args.iter().any(|a| a == "claude-limit") {
+        println!("{USAGE_LIMIT}");
+        return;
+    }
+    if args.iter().any(|a| a == "claude-kaput") {
         println!(
-            r#"{{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"You've hit your limit"}}"#
+            r#"{{"type":"result","subtype":"error_max_turns","is_error":true,"terminal_reason":"max_turns"}}"#
         );
         return;
     }
@@ -130,16 +143,75 @@ fn stand_in_claude(args: &[String]) {
     );
 }
 
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// Keeps what session `n` got as `blind-n/`, `prompt-n` and `args-n`. Its marks say how red the picture behind each
+/// letter is, so that a test can tell whether they came back to the right run. The session in `limit-review` hits
+/// the usage limit; `bad` says how many of the next answers do not fit.
+fn stand_in_reviewer(args: &[String], schema: &str, stub: &Path) {
+    let mut prompt = String::new();
+    std::io::stdin().read_to_string(&mut prompt).unwrap();
+    let n = count(stub, "prompt-") + 1;
+    fs::write(stub.join(format!("prompt-{n}")), prompt).unwrap();
+    fs::write(stub.join(format!("args-{n}")), args.join("\n")).unwrap();
+    copy_folder(Path::new("."), &stub.join(format!("blind-{n}")));
+    let number = |file: &str| -> usize {
+        fs::read_to_string(stub.join(file)).map_or(0, |text| text.parse().unwrap())
+    };
+    if number("limit-review") == n {
+        println!("{USAGE_LIMIT}");
+        return;
+    }
+    let bad = number("bad");
+    let results: Vec<Value> = if bad > 0 {
+        fs::write(stub.join("bad"), (bad - 1).to_string()).unwrap();
+        Vec::new()
+    } else {
+        let schema: Value = serde_json::from_str(schema).unwrap();
+        schema["properties"]["results"]["items"]["properties"]["label"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|label| {
+                let label = label.as_str().unwrap();
+                let picture = image::open(Path::new(label).join("front.jpg"))
+                    .unwrap()
+                    .to_rgb8();
+                let middle = picture.get_pixel(picture.width() / 2, picture.height() / 2);
+                let mark = f64::from(middle.0[0]) / 25.5;
+                serde_json::json!({ "label": label, "shape": mark, "joins": mark, "materials": mark,
+                                    "details": mark, "note": format!("{label}: fine") })
+            })
+            .collect()
+    };
+    let line = serde_json::json!({ "type": "result", "subtype": "success", "is_error": false,
+        "total_cost_usd": 0.25, "structured_output": { "results": results } });
+    println!("{line}");
+}
+
 /// The red of the pictures of a run, so that a test can tell them apart.
 fn shade(run: &str) -> u8 {
     run.bytes()
         .fold(7u8, |a, b| a.wrapping_mul(31).wrapping_add(b))
 }
 
+/// With the path of the picture after its end, as Blender writes the path of the .blend into a PNG.
 fn picture(path: &Path, red: u8) {
     image::RgbImage::from_pixel(16, 16, image::Rgb([red, 0, 0]))
         .save(path)
         .unwrap();
+    let mut file = fs::File::options().append(true).open(path).unwrap();
+    write!(file, "{}", path.display()).unwrap();
 }
 
 /// `... -- model.blend model.glb shots case.json`, as `photograph.py` takes them.
@@ -746,4 +818,166 @@ fn compare_and_open_get_what_was_asked() {
     let got: Value = serde_json::from_slice(&fs::read(&got).unwrap()).unwrap();
     assert_eq!(got["arguments"], said["arguments"]);
     assert_eq!(got["root"], bench.root.display().to_string());
+}
+
+/// Every file under `folder`, with its path from there.
+fn files(folder: &Path, from: &Path, all: &mut Vec<(String, Vec<u8>)>) {
+    for entry in fs::read_dir(folder).unwrap().flatten() {
+        if entry.path().is_dir() {
+            files(&entry.path(), from, all);
+        } else {
+            let name = entry
+                .path()
+                .strip_prefix(from)
+                .unwrap()
+                .display()
+                .to_string();
+            all.push((name.replace('\\', "/"), fs::read(entry.path()).unwrap()));
+        }
+    }
+}
+
+fn a_review_is_blind_and_goes_on_after_a_halt() {
+    let bench = Bench::new("review");
+    for (id, model, title) in [
+        ("zebra", "claude-zebra-9", "Quokka"),
+        ("kaput", "claude-kaput", "Kaput"),
+    ] {
+        bench.ok(&[
+            "version", "add", id, "--title", title, "--model", model, "--effort", "low",
+            "--skills", "none",
+        ]);
+    }
+    picture(&bench.root.join("cases/box/refs/detail.png"), 9);
+    let asked = [
+        "--case",
+        "box",
+        "--versions",
+        "zebra,a,kaput",
+        "--builds",
+        "2",
+        "--reviewer",
+        "claude-zebra-9:low",
+    ];
+    let plan = bench.ok(&[&["plan"][..], &asked].concat());
+    assert_eq!(plan["review_sessions"], 3, "{plan}");
+    // Its model is one of the compared ones, and they differ.
+    assert!(plan["warning"].is_string(), "{plan}");
+
+    // The second session hits the limit: the first pass stays.
+    fs::write(bench.stub().join("limit-review"), "2").unwrap();
+    let started = bench.ok(&[&["start", "--by", "test"][..], &asked].concat());
+    let id = started["id"].as_str().unwrap().to_string();
+    let (code, said) = bench.run(&["wait", &id]);
+    assert_eq!(
+        (code, &said["result"]),
+        (3, &"stands-still".into()),
+        "{said}"
+    );
+    assert_eq!(said["reason"], "You've hit your limit");
+    assert_eq!(said["reviews"][0]["passes"], 1, "{said}");
+    assert_eq!(said["reviews"][0]["state"], "waiting");
+    assert_eq!(bench.run(&["ranking", &id]).0, 1);
+    let folder = bench.root.join("experiments").join(&id).join("reviews");
+    let first = fs::read(folder.join("review-1/pass-1.json")).unwrap();
+
+    // The next answer does not fit, once; then it does.
+    fs::write(bench.stub().join("bad"), "1").unwrap();
+    bench.ok(&["continue", &id]);
+    let (code, said) = bench.run(&["wait", &id]);
+    assert_eq!((code, &said["result"]), (0, &"finished".into()), "{said}");
+    assert_eq!(count(&bench.stub(), "prompt-"), 5);
+    assert_eq!(
+        fs::read(folder.join("review-1/pass-1.json")).unwrap(),
+        first
+    );
+
+    let shown = bench.ok(&["show", &id]);
+    let review = &shown["reviews"][0];
+    assert_eq!(
+        (&review["state"], &review["passes"]),
+        (&"done".into(), &3.into())
+    );
+    assert_eq!(review["cost_usd"], 1.0);
+    // The failed runs are not reviewed; each mark came back to the run behind its letter.
+    let scores = review["scores"].as_array().unwrap();
+    assert_eq!(scores.len(), 4, "{review}");
+    for score in scores {
+        let run = score["run"].as_str().unwrap();
+        let expected = f64::from(shade(run)) / 2.55;
+        let quality = score["quality"].as_f64().unwrap();
+        assert!(
+            (quality - expected).abs() < 2.0,
+            "{run}: {quality}, not {expected}"
+        );
+        assert_eq!(score["notes"].as_array().unwrap().len(), 3);
+    }
+
+    // Nothing that a session got says whose a result is.
+    let banned = [
+        "zebra",
+        "quokka",
+        "kaput",
+        "claude",
+        "bbench",
+        "experiments",
+        "shots",
+    ];
+    for n in 1..=5 {
+        let mut got = Vec::new();
+        let blind = bench.stub().join(format!("blind-{n}"));
+        files(&blind, &blind, &mut got);
+        assert_eq!(
+            got.len(),
+            2 + 4 * 5,
+            "reference, detail, and a view and 4 turns each"
+        );
+        got.push((
+            "prompt".into(),
+            fs::read(bench.stub().join(format!("prompt-{n}"))).unwrap(),
+        ));
+        for (name, bytes) in got {
+            let text = format!("{name}\n{}", String::from_utf8_lossy(&bytes)).to_lowercase();
+            for word in banned {
+                assert!(!text.contains(word), "{name} holds \"{word}\"");
+            }
+        }
+        let args = fs::read_to_string(bench.stub().join(format!("args-{n}"))).unwrap();
+        assert!(args.contains("--restricted\n--tools\nRead\n"), "{args}");
+        assert!(!args.contains("bypassPermissions"), "{args}");
+    }
+
+    let ranked = bench.ok(&["ranking", &id, "--quality", "100"]);
+    assert_eq!(ranked["review"], "review-1");
+    assert!(ranked["warning"].is_string(), "{ranked}");
+    let ranking = ranked["ranking"].as_array().unwrap();
+    assert_eq!(ranking.len(), 3);
+    assert_eq!(ranking[2]["version"], "kaput");
+    assert_eq!(ranking[2]["score"], 0.0);
+    assert_eq!(ranking[2]["runs"][0]["failed"], true);
+
+    // A second review leaves the first as it is; two answers that do not fit make it wait.
+    fs::write(bench.stub().join("bad"), "2").unwrap();
+    let asked = bench.ok(&["review", &id, "--by", "test"]);
+    assert_eq!(asked["review"], "review-2");
+    assert_eq!(asked["reviewer"]["model"], "claude-fable-5-2");
+    assert_eq!(asked["warning"], Value::Null);
+    let (code, said) = bench.run(&["wait", &id]);
+    assert_eq!(
+        (code, &said["result"]),
+        (3, &"stands-still".into()),
+        "{said}"
+    );
+    assert!(
+        said["reason"].as_str().unwrap().contains("does not fit"),
+        "{said}"
+    );
+    assert_eq!(bench.ok(&["ranking", &id])["review"], "review-1");
+    bench.ok(&["continue", &id]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert_eq!(bench.ok(&["ranking", &id])["review"], "review-2");
+    assert_eq!(
+        bench.ok(&["show", &id])["reviews"][0]["scores"],
+        review["scores"]
+    );
 }

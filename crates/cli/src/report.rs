@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bench::{Case, Experiment, Run, Skills, State, Version, figures};
+use bench::{
+    Case, Experiment, Review, ReviewState, Reviewer, Run, Score, Skills, State, Version, figures,
+};
 use serde_json::{Map, Value, json};
 
 pub fn path(path: &Path) -> String {
@@ -60,6 +62,76 @@ pub fn state_name(state: State) -> &'static str {
     }
 }
 
+pub fn reviewer(reviewer: &Reviewer) -> Value {
+    json!({ "model": reviewer.model, "effort": reviewer.effort })
+}
+
+/// Said when the reviewer may favour its own work.
+pub fn warning(versions: &[Version], reviewer: &Reviewer) -> Option<String> {
+    figures::may_favour_own(versions, reviewer).then(|| {
+        format!(
+            "The reviewer's model, {}, is one of the compared models and not all versions use it: it may favour its \
+             own work.",
+            reviewer.model
+        )
+    })
+}
+
+pub fn score(score: &Score) -> Value {
+    json!({
+        "run": score.run,
+        "shape": score.shape,
+        "joins": score.joins,
+        "materials": score.materials,
+        "details": score.details,
+        "quality": score.quality,
+        "spread": score.spread,
+        "notes": score.notes,
+    })
+}
+
+/// State and reason of a review. Without a process, what was at work was interrupted.
+fn review_brief(review: &Review, running: bool) -> Value {
+    let (state, reason) = match review.state {
+        ReviewState::Reviewing if !running => (ReviewState::Waiting, INTERRUPTED),
+        state => (state, &*review.reason),
+    };
+    let state = match state {
+        ReviewState::Waiting => "waiting",
+        ReviewState::Reviewing => "reviewing",
+        ReviewState::Done => "done",
+    };
+    json!({
+        "id": review.id,
+        "reviewer": reviewer(&review.reviewer),
+        "state": state,
+        "reason": reason,
+        "passes": review.passes,
+    })
+}
+
+fn review(review: &Review, experiment: &Experiment, running: bool) -> Value {
+    let mut value = review_brief(review, running);
+    for (name, field) in [
+        ("by", json!(review.by)),
+        ("started", json!(review.started)),
+        ("seconds", json!(review.seconds)),
+        ("cost_usd", json!(review.cost_usd)),
+        ("scores", review.scores.iter().map(score).collect::<Value>()),
+        (
+            "warning",
+            json!(warning(&experiment.versions, &review.reviewer)),
+        ),
+        (
+            "dir",
+            json!(path(&folder(experiment).join("reviews").join(&review.id))),
+        ),
+    ] {
+        value[name] = field;
+    }
+    value
+}
+
 /// How a benchmark stands.
 pub struct Status {
     /// `running`, `finished`, `stopped` or `stands-still`.
@@ -70,18 +142,28 @@ pub struct Status {
 
 impl Status {
     pub fn of(experiment: &Experiment, running: bool, stopped: bool) -> Self {
-        let finished = figures::Counts::of(experiment).is_finished();
         let outcomes = || experiment.runs.iter().map(|r| &r.outcome);
         let open = || outcomes().filter(|o| matches!(o.state, State::Waiting | State::Built));
+        let reviews = || {
+            experiment
+                .reviews
+                .iter()
+                .filter(|r| r.state != ReviewState::Done)
+        };
+        // A review that is asked for is part of the work.
+        let finished = figures::Counts::of(experiment).is_finished() && reviews().next().is_none();
         let reason_of_one = || {
             open()
-                .map(|o| o.reason.clone())
+                .map(|o| &o.reason)
+                .chain(reviews().map(|r| &r.reason))
                 .find(|reason| !reason.is_empty())
+                .cloned()
         };
         let (name, reason) = if running {
             // Why nothing happens, when nothing does.
-            let busy =
-                outcomes().any(|o| matches!(o.state, State::Building | State::Photographing));
+            let busy = outcomes()
+                .any(|o| matches!(o.state, State::Building | State::Photographing))
+                || reviews().any(|r| r.state == ReviewState::Reviewing);
             (
                 "running",
                 reason_of_one().filter(|_| !busy).unwrap_or_default(),
@@ -110,12 +192,13 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+const INTERRUPTED: &str = "Interrupted: `continue` does it again";
+
 /// State and reason of a run. Without a process, what was at work was interrupted.
 fn state_of(run: &Run, running: bool) -> (State, &str) {
-    let interrupted = "Interrupted: `continue` does it again";
     match run.outcome.state {
-        State::Building if !running => (State::Waiting, interrupted),
-        State::Photographing if !running => (State::Built, interrupted),
+        State::Building if !running => (State::Waiting, INTERRUPTED),
+        State::Photographing if !running => (State::Built, INTERRUPTED),
         state => (state, &run.outcome.reason),
     }
 }
@@ -237,6 +320,11 @@ pub fn brief(experiment: &Experiment, status: &Status) -> Value {
         .iter()
         .map(|r| Value::Object(short_run(r, status.running)))
         .collect();
+    value["reviews"] = experiment
+        .reviews
+        .iter()
+        .map(|r| review_brief(r, status.running))
+        .collect();
     value
 }
 
@@ -270,6 +358,11 @@ pub fn whole(experiment: &Experiment, status: &Status) -> Value {
         .runs
         .iter()
         .map(|r| run(r, &experiment.case, status.running))
+        .collect();
+    value["reviews"] = experiment
+        .reviews
+        .iter()
+        .map(|r| review(r, experiment, status.running))
         .collect();
     value
 }
