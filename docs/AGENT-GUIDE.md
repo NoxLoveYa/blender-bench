@@ -2,7 +2,9 @@
 
 blender-bench gives one Blender modelling task (a **case**) to several **versions** (a Claude model, an effort and a
 state of the Blender skills), builds each 1 to 5 times, renders every result with the same cameras and keeps times,
-costs and pictures. One such run is a **benchmark**. `bbench` does all that the window does, without a window.
+costs and pictures. One such run is a **benchmark**. A **review** by a Claude model that does not know who made what
+scores the results, and a **ranking** orders the versions by quality and time. `bbench` does all that the window does,
+without a window.
 
 ```powershell
 $bb = 'C:\bs\bs-projects\blender-bench\bin\bbench.exe'     # PowerShell: & $bb list
@@ -13,10 +15,14 @@ ask the owner to run `tools\build.ps1`.
 
 ## Spending: read this first
 
-**Every build spends the owner's Claude allowance.** Versions × builds real Claude Code sessions, each with the whole
-time limit of the case at most.
+**Every build and every review spends the owner's Claude allowance.** A benchmark is versions × builds real Claude Code
+sessions, each with the whole time limit of the case at most. A review is 3 more sessions of the reviewer's model, each
+of which looks at every picture of every result (30 minutes at most each). Measured once, 4 results with Fable 5.2:
+about 3.5 minutes and $3.2 at list price.
 
-- Start only what the owner asked for. `plan` first, and tell them the number of builds and the longest time.
+- Start only what the owner asked for. `plan` first, and tell them the number of builds, the longest time and the
+  review sessions.
+- Ask for a review only when the owner wants one. A second review costs as much again.
 - The smallest useful test first: 2 versions × 1 build. More builds only when the difference matters and they agree.
 - A stopped or failed benchmark has already spent what it built.
 
@@ -118,6 +124,31 @@ It returns at once. The builds run in a background process that goes on when you
                 { "row": 0, "column": 1, "kind": "result", "run": "try-committed-1", "version": "try-committed", "path": "..." } ] }
 ```
 
+**6. Review and rank.** (Or give `start` the option `--reviewer claude-fable-5-2`: then it is reviewed by itself once
+all pictures are there.)
+
+```powershell
+& $bb review 1798102697-try-crate-2 --by my-agent-name     # returns at once
+& $bb wait 1798102697-try-crate-2                          # waits for the review too
+& $bb ranking 1798102697-try-crate-2
+```
+
+```json
+{ "id": "1798102697-try-crate-2", "review": "review-1", "quality_share": 75.0, "warning": null,
+  "reviewer": { "model": "claude-fable-5-2", "effort": "high" },
+  "ranking": [
+    { "place": 1, "version": "try-committed", "score": 77.5, "close": false,
+      "quality": 70.0, "speed": 100.0, "seconds": 30.5,
+      "runs": [ { "run": "try-committed-1", "failed": false, "quality": 71.2, "spread": 4.0,
+                  "shape": 7.5, "joins": 6.5, "materials": 7.0, "details": 7.1,
+                  "notes": [ "B, view front: the lid stands proud of the box.", "...", "..." ] }, "..." ] },
+    { "place": 2, "version": "try-working", "score": 77.188, "close": true,
+      "quality": 77.5, "speed": 76.25, "seconds": 40.0, "runs": [ "..." ] } ] }
+```
+
+Read it as: `try-working` looks better (77.5 against 70) but takes longer, and with quality at 75 % of the score the two
+are too close to call. `--quality 100` ranks by quality alone.
+
 ## Commands
 
 | Command | Does | Prints |
@@ -128,12 +159,15 @@ It returns at once. The builds run in a background process that goes on when you
 | `version add <id> --title --model --effort --skills none\|working-copy\|<commit>` | a new version; never over one | `version` as above |
 | `commits [--limit n]` | commits of the skills repo, newest first (20) | `repo`, `commits[]`: `hash`, `date`, `subject` |
 | `plan` + options of `start` | checks and counts, starts nothing (`--by` not needed) | the fields of `start` without `id`, `dir` |
-| `start --case --versions "a,b" --builds 1-5 [--parallel 1-4] [--title] --by <name>` | makes the benchmark and starts it (`--parallel` is 2) | `id`, `dir`, `case`, `versions[]`, `builds_per_version`, `parallel`, `builds`, `minutes_per_build`, `longest_minutes`, `places` |
+| `start --case --versions "a,b" --builds 1-5 [--parallel 1-4] [--title] [--reviewer <model>[:<effort>]] --by <name>` | makes the benchmark and starts it (`--parallel` is 2; no review without `--reviewer`) | `id`, `dir`, `case`, `versions[]`, `builds_per_version`, `parallel`, `builds`, `minutes_per_build`, `longest_minutes`, `places`, `reviewer`, `review_sessions` (3 or 0), `warning` |
 | `list` | all benchmarks, newest first | `root`, `experiments[]` (summary), `damaged[]`: `id`, `error` |
 | `show <id>` | everything of one | see below |
-| `wait <id> [--minutes n]` | waits until finished, standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]` |
+| `wait <id> [--minutes n]` | waits until finished (reviews too), standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]`, `reviews[]` |
 | `stop <id>` | stops it, returns when its processes are gone | summary |
-| `continue <id>` | does the runs that are left, after a stop, a usage limit or a crash | summary |
+| `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash | summary |
+| `reviewers` | the reviewers to offer | `reviewers[]`: `model`, `title`, `effort`, `default`; `review_sessions` |
+| `review <id> [--reviewer <model>[:<effort>]] --by <name>` | asks for a review of a finished benchmark, returns at once (default: Fable 5.2, effort `high`; any full Claude model id works) | `id`, `review`, `reviewer`, `review_sessions`, `warning` |
+| `ranking <id> [--review <review id>] [--quality 0-100]` | ranks by the newest review that is done, or the one given; quality is 75 % of the score unless said | `id`, `review`, `reviewer`, `quality_share`, `warning`, `ranking[]` (below) |
 | `compare <id> --view <name>\|--turn <degrees> [--runs "a,b"] --out <file.png>` | reference and results of one angle in one picture | as above, `turn` instead of `view` |
 | `open [<id>] [--screen runs\|compare\|averages]` | shows the window to the owner | `exe`, `arguments`, `pid` |
 | `limit [1-8]` | jobs at once on this PC | `limit`, `in_use`, `default`, `most` |
@@ -145,8 +179,8 @@ The id of a run is `<version>-<n>`, such as `try-working-2`.
 `case_id`, `version_ids`, `status`, `reason`, `running` (a process works on it now), `counts` (`all`, `waiting`,
 `building`, `built`, `photographing`, `done`, `failed`), `dir`.
 
-`status`: `running`, `finished` (every run is `done` or `failed`), `stopped` (someone ran `stop`), `stands-still`
-(no process and not finished; `reason` says why).
+`status`: `running`, `finished` (every run is `done` or `failed`, and every review asked for is done), `stopped`
+(someone ran `stop`), `stands-still` (no process and not finished; `reason` says why).
 
 **`show`** adds `parallel`, `case` (the frozen one), `versions[]` with `averages` (`done`, `failed`, `seconds`
 {`average`, `fastest`, `slowest`}, `cost_usd`, `triangles`; `null` before there is a value) and `runs[]`: `id`,
@@ -154,6 +188,17 @@ The id of a run is `<version>-<n>`, such as `try-working-2`.
 `cost_usd`, `turns`, `checks`, `outside`, `dir`, `model_blend`, `model_glb`, `pictures` (`null` until `done`).
 
 A run's `state`: `waiting` → `building` → `built` → `photographing` → `done`, or `failed`.
+
+**`reviews[]`** (in `wait` and `show`, newest last): `id`, `reviewer` {`model`, `effort`}, `state` (`waiting` →
+`reviewing` → `done`), `reason`, `passes` (done, of 3). `show` adds `by`, `started`, `seconds`, `cost_usd`, `warning`,
+`dir` and `scores[]`, empty until the review is done: `run`, `shape`, `joins`, `materials`, `details`, `quality`,
+`spread`, `notes[]` (one of each pass). Failed runs have no score.
+
+**`ranking[]`**, best first: `place` (from 1; equal scores share one), `version`, `score`, `close`, `quality`, `speed`,
+`seconds` (average build), `runs[]` (the score fields and `failed`; a failed run has only `run`, `quality` 0, `failed`).
+
+`warning` is a sentence when the reviewer's model is one of the compared models and the versions do not all use the same
+model: it may favour its own work. Else `null`.
 
 ### Exit codes
 
@@ -187,8 +232,8 @@ a newer edit, `start` again: a `working-copy` version file stays valid. `none` i
 
 ## Several agents at once
 
-- The PC has `limit` places (4). A build takes one, a picture job takes one, and only one picture job runs at a time
-  on the whole PC. A run without a place is `waiting` with "Waits for a free place", and its clock has not started.
+- The PC has `limit` places (4). A build takes one, a review takes one, a picture job takes one, and only one picture
+  job runs at a time on the whole PC. A run without a place is `waiting` with "Waits for a free place", and its clock has not started.
 - Give your name with `--by`. **Never `stop` or `continue` a benchmark that you did not start**: check `by` in `list`.
   There is no stop-all.
 - Do not change `limit` unless the owner asks; it holds for everyone.
@@ -204,9 +249,30 @@ a newer edit, `start` again: a `working-copy` version file stays valid. `none` i
   not; read the run's `log.jsonl` before you trust it.
 - Averages count builds that ended, also failed ones. 1 to 5 builds are a small sample.
 - **Compare versions within ONE benchmark.** Times of separate benchmarks depend on what else the PC did.
-- **There is no quality score yet.** Look at the pictures (`compare`, several views and turns) and say that your
-  ranking is your judgement.
 - Every picture is framed to its model, so the size of a model does not show there: read `size`.
+- Without a review there is no quality score: look at the pictures (`compare`, several views and turns) and say that
+  your ranking is your judgement.
+
+## What a score means
+
+A review is three fresh sessions. Each sees the reference and every result that has pictures, under letters of its own,
+with their size and triangles. It gives four marks from 0 to 10: shape and proportions, joins and clean construction,
+materials and colours, small details (10: cannot be told from the reference; 5: recognisable with obvious faults; 0:
+missing).
+
+- A pass's `quality` is (40 % shape + 20 % joins + 25 % materials + 15 % details) × 10. A run's score is the mean of
+  the three passes; `spread` is the highest minus the lowest.
+- A version's `quality` is the mean over its runs; a failed run counts 0. `speed` is 100 × the fastest version's
+  average time / this one's (times count all ended builds, also failed ones). `score` is 75 % quality and 25 % speed.
+- `close` is true when the gap in score to the version above is less than 2 points, or less than the standard error of
+  the difference of their qualities (from how far the runs and the passes are apart) times the quality share. Do not
+  call such a pair ranked.
+
+**What it does not mean.** It is one model's opinion of rendered pictures: it does not test the files (textures in the
+GLB, topology, how it works in a game). Scores of different reviews, reviewers or benchmarks are not comparable. A
+version whose builds all failed has quality 0 but still gets points for speed. Read the `notes` and look at the pictures
+before you conclude. A note names a result by its letter in that pass; `pass-<n>.json` in the review's `dir` says which
+run had which letter.
 
 ## Troubleshooting
 
@@ -217,6 +283,7 @@ a newer edit, `start` again: a `working-copy` version file stays valid. `none` i
 | "Waits for a free place" for a long time | Others build. `limit` shows `in_use`; wait. |
 | A run `built` with "The pictures failed" | Read `photograph.log` in the run's `dir`; `continue` tries again. |
 | A run `failed` | `reason` says why. `log.jsonl` and `stderr.log` in its `dir` say more; `work/` holds its scripts. |
+| A review `waiting` with a reason | A usage limit, sign-in or network problem, a stop, or "The reviewer's answer does not fit". `continue` goes on, keeps the passes done and tries the other reviews that are not done. The logs are in the review's `dir`. |
 | "the background process ..." from `start` | The benchmark exists: `continue <id>`. `worker.log` in its `dir` may say why. |
 | "The folder with the cases and versions was not found" | Set `BLENDER_BENCH_ROOT` to the blender-bench checkout. |
 
