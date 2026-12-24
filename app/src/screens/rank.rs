@@ -198,6 +198,14 @@ pub fn opened(app: &App) {
     rank.set_at(0.0);
     rank.set_versions_at(0.0);
     rank.set_loaded(false);
+    // Names of the one before must not stay behind a blind one.
+    rank.set_named(false);
+    rank.set_overall(NoteText::default());
+    let state = app.rank();
+    state.tiles.set_vec(Vec::new());
+    state.large.set_vec(Vec::new());
+    state.letters.set_vec(Vec::new());
+    state.versions.set_vec(Vec::new());
 }
 
 /// Another screen shows. What was written is saved.
@@ -556,7 +564,7 @@ pub fn draw(app: &App) {
         rank.set_next(if next == 1 {
             "Favourite".into()
         } else {
-            format!("{} place", words::place(next)).into()
+            format!("Place {}", words::place(next)).into()
         });
         let tie = order.last().map(|last| match last.as_slice() {
             [only] => format!("Tie with {}", letter_of(page, only)),
@@ -568,10 +576,12 @@ pub fn draw(app: &App) {
         rank.set_tie(tie.unwrap_or_default().into());
         let theirs = page.disputed.contains(&Field::Order);
         rank.set_their_order(
-            theirs
-                .then(|| order_in_words(page))
-                .unwrap_or_default()
-                .into(),
+            if theirs {
+                order_in_words(page)
+            } else {
+                String::new()
+            }
+            .into(),
         );
         let angles = experiment.case.views.iter().map(|v| Choice {
             text: words::angle(v).into(),
@@ -586,7 +596,7 @@ pub fn draw(app: &App) {
     let (title, text) = app.data(|d| match d.opened() {
         Some(e) if !is_ready(e) => words::nothing_to_rank(Counts::of(e)),
         _ if trouble.is_empty() => Default::default(),
-        _ => ("The ranking could not be read".into(), trouble),
+        _ => ("The ranking could not be read", trouble),
     });
     rank.set_trouble(title.into());
     rank.set_trouble_text(text.into());
@@ -614,7 +624,21 @@ fn draw_status(app: &App) {
     let line = read(app, |experiment, page| {
         let disputed = page.disputed.iter().filter(|f| **f != Field::Order).count();
         if disputed > 0 {
-            return (words::disputed(disputed), true, "Look at it");
+            let now = app.rank().now.borrow();
+            let on_screen = |f: &Field| match f {
+                Field::Run(run, _) => {
+                    let index = page.mine.labels.iter().position(|l| l == run);
+                    index.is_some_and(|i| large(&now).contains(&i))
+                }
+                _ => now.view == RankView::Versions,
+            };
+            let first = page.disputed.iter().find(|f| **f != Field::Order);
+            let action = if first.is_some_and(on_screen) {
+                ""
+            } else {
+                "Look at it"
+            };
+            return (words::disputed(disputed), true, action);
         }
         let is_blind = if page.stored.ranked.is_some() {
             page.stored.blind

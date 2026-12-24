@@ -253,9 +253,9 @@ pub fn disputed(notes: usize) -> String {
     }
 }
 
-/// "1st, wins 83 %"
+/// "1st, won 83 %"
 pub fn own_standing(place: u32, wins: f64) -> String {
-    format!("{}, wins {} %", self::place(place as usize), whole(wins))
+    format!("{}, won {} %", self::place(place as usize), whole(wins))
 }
 
 /// Why there is nothing to rank, a title and a text.
@@ -288,7 +288,7 @@ pub fn hidden(experiment: &Experiment, running: bool) -> (&'static str, &'static
         )
     } else if running {
         (
-            "The results stay hidden until you have ranked them",
+            "The results stay hidden until you rank them",
             "Once every build has ended you rank them here, without knowing which version made which.",
         )
     } else {
@@ -326,14 +326,15 @@ pub fn own_verdict<'a>(ranks: &[HumanRank], title: impl Fn(&str) -> &'a str) -> 
     }
 }
 
-/// "Blind. The best won 83 % of its comparisons."
-pub fn own_result(is_blind: bool, wins: f64) -> String {
+/// Of the best: "Ranked blind. It won 83 % of its comparisons."
+pub fn own_result(is_blind: bool, best: usize, wins: f64) -> String {
     let kind = if is_blind {
         "Ranked blind"
     } else {
         "Ranked, not blind"
     };
-    format!("{kind}. The best won {} % of its comparisons.", whole(wins))
+    let won = if best == 1 { "It" } else { "Each" };
+    format!("{kind}. {won} won {} % of its comparisons.", whole(wins))
 }
 
 /// Of a run in the user's order: "You put it 2nd of 6."

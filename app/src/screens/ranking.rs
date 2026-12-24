@@ -137,7 +137,8 @@ fn own(
         return OwnRanking::default();
     };
     let title = |id: &str| title_of(experiment, id);
-    let mut text = words::own_result(judgement.blind, first.wins);
+    let best = own.iter().filter(|r| r.place == 1).count();
+    let mut text = words::own_result(judgement.blind, best, first.wins);
     if let Some((review, ranks)) = review.filter(|(_, ranks)| ranks.len() > 1) {
         let best: Vec<_> = ranks[..reviews::leaders(ranks)].iter().collect();
         let mine: Vec<_> = own.iter().filter(|r| r.place == 1).collect();

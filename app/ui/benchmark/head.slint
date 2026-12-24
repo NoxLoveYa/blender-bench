@@ -1,4 +1,4 @@
-import { Button, ButtonKind, Head, Icons, MenuButton, Segments } from "@nuk/nuk.slint";
+import { Button, ButtonKind, Head, Icons, MenuButton, Segments, Tokens } from "@nuk/nuk.slint";
 import { Benchmark, Nav, NewReview, RowMenu, Screen } from "../state.slint";
 
 // The top of the three screens of a benchmark.
@@ -32,7 +32,10 @@ export component BenchmarkHead inherits Head {
     }
 
     if !Benchmark.hidden && Benchmark.own != "" && !root.shows-own: Button {
-        text: Benchmark.own;
+        // Beside Review and the tabs a narrow window has no room for the words.
+        text: Tokens.narrow ? "" : Benchmark.own;
+        icon: Tokens.narrow ? Icons.edit : "";
+        tip: Tokens.narrow ? Benchmark.own : "";
         enabled: !Benchmark.changing;
         clicked => { Nav.go(Screen.rank); }
     }

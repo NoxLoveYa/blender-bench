@@ -370,6 +370,7 @@ component Large inherits Rectangle {
             x: 0px;
             width: parent.width - 12px;
             padding: 2px;
+            padding-bottom: 14px;
             spacing: 10px;
 
             for side in 2: NoteBox {
@@ -635,11 +636,13 @@ export component RankScreen inherits StageScreen {
                 width: parent.free + 24px;
                 height: parent.height + 6px;
                 content-y <=> Rank.at;
+                // Tiles with places of their own tell it no height.
+                content-height: 6px + grid.down * (grid.high + 50px);
 
                 Rectangle {
                     x: 0px;
                     y: 0px;
-                    height: 6px + grid.down * (grid.high + 50px);
+                    height: parent.height;
 
                     for tile[i] in Rank.tiles: Tile {
                         x: 6px + mod(i, grid.across) * (grid.wide + 16px);
@@ -658,7 +661,7 @@ export component RankScreen inherits StageScreen {
             property <int> columns: (Rank.has-reference ? 1 : 0) + Rank.large.length;
             property <length> notes: root.two ? 0px : Tokens.narrow ? 236px : 304px;
             property <length> wide: (root.stage-width - (root.two ? 0px : self.notes + root.gap) - (self.columns - 1) * root.gap) / max(1, self.columns);
-            property <length> high: root.two ? max(120px, root.room - 50px - 118px) : root.room - 50px;
+            property <length> high: root.two ? max(120px, root.room - 50px - 122px) : root.room - 50px;
 
             x: root.stage-left;
             y: root.top;
@@ -735,6 +738,7 @@ export component RankScreen inherits StageScreen {
                 sub-action-clicked => { Rank.action-clicked(); }
 
                 if Rank.open && Rank.loaded: Button {
+                    cross-axis-self-alignment: center;
                     icon: Rank.named ? Icons.eye-off : Icons.eye;
                     text: Tokens.narrow ? "" : Rank.named ? "Hide the names" : "Show the names";
                     tip: Tokens.narrow ? (Rank.named ? "Hide the names" : "Show the names") : "";

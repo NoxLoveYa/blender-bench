@@ -8,8 +8,10 @@ pub fn drawn(experiment: &Experiment) -> Judgement {
     let done = done.filter(|r| r.outcome.state == State::Done);
     let mut labels: Vec<_> = done.map(|r| r.id.clone()).collect();
     labels.sort_by_key(|id| {
+        // The low byte first: two builds of one version differ most there, so they do not stand side by side.
         id.bytes()
-            .fold(7u32, |a, b| a.wrapping_mul(16_777_619) ^ u32::from(b))
+            .fold(7u32, |a, b| (a ^ u32::from(b)).wrapping_mul(16_777_619))
+            .swap_bytes()
     });
     Judgement {
         labels,

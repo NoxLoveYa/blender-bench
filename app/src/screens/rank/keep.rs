@@ -151,7 +151,7 @@ pub struct State {
     /// The id of the one that is being read.
     opening: RefCell<Option<String>>,
     timer: Timer,
-    /// A submit or a skip that waits for the save before it.
+    /// What waits for the save before it: a submit, a skip or the next read.
     waiting: Timer,
     /// Saves and reads that are not back yet.
     open: Cell<usize>,
@@ -204,8 +204,17 @@ fn answer(source: &dyn Source, id: &str, sent: &Judgement, act: Act) -> Answer {
 pub fn open(app: &App, id: String, then: impl FnOnce(&App) + Send + 'static) {
     let state = &app.rank().keep;
     state.said.set(Said::Nothing);
-    state.open.set(state.open.get() + 1);
     state.opening.replace(Some(id.clone()));
+    read(app, id, then);
+}
+
+fn read(app: &App, id: String, then: impl FnOnce(&App) + Send + 'static) {
+    let state = &app.rank().keep;
+    // What was written before the screen was left is still on its way.
+    if state.is_busy() {
+        return wait(app, move |app| read(app, id, then));
+    }
+    state.open.set(state.open.get() + 1);
     app.look_after(
         move |source| (source.judge(&id), id),
         |app, (read, id)| {
@@ -278,6 +287,19 @@ fn save_in(app: &App, pause: Duration) {
     });
 }
 
+/// `then` a little later: a save or a read is at work.
+fn wait(app: &App, then: impl FnOnce(&App) + 'static) {
+    let this = app.clone();
+    let then = RefCell::new(Some(then));
+    let soon = Duration::from_millis(50);
+    let timer = &app.rank().keep.waiting;
+    timer.start(TimerMode::SingleShot, soon, move || {
+        if let Some(then) = then.take() {
+            then(&this);
+        }
+    });
+}
+
 /// `then` when it is stored.
 fn send(app: &App, act: Act, then: impl FnOnce(&App) + Send + 'static) {
     let state = &app.rank().keep;
@@ -286,15 +308,7 @@ fn send(app: &App, act: Act, then: impl FnOnce(&App) + Send + 'static) {
         if act == Act::Save {
             return save_in(app, PAUSE);
         }
-        let this = app.clone();
-        let then = RefCell::new(Some(then));
-        let soon = Duration::from_millis(50);
-        state.waiting.start(TimerMode::SingleShot, soon, move || {
-            if let Some(then) = then.take() {
-                send(&this, act, then);
-            }
-        });
-        return;
+        return wait(app, move |app| send(app, act, then));
     }
     let Some((id, sent)) = state.page(|p| (p.id.clone(), p.to_send())) else {
         return;
@@ -346,7 +360,8 @@ fn answered(app: &App, act: Act, answer: Answer, then: impl FnOnce(&App) + Send 
             }
         }
         Answer::Failed(trouble) => {
-            if state.said.replace(Said::Failed) != Said::Failed {
+            // Said once, unless the owner asked for more than a save.
+            if state.said.replace(Said::Failed) != Said::Failed || act != Act::Save {
                 app.kit().error(&format!("Not saved: {trouble}"));
             }
             save_in(app, AGAIN);
