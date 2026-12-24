@@ -25,6 +25,7 @@ fn planned(store: &Store, args: &Args) -> Result<(NewExperiment, Value)> {
         repeats: args.number("builds")?.ok_or("--builds is missing")?,
         parallel: args.number("parallel")?.unwrap_or(2),
         by: args.get("by")?.unwrap_or_default().trim().into(),
+        review: None,
     };
     if !(1..=4).contains(&new.parallel) {
         return Err("--parallel is 1 to 4".into());

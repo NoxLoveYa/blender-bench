@@ -348,6 +348,7 @@ mod tests {
             repeats: 6,
             parallel: 1,
             by: String::new(),
+            review: None,
         };
         assert!(store.create(&new).is_err());
         new.repeats = 2;
