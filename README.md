@@ -9,4 +9,6 @@ Builds run on your account with full access to a shell, without asking.
 
     cargo run -p blender-bench
 
+`cargo run -p blender-bench -- --demo` shows the window with invented data and never starts a build.
+
 How it works: `docs/ARCHITECTURE.md`.
