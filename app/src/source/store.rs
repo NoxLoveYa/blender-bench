@@ -60,8 +60,8 @@ impl Source for Disk {
         self.store()?.versions()
     }
 
-    fn save_version(&self, version: &Version) -> Result<()> {
-        self.store()?.save_version(version)
+    fn add_version(&self, version: &Version) -> Result<()> {
+        self.store()?.add_version(version)
     }
 
     fn commits(&self) -> Result<Vec<SkillCommit>> {
@@ -145,6 +145,10 @@ impl Source for Disk {
 
     fn is_running(&self, id: &str) -> bool {
         self.store().is_ok_and(|store| store.is_running(id))
+    }
+
+    fn limit(&self) -> u32 {
+        bench::limit()
     }
 
     fn picture(&self, path: &Path, _side: u32) -> Result<RgbaImage> {

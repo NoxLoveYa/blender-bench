@@ -16,7 +16,8 @@ pub trait Source: Send + Sync {
     fn cases(&self) -> Result<Vec<Case>>;
     fn cases_dir(&self) -> PathBuf;
     fn versions(&self) -> Result<Vec<Version>>;
-    fn save_version(&self, version: &Version) -> Result<()>;
+    /// Never over a version that has the id.
+    fn add_version(&self, version: &Version) -> Result<()>;
     fn commits(&self) -> Result<Vec<SkillCommit>>;
     /// Of every experiment, in any order.
     fn ids(&self) -> Result<Vec<String>>;
@@ -40,6 +41,8 @@ pub trait Source: Send + Sync {
     fn stop(&self, id: &str) -> Result<()>;
     /// Quick.
     fn is_running(&self, id: &str) -> bool;
+    /// How many jobs may run at once on this PC.
+    fn limit(&self) -> u32;
     /// `side` is how large it will be shown, for a source that draws it.
     fn picture(&self, path: &Path, side: u32) -> Result<RgbaImage>;
     fn open_folder(&self, folder: &Path) -> Result<()>;

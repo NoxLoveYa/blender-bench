@@ -2,12 +2,14 @@
 //! saved first never costs a word: both texts are there until the owner chose.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use bench::Judgement;
 use slint::{Timer, TimerMode};
 
 use super::merge::{Field, is_same, merge};
+use super::order::Order;
 use crate::App;
 use crate::source::Source;
 use crate::ui::Keep as Choice;
@@ -18,6 +20,8 @@ const PAUSE: Duration = Duration::from_millis(800);
 const AGAIN: Duration = Duration::from_secs(5);
 /// Another window saves at most this often in between.
 const TRIES: usize = 5;
+/// The order the owner said yes to is not the one that would be submitted.
+const CHANGED: &str = "Another window changed this ranking. Look at it and submit it again.";
 
 /// The judgement of one benchmark, as it is stored and as it stands in this window.
 #[derive(Clone, Debug)]
@@ -146,8 +150,8 @@ enum Answer {
 #[derive(Default)]
 pub struct State {
     page: RefCell<Option<Page>>,
-    /// One that could not be saved when its screen was left.
-    lost: RefCell<Option<Page>>,
+    /// Those that could not be saved when their screens were left, by the id of the benchmark.
+    lost: RefCell<HashMap<String, Page>>,
     /// The id of the one that is being read.
     opening: RefCell<Option<String>>,
     timer: Timer,
@@ -174,7 +178,7 @@ impl State {
 
     /// Texts of a screen that was left are not saved.
     pub fn has_lost(&self) -> bool {
-        self.lost.borrow().is_some()
+        !self.lost.borrow().is_empty()
     }
 
     pub fn said(&self) -> Said {
@@ -227,12 +231,11 @@ fn read(app: &App, id: String, then: impl FnOnce(&App) + Send + 'static) {
             match read {
                 Ok(stored) => {
                     let mut page = Page::new(id, stored);
-                    let mut lost = state.lost.borrow_mut();
-                    if let Some(kept) = lost.take_if(|l| l.id == page.id) {
+                    let kept = state.lost.borrow_mut().remove(&page.id);
+                    if let Some(kept) = kept {
                         let theirs = std::mem::replace(&mut page, kept).stored;
                         page.take(theirs);
                     }
-                    drop(lost);
                     let is_dirty = page.is_dirty();
                     state.page.replace(Some(page));
                     if is_dirty {
@@ -355,7 +358,7 @@ fn answered(app: &App, act: Act, answer: Answer, then: impl FnOnce(&App) + Send 
                 Act::Submit => app.kit().toast(if theirs.ranked.is_some() {
                     "Another window submitted the ranking first."
                 } else {
-                    "Another window changed this ranking. Look at it and submit it again."
+                    CHANGED
                 }),
             }
         }
@@ -370,9 +373,18 @@ fn answered(app: &App, act: Act, answer: Answer, then: impl FnOnce(&App) + Send 
     super::draw(app);
 }
 
-/// Fixes the order. `then` when the names may show.
-pub fn submit(app: &App, then: impl FnOnce(&App) + Send + 'static) {
-    send(app, Act::Submit, then);
+/// Fixes the order, if it is still the one the owner said yes to: `seen`. `then` when the names may show.
+pub fn submit(app: &App, seen: Order, then: impl FnOnce(&App) + Send + 'static) {
+    let state = &app.rank().keep;
+    // What a save at work brings may change the order.
+    if state.is_busy() {
+        return wait(app, move |app| submit(app, seen, then));
+    }
+    match state.page(|p| !p.disputed.contains(&Field::Order) && p.mine.order == seen) {
+        Some(true) => send(app, Act::Submit, then),
+        Some(false) => app.kit().toast(CHANGED),
+        None => {}
+    }
 }
 
 /// The names show without a ranking. `then` when they may.
@@ -415,7 +427,7 @@ pub fn leave(app: &App) {
             state.open.set(state.open.get() - 1);
             if let Err(failed) = failed {
                 let (page, trouble) = *failed;
-                state.lost.replace(Some(page));
+                state.lost.borrow_mut().insert(page.id.clone(), page);
                 app.kit().error(&format!(
                     "Your notes were not saved: {trouble} Open the ranking again to save them."
                 ));

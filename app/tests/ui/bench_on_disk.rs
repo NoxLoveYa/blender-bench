@@ -123,8 +123,8 @@ impl Source for Bench {
     fn versions(&self) -> Result<Vec<Version>> {
         self.disk.versions()
     }
-    fn save_version(&self, version: &Version) -> Result<()> {
-        self.disk.save_version(version)
+    fn add_version(&self, version: &Version) -> Result<()> {
+        self.disk.add_version(version)
     }
     fn commits(&self) -> Result<Vec<SkillCommit>> {
         Ok(Vec::new())
@@ -172,6 +172,9 @@ impl Source for Bench {
     }
     fn is_running(&self, id: &str) -> bool {
         self.running.lock().unwrap().iter().any(|r| r == id)
+    }
+    fn limit(&self) -> u32 {
+        bench::DEFAULT_LIMIT
     }
     fn picture(&self, path: &Path, side: u32) -> Result<RgbaImage> {
         self.disk.picture(path, side)
