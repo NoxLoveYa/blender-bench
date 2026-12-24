@@ -77,7 +77,14 @@ ends a benchmark, unless the user picks "Stop them and quit". Quitting, and clos
 not be saved are lost. Each visible window looks at the store once a second (`app/src/watch.rs`), at benchmarks at rest
 every tenth time, and reads only what changed. One whose files do not read twice in a row is listed by its id, with what
 is wrong, its folder, and "Stop" while it runs. "Continue" shows only while something is left that it goes on with: a
-`lost` run has "Build again" instead, which asks first, and a review that used its 6 sessions "Ask for a new review".
+`lost` run has "Build again" and "Leave it out" instead, which ask first, and a review that used its 6 sessions "Ask for a
+new review". A start takes the time of the click that asked for it, so that a stop after the click wins.
+
+A run that is left out stays in the lists as "Left out" and counts nowhere. A version without any other run has no place:
+it stands last in the ranking, and says so in Compare beside one result of each other version.
+
+Notes that cannot be saved, because the files of the benchmark are damaged or its folder is gone, stay in memory until
+the window closes, and are saved when the benchmark is back and its ranking is opened.
 
 The theme is shared through `%LOCALAPPDATA%\blender-bench\theme.txt`
 (the demo: `blender-bench-demo`), and so are the last choices: the reviewer (`reviewer.txt`), when the owner ranks

@@ -33,6 +33,9 @@ pub trait Source: Send + Sync {
     fn start(&self, id: &str, asked: SystemTime) -> Result<()>;
     /// Builds a lost run anew, and does what else is left.
     fn build_again(&self, id: &str, run: &str, asked: SystemTime) -> Result<()>;
+    /// Ends a lost run without building it: it counts for nothing, for good. Only while nothing is at work; it starts
+    /// nothing.
+    fn leave_out(&self, id: &str, run: &str) -> Result<()>;
     /// Asks the reviewer for one more review of a finished benchmark, which starts in the background. Gives its id.
     fn review(&self, id: &str, reviewer: &Reviewer, asked: SystemTime) -> Result<String>;
     /// The owner's ranking and notes, as `bench::Store` keeps them: the letters are drawn when it is asked for the first

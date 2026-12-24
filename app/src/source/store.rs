@@ -2,7 +2,6 @@
 
 use std::fs::{self, Metadata};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -14,7 +13,6 @@ use image::{ImageReader, RgbaImage};
 
 use super::Source;
 
-const SKILLS_REPO: &str = r"D:\Project\blender-dev-agents";
 /// How many commits the picker of a version offers.
 const COMMITS: usize = 40;
 
@@ -66,24 +64,11 @@ impl Source for Disk {
     }
 
     fn commits(&self) -> Result<Vec<SkillCommit>> {
-        let repo = std::env::var_os("BENCH_SKILLS_REPO").unwrap_or_else(|| SKILLS_REPO.into());
-        bench::skill_commits(Path::new(&repo), COMMITS)
+        bench::skill_commits(&bench::skills_repo(), COMMITS)
     }
 
     fn ids(&self) -> Result<Vec<String>> {
-        let folder = self.experiments_dir()?;
-        let entries = match fs::read_dir(&folder) {
-            Ok(entries) => entries,
-            // The first benchmark makes it.
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(format!("{}: {e}", folder.display())),
-        };
-        // `experiment.json` is written last, so one without it is half made.
-        Ok(entries
-            .flatten()
-            .filter(|entry| entry.path().join("experiment.json").is_file())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect())
+        self.store()?.experiment_ids()
     }
 
     /// Each outcome, review and judgement is written as a new file, so its time and size tell.
@@ -126,6 +111,10 @@ impl Source for Disk {
 
     fn build_again(&self, id: &str, run: &str, asked: SystemTime) -> Result<()> {
         self.store()?.build_again(id, run, asked)
+    }
+
+    fn leave_out(&self, id: &str, run: &str) -> Result<()> {
+        self.store()?.leave_out(id, run)
     }
 
     fn review(&self, id: &str, reviewer: &Reviewer, asked: SystemTime) -> Result<String> {

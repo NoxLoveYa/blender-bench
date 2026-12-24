@@ -49,10 +49,16 @@ export component HiddenScreen inherits PageScreen {
                 if Benchmark.again && !Benchmark.unfinished: HorizontalLayout {
                     padding-top: 20px;
                     alignment: center;
+                    spacing: 8px;
+
+                    Button {
+                        text: "Leave it out";
+                        enabled: !Benchmark.changing;
+                        clicked => { Benchmark.leave-asked(); }
+                    }
 
                     Button {
                         text: "Build again";
-                        kind: ButtonKind.main;
                         enabled: !Benchmark.changing;
                         clicked => { Benchmark.again-asked(); }
                     }

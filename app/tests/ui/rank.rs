@@ -428,6 +428,78 @@ fn texts_of_two_benchmarks_that_could_not_be_saved_both_come_back() {
     }
 }
 
+/// Its main file can go, and so can its whole folder: a text that is not saved stays until it is back.
+#[test]
+fn a_text_outlives_the_files_of_its_benchmark() {
+    let bench = Bench::new("rank-files-gone");
+    bench.add_blind("a");
+    let opened = open_with(bench.clone(), 1280, 800);
+    let rank = opened.window.global::<Rank>();
+    let folder = bench.root.join("experiments/a");
+    let away = bench.root.join("away");
+    let (main, main_away) = (folder.join("experiment.json"), bench.root.join("main"));
+    for (from, to, text) in [
+        (&main, &main_away, "Without its main file"),
+        (&folder, &away, "Without its folder"),
+    ] {
+        opened.app.open("a");
+        opened.settle();
+        *bench.refuses.lock().unwrap() = "The file is not there.";
+        rank.invoke_typed(Note::Worse, 0, text.into());
+        std::fs::rename(from, to).unwrap();
+        // A folder that is gone is gone at the first look, a file that does not read at the second.
+        a_second_later(&opened);
+        a_second_later(&opened);
+        assert_eq!(opened.app.screen(), Screen::Home, "{text}");
+        let rows = opened.window.global::<Home>().get_rows();
+        assert_eq!(rows.row_count(), usize::from(from == &main), "{text}");
+
+        std::fs::rename(to, from).unwrap();
+        *bench.refuses.lock().unwrap() = "";
+        a_second_later(&opened);
+        a_second_later(&opened);
+        opened.app.open("a");
+        opened.settle();
+        assert_eq!(rank.get_tiles().row_data(0).unwrap().worse.text, text);
+        testing::advance(1000);
+        opened.settle();
+        let saved = bench.experiment("a").unwrap().judgement.unwrap();
+        assert_eq!(saved.runs[0].worse, text);
+    }
+}
+
+/// Neither the last place nor one in the middle is for a version that has nothing to compare.
+#[test]
+fn a_version_whose_builds_are_all_left_out_has_no_place() {
+    let opened = open_with(Arc::new(Demo::with_left_out(NOW)), 1280, 800);
+    let window = &opened.window;
+    let ranking = window.global::<Ranking>();
+    for id in ["6-crate", "11-crate"] {
+        opened.app.open_at(id, Screen::Ranking);
+        opened.settle();
+        let rows: Vec<_> = ranking.get_rows().iter().collect();
+        let out = rows.iter().find(|r| r.out).unwrap();
+        assert_eq!(out.name, "Opus alone");
+        assert_eq!((out.place.as_str(), out.score.as_str()), ("", ""));
+        assert_eq!(out.at as usize, rows.len() - 1);
+        let mut at: Vec<_> = rows.iter().map(|r| r.at).collect();
+        at.sort_unstable();
+        assert!(at.into_iter().eq(0..rows.len() as i32), "{id}");
+        assert!(rows.iter().any(|r| r.place == "1"), "{id}");
+    }
+    let tiles = || {
+        let tiles = window.global::<Compare>().get_tiles();
+        tiles.iter().filter(|t| !t.blank.is_empty()).count()
+    };
+    opened.app.go(Screen::Compare);
+    opened.settle();
+    assert_eq!(tiles(), 1);
+    // Only beside one result of every other version, not beside those the user chose.
+    window.global::<Compare>().invoke_result_toggled(0);
+    opened.settle();
+    assert_eq!(tiles(), 0);
+}
+
 #[test]
 fn a_new_benchmark_waits_for_the_ranking_when_asked_to() {
     let (demo, opened) = demo();

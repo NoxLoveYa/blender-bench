@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use blender_bench::source::Demo;
 use blender_bench::ui::{
-    Answer, Benchmark, Compare, Details, New, NewReview, NewVersion, Question, Ranking, Runs,
+    Answer, Benchmark, Compare, Details, Home, New, NewReview, NewVersion, Question, Ranking, Runs,
     Screen,
 };
 use nuk::testing::{self, resize};
-use slint::ComponentHandle as _;
+use slint::{ComponentHandle as _, Model as _};
 
 use crate::support::{NOW, Opened, open, open_with};
 
@@ -251,15 +251,34 @@ fn what_went_wrong() {
     save(&opened, "cut-off-resumed-dark");
     window.global::<Details>().invoke_closed();
     opened.settle();
-    runs.invoke_clicked(5);
-    save(&opened, "cut-off-details-dark");
+    runs.invoke_clicked(7);
+    save(&opened, "left-out-details-dark");
     window.global::<Details>().invoke_closed();
     opened.settle();
-    runs.invoke_again_asked(5);
+    runs.invoke_clicked(6);
+    save(&opened, "cut-off-details-dark");
+    opened.app.kit().set_theme(nuk::Theme::Light);
+    save(&opened, "cut-off-details-light");
+    opened.app.kit().set_theme(nuk::Theme::Dark);
+    window.global::<Details>().invoke_closed();
+    opened.settle();
+    testing::right_click((500.0, 590.0));
+    save(&opened, "cut-off-menu-dark");
+    testing::press(slint::platform::Key::Escape);
+    opened.settle();
+    runs.invoke_again_asked(6);
     save(&opened, "cut-off-ask-dark");
     opened.app.kit().set_theme(nuk::Theme::Light);
     save(&opened, "cut-off-ask-light");
     answer_no();
+    runs.invoke_leave_asked(6);
+    save(&opened, "leave-out-ask-light");
+    opened.app.kit().set_theme(nuk::Theme::Dark);
+    save(&opened, "leave-out-ask-dark");
+    answer_no();
+    runs.invoke_leave_asked(6);
+    window.global::<Question>().invoke_answered(Answer::Main);
+    each_size_and_theme("left-out-runs");
     opened.app.go(Screen::Compare);
     each_size_and_theme("cut-off-compare");
 
@@ -271,6 +290,9 @@ fn what_went_wrong() {
     each_size_and_theme("cut-off-blind");
     window.global::<Benchmark>().invoke_again_asked();
     save(&opened, "cut-off-blind-ask-dark");
+    answer_no();
+    window.global::<Benchmark>().invoke_leave_asked();
+    save(&opened, "leave-out-blind-ask-dark");
     answer_no();
 
     // It goes away while it is open.
@@ -290,6 +312,47 @@ fn what_went_wrong() {
         opened.app.wait();
     }
     save_now("wrong-while-open-dark");
+}
+
+/// Versions with some, and with all, of their builds left out.
+#[test]
+fn what_was_left_out() {
+    let opened = open_with(Arc::new(Demo::with_left_out(NOW)), 1280, 800);
+    let each_size_and_theme = |name: &str| {
+        for (theme, of) in [(nuk::Theme::Dark, "dark"), (nuk::Theme::Light, "light")] {
+            opened.app.kit().set_theme(theme);
+            for (width, height) in [(1280, 800), (1100, 700), (900, 600)] {
+                resize(width, height);
+                save(&opened, &format!("{name}-{width}-{of}"));
+            }
+        }
+        opened.app.kit().set_theme(nuk::Theme::Dark);
+        resize(1280, 800);
+        opened.settle();
+    };
+    let rows = opened.window.global::<Home>().get_rows();
+    let at = rows
+        .iter()
+        .position(|r| r.title == "Small model, new skills");
+    testing::wheel((500.0, 400.0), 150.0 - 124.0 * at.unwrap() as f32);
+    each_size_and_theme("left-out-home");
+    for (id, name) in [
+        ("6-crate", "review"),
+        ("11-crate", "both"),
+        ("2-crate", "all"),
+    ] {
+        opened.app.open_at(id, Screen::Ranking);
+        each_size_and_theme(&format!("left-out-ranking-{name}"));
+        opened.app.go(Screen::Compare);
+        each_size_and_theme(&format!("left-out-compare-{name}"));
+    }
+    opened.app.open_at("11-crate", Screen::Rank);
+    opened.settle();
+    let rank = opened.window.global::<blender_bench::ui::Rank>();
+    rank.invoke_view_picked(blender_bench::ui::RankView::Versions);
+    opened.settle();
+    testing::wheel((300.0, 600.0), -4000.0);
+    each_size_and_theme("left-out-rank-versions");
 }
 
 #[test]

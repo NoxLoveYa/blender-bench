@@ -24,7 +24,7 @@ component Row inherits HorizontalLayout {
             picture: i == 0 ? root.item.first : i == 1 ? root.item.second : root.item.third;
             ground: root.item.ground;
             corners: root.fill;
-            icon: root.item.damage != "" ? Icons.alert : Icons.clock;
+            icon: root.item.blank;
             tells: root.index == 0 && i == 0;
             sized(w, h) => { Home.sized(w, h); }
         }

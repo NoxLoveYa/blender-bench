@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::SystemTime;
 
 use bench::NewExperiment;
 use slint::{ComponentHandle as _, ModelRc, VecModel};
@@ -289,6 +290,8 @@ fn title(app: &App, form: &Form) -> String {
 }
 
 fn start(app: &App) {
+    // Making it takes a while: a stop that comes before it starts must win.
+    let asked = SystemTime::now();
     let new = {
         let form = app.form().form.borrow();
         // In the order of the list, not of the clicks.
@@ -309,13 +312,13 @@ fn start(app: &App) {
     };
     app.form().starting.set(true);
     draw(app);
-    app.create(new, |app, made| {
+    app.create(new, move |app, made| {
         app.form().starting.set(false);
         match made {
             Ok(id) => {
                 app.form().form.replace(Form::default());
                 app.open_at(&id, Screen::Runs);
-                app.start(id);
+                app.start(id, asked);
             }
             Err(trouble) => {
                 app.kit().error(&trouble);

@@ -11,7 +11,7 @@ use super::{ranking, shot, update};
 use crate::App;
 use crate::pictures::Want;
 use crate::reviews;
-use crate::ui::{Choice, Compare, MenuRow, Pick, Tile};
+use crate::ui::{Choice, Compare, Glyphs, MenuRow, Pick, Tile};
 use crate::words;
 
 /// So many results fit beside each other.
@@ -129,6 +129,11 @@ fn one_of_each(experiment: &Experiment) -> Vec<String> {
         .collect()
 }
 
+fn is_one_of_each(now: &Now, experiment: &Experiment) -> bool {
+    let all = one_of_each(experiment);
+    now.runs.len() == all.len() && all.iter().all(|r| now.runs.contains(r))
+}
+
 fn toggle(app: &App, id: String) {
     let mut runs = app.compare().now.borrow().runs.clone();
     if let Some(at) = runs.iter().position(|r| *r == id) {
@@ -229,9 +234,8 @@ pub fn draw(app: &App) {
             return;
         };
         let mut now = app.compare().now.borrow_mut();
-        let one_of_each = one_of_each(experiment);
         if !now.chosen {
-            now.runs.clone_from(&one_of_each);
+            now.runs = one_of_each(experiment);
         }
         now.runs
             .retain(|id| results(experiment).any(|r| r.id == *id));
@@ -259,9 +263,7 @@ pub fn draw(app: &App) {
         update(&app.compare().angles, angles.collect());
         compare.set_angle(now.camera.view.map_or(-1, |v| v as i32));
         compare.set_frame(now.camera.frame);
-        let is_same =
-            now.runs.len() == one_of_each.len() && one_of_each.iter().all(|r| now.runs.contains(r));
-        compare.set_one_of_each(is_same);
+        compare.set_one_of_each(is_one_of_each(&now, experiment));
     });
     load(app);
     draw_tiles(app);
@@ -330,6 +332,13 @@ pub fn draw_tiles(app: &App) {
             .global::<Compare>()
             .set_degrees(now.camera.degrees(views).into());
         let runs = shown(now, experiment);
+        // Beside one result of every other version, those that have none say why.
+        let out = experiment.versions.iter();
+        let out: Vec<_> = out
+            .filter(|v| !runs.is_empty() && reviews::is_out(experiment, &v.id))
+            .filter(|_| is_one_of_each(now, experiment))
+            .take(MOST.saturating_sub(runs.len()))
+            .collect();
         now.held
             .keep(|place| place.is_empty() || runs.iter().any(|r| r.id == place));
         let mut add = |id: &str, path, tile: Tile| {
@@ -373,6 +382,13 @@ pub fn draw_tiles(app: &App) {
             };
             tiles.push(add(&run.id, now.camera.picture(views, run), tile));
         }
+        // Last: the menus of the results go by their place.
+        tiles.extend(out.into_iter().map(|version| Tile {
+            name: version.title.as_str().into(),
+            line: "Every build was left out".into(),
+            blank: app.window().global::<Glyphs>().get_left_out(),
+            ..Tile::default()
+        }));
         tiles
     });
     update(&app.compare().tiles, tiles);

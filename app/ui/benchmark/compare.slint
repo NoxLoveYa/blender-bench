@@ -1,7 +1,7 @@
 import {
     Button, ButtonKind, Chips, Dock, Empty, Ground, Label, MenuButton, PickButton, Slider, StageScreen, TipCard, Tokens, Words
 } from "@nuk/nuk.slint";
-import { Compare, Nav, Screen, Tile } from "../state.slint";
+import { Benchmark, Compare, Nav, Screen, Tile } from "../state.slint";
 import { Shot } from "../shot.slint";
 import { BenchmarkHead } from "head.slint";
 
@@ -18,6 +18,7 @@ component Result inherits Rectangle {
         border-radius: Tokens.radius-sheet;
         picture: root.tile.picture;
         ground: root.tile.ground;
+        icon: root.tile.blank;
         tells: root.index == 0;
         sized(w, h) => { Compare.sized(w, h); }
     }
@@ -147,8 +148,9 @@ export component CompareScreen inherits StageScreen {
         BenchmarkHead { }
 
         if root.count == 0 && Compare.results.length == 0: Empty {
-            title: "No results yet";
-            text: "The pictures are taken when no build is left, so that they slow none down.";
+            title: Benchmark.built ? "There is nothing to compare" : "No results yet";
+            text: Benchmark.built ? "No build of this benchmark has a result."
+                : "The pictures are taken when no build is left, so that they slow none down.";
             main: "Show the runs";
             main-clicked => { Nav.go(Screen.runs); }
         }

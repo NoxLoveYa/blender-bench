@@ -114,8 +114,8 @@ component Row inherits Control {
     accessible-role: button;
     name: (root.it.place != "" ? "Place " + root.it.place + (root.it.close ? ", too close to call" : "") + ". " : "")
         + root.it.name + ". " + (root.it.score != "" ? "Score " + root.it.score + ", quality " + root.it.quality + ". " : "")
-        + (Ranking.own.there ? "Yours " + root.it.own + ", wins " + root.it.wins + ". " : "")
-        + "Average time " + root.it.time + ", cost " + root.it.cost + ". " + root.it.builds;
+        + (Ranking.own.there && !root.it.out ? "Yours " + root.it.own + ", wins " + root.it.wins + ". " : "")
+        + (root.it.out ? "" : "Average time " + root.it.time + ", cost " + root.it.cost + ". ") + root.it.builds;
     height: Cols.row;
     border-radius: Tokens.radius-sheet;
     ring-offset: -2px;
@@ -141,7 +141,7 @@ component Row inherits Control {
             picture: root.it.picture;
             ground: root.it.ground;
             corners: root.background;
-            icon: Icons.clock;
+            icon: root.it.blank;
             tells: root.index == 0;
             sized(w, h) => { Ranking.sized(w, h); }
         }
@@ -153,6 +153,7 @@ component Row inherits Control {
             H3 {
                 min-width: 0px;
                 text: root.it.name;
+                color: root.it.out ? Tokens.soft : Tokens.ink;
                 overflow: elide;
                 accessible-role: none;
             }
@@ -164,12 +165,12 @@ component Row inherits Control {
                 accessible-role: none;
             }
 
-            if !Ranking.ranked: Label {
+            if root.it.score == "": Label {
                 text: root.it.builds;
                 accessible-role: none;
             }
 
-            if Ranking.ranked: VerticalLayout {
+            if root.it.score != "": VerticalLayout {
                 padding-top: 10px;
 
                 ScoreBar {
@@ -182,19 +183,19 @@ component Row inherits Control {
         if Ranking.ranked: H2 {
             width: Cols.score;
             horizontal-alignment: right;
-            text: root.it.score;
+            text: root.it.out ? "-" : root.it.score;
             accessible-role: none;
         }
 
         if Ranking.ranked: Cell {
             width: Cols.quality;
             text: root.it.quality;
-            line: root.it.failed;
+            line: root.it.missing;
         }
 
         if Ranking.own.there: Cell {
             width: Cols.own;
-            text: Ranking.ranked ? root.it.own : root.it.wins;
+            text: Ranking.ranked || root.it.wins == "" ? root.it.own : root.it.wins;
             line: Ranking.ranked ? root.it.wins : "";
         }
 
@@ -511,6 +512,7 @@ export component RankingScreen inherits PageScreen {
             height: self.preferred-height + 8px;
             vertical-alignment: bottom;
             text: (Ranking.ranked ? "Quality is the average of all results, and a failed build counts 0. Speed is measured against the fastest version. " : "")
+                + (Ranking.some-out ? "Builds that were left out do not count. " : "")
                 + (Ranking.own.there ? (Ranking.ranked ? "Yours" : "Wins") + " tells how many of its comparisons with other versions a version won in your ranking. " : "")
                 + "Time and cost count every build that ended, also those that failed. Costs are list prices."
                 + (Ranking.cost-unknown ? " Builds with an unknown cost are left out of the average." : "");
