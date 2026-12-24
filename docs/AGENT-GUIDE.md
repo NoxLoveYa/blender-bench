@@ -245,7 +245,7 @@ Read the notes only when the owner asks you to.
 | `show <id>` | everything of one | see below |
 | `wait <id> [--minutes n]` | waits until finished (reviews too), only the owner is awaited, standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]`, `reviews[]` |
 | `stop <id>` | stops it, returns when its processes are gone; works on a damaged one too. A `start`, `continue`, `again` or `review` called before it starts nothing, also one that has not got that far | summary; of a damaged one only `id`, `status` (`stopped`), `running` (false), `damaged` (what is wrong) |
-| `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash; a cut build goes on in its own session. Not a `lost` run, nor a review that used its 6 sessions | summary |
+| `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash; a cut build goes on in its own session. Not a `lost` run, nor a review that used its 6 sessions without three usable answers | summary |
 | `again <id> --run <run id>` | builds a `lost` or cut run anew, which spends one more session, then does what else is left. Only on the owner's word, and only while nothing works on the benchmark | summary, `spends[]` (the account that pays) |
 | `leave-out <id> --run <run id>` | ends a `lost` or cut run without paying for it again: it is `left-out`, for good, and counts for nothing. Spends and starts nothing. Only on the owner's word, and only while nothing works on the benchmark | summary |
 | `reviewers` | the reviewers to offer | `reviewers[]`: `model`, `title`, `account`, `effort`, `default`; `review_sessions`, `review_sessions_most` |
@@ -403,6 +403,8 @@ conclude. If a note names a result by a letter, `pass-<n>.json` in the review's 
 | A run `failed` | `reason` says why. `log.jsonl` and `stderr.log` in its `dir` say more; `work/` holds its scripts. |
 | A review `waiting` with a reason | A usage limit, sign-in or network problem (the other reviews of that program do not start either), a stop, a session that ended early, as after a refusal, or "The reviewer's answer does not fit". Only `continue` goes on with it: it keeps the passes done and tries every review that is not done and has sessions left. Asking for a new `review` does only the new one. The logs are in the review's `dir`. |
 | A review says "None of its 6 sessions is left" (also one that an older version started and did not finish) | `continue` does nothing for it. Tell the owner; ask for a new `review` only when they want one. |
+| A review `waiting`, "An answer that is paid for cannot be read" | Another program holds its log. `continue` later; no new session is bought for it. |
+| `review` fails: "No review of ... was started" | Nothing was kept, so `continue` pays for nothing of it. Ask again if the review is still wanted. |
 | `start` or `continue` fails: "it was stopped while it started" | Someone ran `stop` after it was called. `continue` only if it should run after all. |
 | "the background process ..." from `start` | The benchmark exists: `continue <id>`. `worker.log` in its `dir` may say why. |
 | "The folder with the cases and versions was not found" | Set `BLENDER_BENCH_ROOT` to the blender-bench checkout. |

@@ -23,7 +23,8 @@ experiments/<id>/                          not tracked
                      out/, work/ (what else the build left), shots/<view>.png, shots/turn/00.png to 35.png
   judgement.json         the owner's ranking and notes; judgement.lock: one write at a time
   reviews/review-<n>/review.json, work.txt, pass-<p>.json (run, letter, marks, note),
-                     pass-<p>.prompt.md, .log.jsonl, .stderr.log (pass-<p>-2.*, -3.* and on: its later sessions),
+                     pass-<p>.prompt.md, .letters.json, .log.jsonl, .stderr.log (pass-<p>-2.*, -3.* and on: its
+                     later sessions),
                      pass-<p>.damaged-<n>.json (a marks file that could not be used, kept)
 ```
 
@@ -50,16 +51,19 @@ one experiment, which runs a `Runner` to its end. It returns when the worker has
   old. An empty `stop`, of an older program, counts by the file's time.
 - **Nothing that a request asks for is changed before it is admitted.** Locks, in order: `starting` (the starter), then
   `lock` and `alive` (the worker), then `stop.lock`. Admission is the look at the stop with `starting` held, and by the
-  worker with `lock` held, after its checks (`admit` of `runner::start`). Only then are the recovery that a start does,
-  the removal of what `build_again` builds anew, and the letting go of a review's reason done. What a crash left
-  `building` is recovered before, whoever asks: it was paid for.
+  worker with `lock` held, after its checks and once it has claimed the request (`admit` of `runner::start`). Only then
+  are the recovery that a start does, the removal of what `build_again` builds anew, and the letting go of a review's
+  reason done. (`build_again` of a run that a crash left `building` can still be refused after that recovery.)
 - A review that is asked for is written with a reason ("Not started yet"), so no runner takes it up; admission removes
-  the reason. One that was refused waits for `start`. Its file is written for it only while `lock` is free.
-- The answer is a `start-*` note that the starter makes empty and the worker fills and renames to `*.answer`. After
-  60 s the starter deletes the note instead: the one who comes first wins. An answer that is there and cannot be read
-  for 5 s more is given up: then it is unknown whether it started. A worker works only once its answer is there
-  (`ready` of `runner::start`), so "did not start" means that nothing is spent. It also ends without work when its
-  starter is gone, or a later `stop` is there.
+  the reason. `review` looks at the stop before it writes it. One that is refused later is removed, and one that a
+  starter that died left is removed by the next start, so that no `continue` pays for it.
+- A session is started only after a look at `stop` under `stop.lock` (`Work::launch`), which `stop` holds to write it.
+- The answer is a `start-*` note that the starter makes empty. The worker claims it before it changes anything, by
+  renaming it to `*.claim`, then fills it and renames it to `*.answer`. After 60 s the starter deletes a note that is
+  not claimed: the one who comes first wins (both under `stop.lock`). A claimed one it waits for as long as the worker
+  lives. An answer that is there and cannot be read for 5 s more is given up: then it is unknown whether it started. A
+  worker works only once its answer is there (`ready` of `runner::start`), so "did not start" means that nothing is
+  spent. It also ends without work when its starter is gone, or a later `stop` is there.
 - `leave_out` starts nothing: with `starting` and `lock` held it writes the run `left-out`, then removes what its
   session left but the logs.
 
@@ -311,7 +315,8 @@ scores and no session.
   written, no further session starts.
 - **Blind** (`review/blind.rs`): a folder with random names like a build's, holding `reference/<view>`, the case's
   other pictures in `refs/` (all of the frozen case: a junction, symlink or other reparse point anywhere in `refs/`
-  refuses the case, at `case add`, at a start and before a pass), and `<letter>/` with the views and the turntable frames at yaw 40, 140, 220 and 320 that no
+  refuses the case, at `case add`, at a start and before a pass; `case add` also refuses a source file that is itself a
+  link, but not one in a linked folder), and `<letter>/` with the views and the turntable frames at yaw 40, 140, 220 and 320 that no
   view is within 10 degrees of. Letters and their order are random in each pass. The copies are numbered, so that no
   two source names fall on one file. Every picture is decoded and written
   anew as JPEG, because Blender puts the path of the .blend into its PNGs, and all pictures of a pass go into one
@@ -325,9 +330,14 @@ scores and no session.
 - An answer that does not fit (`review/answer.rs`) is asked for once again, then the review waits.
 - **`MOST_SESSIONS`, 6, over the whole life of a review.** `review.json` counts a session in `sessions` before it starts,
   and none starts when that cannot be written. One that halted and whose log shows no work of a model at all is given
-  back (`Part::unpaid`); in doubt it counts. At 6 the review is spent: nothing starts it again, and no worker is
-  started for it alone. Each session has log files of its own, and `cached` counts all. A `review.json` without the
+  back (`Part::unpaid`); in doubt it counts. At 6 the review is spent, unless a log still holds the answer of a missing
+  pass: nothing starts it again, and no worker is started for it alone. Each session has log files of its own, and `cached` counts all. A `review.json` without the
   count is of an older program, whose passes done again wrote over their logs: if it is not done, it counts as spent.
+- **A paid answer is not bought again.** Which run is behind which letter is written to `pass-<p>.letters.json`, beside
+  the log and never in the reviewer's folder, before the session starts. Before a pass gets a new session, a finished
+  one of it whose marks never got to `pass-<p>.json` gives them, also when all 6 are used. An answer that does not fit
+  loses its letters and is not read again. While a log cannot be read, the review waits. Sessions of an older program
+  have no letters.
 - A session that did not finish, as after a refusal or a full context, is not tried again. 30 minutes
   at most per session.
 - The ranking is a pure function (`figures::ranking`); its rules are in `docs/AGENT-GUIDE.md`, "What a score means".

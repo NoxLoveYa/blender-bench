@@ -14,7 +14,7 @@ use super::{STOPPED, Work};
 use crate::agent::{Records, Session};
 use crate::files::{at, copy_dir, entries, is_link, move_dir, patiently};
 use crate::freeze::{frames_dir, is_video, now};
-use crate::process::{Ended, Tree};
+use crate::process::Ended;
 use crate::providers::provider_of;
 use crate::result::Verdict;
 use crate::{Outcome, Provider, Result, Run, State, Version, agent, outside, places, prompt};
@@ -423,14 +423,11 @@ fn attempt(
     }
 
     // Preparing the folder can take long: a stop or a halt may have come since the place was taken.
-    if work.stopped() {
-        return Ok(Verdict::Halt(STOPPED.into()));
-    }
-    if work.halted(provider) {
-        return Ok(Verdict::Halt(String::new()));
-    }
+    let Some(tree) = work.launch(&mut command, provider)? else {
+        let reason = if work.stopped() { STOPPED } else { "" };
+        return Ok(Verdict::Halt(reason.into()));
+    };
     let program = provider.program();
-    let tree = Tree::spawn(&mut command).map_err(|e| format!("{program} did not start: {e}"))?;
     *how = How::Cut;
     if let Some(lead) = lead {
         lead.spawned();

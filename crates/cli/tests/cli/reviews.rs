@@ -1,5 +1,7 @@
 //! What a review spends and keeps.
 
+use std::os::windows::fs::OpenOptionsExt;
+
 use super::*;
 
 /// Run by `main.rs`.
@@ -28,7 +30,130 @@ pub const TESTS: &[(&str, fn())] = &[
         "a_review_asked_for_before_a_stop_never_runs",
         a_review_asked_for_before_a_stop_never_runs,
     ),
+    (
+        "a_stop_written_before_a_launch_prevents_the_review",
+        a_stop_written_before_a_launch_prevents_the_review,
+    ),
+    (
+        "a_review_that_was_not_admitted_is_never_paid_for",
+        a_review_that_was_not_admitted_is_never_paid_for,
+    ),
+    (
+        "a_finished_answer_is_used_without_a_new_session",
+        a_finished_answer_is_used_without_a_new_session,
+    ),
+    (
+        "a_log_that_cannot_be_read_buys_nothing",
+        a_log_that_cannot_be_read_buys_nothing,
+    ),
 ];
+
+fn review_folder(bench: &Bench, id: &str, review: &str) -> PathBuf {
+    let reviews = bench.root.join("experiments").join(id).join("reviews");
+    reviews.join(review)
+}
+
+/// Changes `review.json`, as a crash or an older run left it.
+fn rewrite(folder: &Path, change: impl FnOnce(&mut Value)) {
+    let file = folder.join("review.json");
+    let mut review: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    change(&mut review);
+    fs::write(&file, review.to_string()).unwrap();
+}
+
+fn a_stop_written_before_a_launch_prevents_the_review() {
+    let bench = Bench::new("stop-review-launch");
+    bench.hold();
+    let id = reviewed(&bench);
+    wait_until("build", || count(&bench.stub(), "build-") == 1);
+    let record = review_folder(&bench, &id, "review-1").join("review.json");
+    let counted = || -> Option<u64> {
+        let review: Value = serde_json::from_slice(&fs::read(&record).ok()?).ok()?;
+        review["sessions"].as_u64()
+    };
+    let folder = bench.root.join("experiments").join(&id);
+    control::stop_before_the_launch(&folder, || bench.release(), || counted() == Some(1));
+    assert_eq!(bench.run(&["wait", &id]).0, 3);
+    assert_eq!((sessions(&bench), counted()), (0, Some(0)));
+    bench.ok(&["continue", &id]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert_eq!(sessions(&bench), 3);
+}
+
+fn a_review_that_was_not_admitted_is_never_paid_for() {
+    let bench = Bench::new("unadmitted");
+    let id = reviewed(&bench);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    control::stopped_on_the_way(&bench, &id, &["review", &id, "--by", "test"]);
+    assert_eq!(review_states(&bench, &id), ["done"]);
+
+    // As a starter that died before its request was admitted left one.
+    let left = review_folder(&bench, &id, "review-2");
+    fs::create_dir(&left).unwrap();
+    let first = review_folder(&bench, &id, "review-1").join("review.json");
+    fs::copy(first, left.join("review.json")).unwrap();
+    rewrite(&left, |review| {
+        review["state"] = "waiting".into();
+        review["reason"] = "Not started yet".into();
+        (review["passes"], review["sessions"]) = (0.into(), 0.into());
+    });
+    bench.ok(&["continue", &id]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert_eq!(review_states(&bench, &id), ["done"]);
+    assert_eq!(sessions(&bench), 3);
+}
+
+/// A review of one build as a crash before the file of its second pass left it; gives that file's bytes.
+fn lose_the_second_pass(folder: &Path, sessions: u32) -> Vec<u8> {
+    let file = folder.join("pass-2.json");
+    let marks = fs::read(&file).unwrap();
+    fs::remove_file(file).unwrap();
+    rewrite(folder, |review| {
+        review["state"] = "reviewing".into();
+        (review["passes"], review["sessions"]) = (1.into(), sessions.into());
+    });
+    marks
+}
+
+fn a_finished_answer_is_used_without_a_new_session() {
+    let bench = Bench::new("kept-answer");
+    let id = reviewed(&bench);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    let folder = review_folder(&bench, &id, "review-1");
+    // With no session left to buy one.
+    let marks = lose_the_second_pass(&folder, 6);
+    bench.ok(&["continue", &id]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert_eq!(review_states(&bench, &id), ["done"]);
+    assert_eq!(fs::read(folder.join("pass-2.json")).unwrap(), marks);
+    assert_eq!(sessions(&bench), 3);
+}
+
+fn a_log_that_cannot_be_read_buys_nothing() {
+    let bench = Bench::new("locked-log");
+    let id = reviewed(&bench);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    let folder = review_folder(&bench, &id, "review-1");
+    lose_the_second_pass(&folder, 3);
+    // Shared with no one, as a virus scanner can hold it.
+    let held = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(folder.join("pass-2.log.jsonl"))
+        .unwrap();
+    bench.ok(&["continue", &id]);
+    let (code, said) = bench.run(&["wait", &id]);
+    assert_eq!(code, 3, "{said}");
+    assert!(
+        said["reason"].as_str().unwrap().contains("cannot be read"),
+        "{said}"
+    );
+    assert_eq!(sessions(&bench), 3);
+    drop(held);
+    bench.ok(&["continue", &id]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert_eq!(sessions(&bench), 3);
+}
 
 /// A benchmark of one build with a review.
 fn reviewed(bench: &Bench) -> String {
@@ -98,7 +223,11 @@ fn a_pass_on_disk_is_not_paid_for_again() {
 
     bench.ok(&["continue", &id]);
     assert_eq!(bench.run(&["wait", &id]).0, 0);
-    assert_eq!(sessions(&bench), 5, "the first pass again, and the third");
+    assert_eq!(
+        sessions(&bench),
+        4,
+        "the third only: the first is in its log"
+    );
     assert_eq!(fs::read(folder.join("pass-2.json")).unwrap(), second);
     assert_eq!(
         fs::read_to_string(folder.join("pass-1.damaged-1.json")).unwrap(),
@@ -263,7 +392,7 @@ fn a_review_asked_for_before_a_stop_never_runs() {
         .unwrap_err();
     assert!(error.contains("stopped"), "{error}");
     fs::remove_file(&hold).unwrap();
-    assert_eq!(bench.run(&["wait", &id]).0, 3);
-    assert_eq!(review_states(&bench, &id), ["done", "done", "waiting"]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    assert_eq!(review_states(&bench, &id), ["done", "done"]);
     assert_eq!(sessions(&bench), 6);
 }
