@@ -6,6 +6,7 @@ mod art;
 mod jobs;
 mod pictures;
 pub mod preferences;
+mod reviews;
 mod screens;
 pub mod source;
 mod watch;

@@ -1,10 +1,11 @@
 //! One module per screen: it writes the global of its screen and does what the screen calls.
 
-pub mod averages;
 pub mod compare;
 pub mod home;
 pub mod menu;
 pub mod new;
+pub mod ranking;
+pub mod review;
 pub mod runs;
 pub mod version;
 

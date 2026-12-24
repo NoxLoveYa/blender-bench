@@ -59,7 +59,7 @@ fn open(
     };
     let app = App::new(window, source, now);
     window.set_name(NAME.into());
-    preferences::connect(&app, window, theme_file(args.demo));
+    preferences::connect(&app, window, shared_folder(args.demo));
     connect_autostart(&app, window, args)?;
     let demo = args.demo;
     app.on_new_window(move |args| {
@@ -138,14 +138,10 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The demo has a theme of its own, so that its windows share one too.
-fn theme_file(demo: bool) -> Option<PathBuf> {
+/// Where all windows keep what they share. The demo has one of its own.
+fn shared_folder(demo: bool) -> Option<PathBuf> {
     let folder = if demo { DEMO_ID } else { ID };
-    Some(
-        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-            .join(folder)
-            .join("theme.txt"),
-    )
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(folder))
 }
 
 /// Windows keeps it.

@@ -7,14 +7,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bench::{Case, Experiment, NewExperiment, Version};
+use bench::{Case, Experiment, NewExperiment, Reviewer, Version};
 use nuk::Kit;
 use slint::{ComponentHandle as _, Timer, TimerMode};
 
 use crate::args::Args;
 use crate::jobs::{Done, Jobs, Tasks};
 use crate::pictures::{Cache, Loaded, Shown, Want};
-use crate::screens::{averages, compare, home, menu, new, runs, version};
+use crate::preferences::LastReviewer;
+use crate::reviews;
+use crate::screens::{compare, home, menu, new, ranking, review, runs, version};
 use crate::source::Source;
 use crate::ui::{Answer, Benchmark, Home, MainWindow, Nav, Question, Screen, Shell};
 use crate::watch::{News, Watch};
@@ -98,6 +100,9 @@ struct Inner {
     version: version::State,
     runs: runs::State,
     compare: compare::State,
+    ranking: ranking::State,
+    review: review::State,
+    last_reviewer: LastReviewer,
     menu: menu::State,
 }
 
@@ -130,6 +135,9 @@ impl App {
             version: version::State::default(),
             runs: runs::State::default(),
             compare: compare::State::default(),
+            ranking: ranking::State::default(),
+            review: review::State::default(),
+            last_reviewer: LastReviewer::default(),
             menu: menu::State::default(),
         }));
         CURRENT.set(Some(app.clone()));
@@ -139,6 +147,8 @@ impl App {
         version::connect(&app);
         runs::connect(&app);
         compare::connect(&app);
+        ranking::connect(&app);
+        review::connect(&app);
         menu::connect(&app);
         app.refresh();
         let this = app.clone();
@@ -228,6 +238,18 @@ impl App {
         &self.0.compare
     }
 
+    pub fn ranking(&self) -> &ranking::State {
+        &self.0.ranking
+    }
+
+    pub fn review(&self) -> &review::State {
+        &self.0.review
+    }
+
+    pub fn last_reviewer(&self) -> &LastReviewer {
+        &self.0.last_reviewer
+    }
+
     pub fn menu(&self) -> &menu::State {
         &self.0.menu
     }
@@ -307,6 +329,12 @@ impl App {
             Screen::Runs if self.data(|d| d.open.as_deref().is_some_and(|id| d.is_running(id))) => {
                 runs::draw(self);
             }
+            // So does that of a review.
+            Screen::Ranking
+                if self.data(|d| d.open.as_deref().is_some_and(|id| d.is_running(id))) =>
+            {
+                ranking::draw(self);
+            }
             // "5 min ago"
             Screen::Home if seconds.is_multiple_of(60) => home::draw(self),
             _ => {}
@@ -366,7 +394,7 @@ impl App {
         self.window().global::<crate::ui::Details>().set_open(false);
         if matches!(
             self.screen(),
-            Screen::Compare | Screen::Runs | Screen::Averages
+            Screen::Compare | Screen::Runs | Screen::Ranking
         ) {
             self.go(Screen::Home);
             self.kit()
@@ -427,8 +455,10 @@ impl App {
             Screen::New => new::draw_cases(self),
             Screen::Compare => compare::draw_tiles(self),
             Screen::Runs => runs::draw(self),
+            Screen::Ranking => ranking::draw(self),
             _ => {}
         }
+        runs::redraw_details(self);
     }
 
     // ---- Screens ----
@@ -465,6 +495,7 @@ impl App {
             self.0.data.borrow_mut().open = Some(id.to_owned());
             compare::opened(self);
             runs::opened(self);
+            ranking::opened(self);
         }
         self.go(screen);
     }
@@ -509,7 +540,7 @@ impl App {
     /// Another window with what this one shows.
     pub fn open_this_in_a_window(&self) {
         let screen = self.screen();
-        let shows_one = matches!(screen, Screen::Compare | Screen::Runs | Screen::Averages);
+        let shows_one = matches!(screen, Screen::Compare | Screen::Runs | Screen::Ranking);
         let open = self.data(|d| d.open.clone()).filter(|_| shows_one);
         self.open_window(open, shows_one.then_some(screen));
     }
@@ -528,7 +559,7 @@ impl App {
             Screen::New => new::draw(self),
             Screen::Compare => compare::draw(self),
             Screen::Runs => runs::redraw(self),
-            Screen::Averages => averages::draw(self),
+            Screen::Ranking => ranking::redraw(self),
             Screen::Settings => {}
         }
     }
@@ -540,13 +571,13 @@ impl App {
             let Some(experiment) = data.opened() else {
                 return;
             };
-            let counts = Counts::of(experiment);
             let running = data.is_running(&experiment.id);
             benchmark.set_title(experiment.title.as_str().into());
             benchmark.set_sub(words::benchmark_line(experiment, running).into());
             benchmark.set_running(running);
             benchmark.set_changing(data.changing.contains(&experiment.id));
-            benchmark.set_unfinished(!counts.is_finished());
+            benchmark.set_unfinished(reviews::is_unfinished(experiment));
+            benchmark.set_reviewed(reviews::newest(experiment).is_some());
         });
     }
 
@@ -572,8 +603,21 @@ impl App {
         self.change(id, |source, id| source.stop(id));
     }
 
+    /// Of the open benchmark, and shows how it goes.
+    pub fn ask_for_review(&self, reviewer: Reviewer) {
+        let Some(id) = self.data(|d| d.open.clone()) else {
+            return;
+        };
+        self.go(Screen::Ranking);
+        self.change(id, move |source, id| source.review(id, &reviewer).map(drop));
+    }
+
     /// Its button rests until the window shows what came of it.
-    fn change(&self, id: String, change: fn(&dyn Source, &str) -> bench::Result<()>) {
+    fn change(
+        &self,
+        id: String,
+        change: impl FnOnce(&dyn Source, &str) -> bench::Result<()> + Send + 'static,
+    ) {
         self.0.data.borrow_mut().changing.push(id.clone());
         self.draw_benchmark();
         self.work(

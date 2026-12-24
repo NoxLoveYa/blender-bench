@@ -100,7 +100,14 @@ component Row inherits HorizontalLayout {
             }
         }
 
-        Progress { value: root.item.share; }
+        if root.item.outcome == "": Progress { value: root.item.share; }
+
+        if root.item.outcome != "": Words {
+            min-width: 0px;
+            text: root.item.outcome;
+            overflow: elide;
+            accessible-role: none;
+        }
 
         Label {
             text: root.item.progress;
@@ -163,7 +170,7 @@ export component HomeScreen inherits PageScreen {
                 for row[i] in Home.rows: line := ListRow {
                     index: i;
                     look: list.look;
-                    name: row.title + (row.by != "" ? " " + row.by : "") + ". " + (row.case != "" ? row.case + ". " : "") + row.versions + ". " + row.state + ". " + row.progress;
+                    name: row.title + (row.by != "" ? " " + row.by : "") + ". " + (row.case != "" ? row.case + ". " : "") + row.versions + ". " + row.state + ". " + (row.outcome != "" ? row.outcome + ". " : "") + row.progress;
                     // A click opens it: none is chosen here.
                     chosen: false;
 

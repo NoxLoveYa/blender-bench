@@ -1,0 +1,90 @@
+import { Dialog, Ground, Icon, Icons, Label, SettingRow, Tokens } from "@nuk/nuk.slint";
+import { NewReview, ReviewerChoice } from "state.slint";
+import { Picker } from "version.slint";
+
+// A calm line about something to keep in mind.
+export component Hint inherits HorizontalLayout {
+    in property <string> text;
+
+    spacing: 7px;
+
+    VerticalLayout {
+        alignment: start;
+        padding-top: 1px;
+
+        Icon {
+            size: 15px;
+            glyph: Icons.info;
+            tint: Tokens.soft;
+        }
+    }
+
+    Label {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        text: root.text;
+        wrap: word-wrap;
+    }
+}
+
+// Who reviews, with what effort, and what that takes.
+export component ReviewerRows inherits VerticalLayout {
+    in property <ReviewerChoice> choice;
+    in property <Ground> on;
+    callback model-picked(int);
+    callback effort-picked(int);
+
+    SettingRow {
+        title: "Reviewer";
+        text: "Scores every result, blind.";
+
+        Picker {
+            on: root.on;
+            text: root.choice.model;
+            rows: root.choice.models;
+            picked(i) => { root.model-picked(i); }
+        }
+
+        if !root.choice.off: Picker {
+            on: root.on;
+            text: root.choice.effort;
+            rows: root.choice.efforts;
+            picked(i) => { root.effort-picked(i); }
+        }
+    }
+
+    Label {
+        // What stands under it keeps its place when the words change.
+        min-height: 36px;
+        vertical-alignment: top;
+        text: root.choice.line;
+        wrap: word-wrap;
+    }
+
+    if root.choice.favour != "": Hint {
+        padding-top: 8px;
+        text: root.choice.favour;
+    }
+}
+
+// Asks for a review of the open benchmark.
+export component ReviewDialog inherits Dialog {
+    open: NewReview.open;
+    title: "Review the results";
+    text: "A Claude model looks at the pictures of every result and scores them. The versions are then ranked by quality and time.";
+    main: "Start the review";
+    wide: true;
+    accepted => { NewReview.started(); }
+    cancelled => { NewReview.cancelled(); }
+
+    VerticalLayout {
+        padding-top: 14px;
+
+        ReviewerRows {
+            on: Ground.pop;
+            choice: NewReview.choice;
+            model-picked(i) => { NewReview.model-picked(i); }
+            effort-picked(i) => { NewReview.effort-picked(i); }
+        }
+    }
+}

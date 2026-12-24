@@ -29,7 +29,8 @@ component Result inherits Rectangle {
         height: 24px;
 
         name := Words {
-            width: 100%;
+            x: 0px;
+            width: parent.width - (quality.text == "" ? 0px : quality.preferred-width + 12px);
             height: 100%;
             text: root.tile.name;
             font-weight: Tokens.weight-title;
@@ -38,6 +39,14 @@ component Result inherits Rectangle {
 
         if name.preferred-width > name.width + 0.5px: Tooltip {
             TipCard { text: root.tile.name; }
+        }
+
+        quality := Words {
+            x: parent.width - self.width;
+            width: self.preferred-width;
+            height: 100%;
+            text: root.tile.quality;
+            font-weight: Tokens.weight-strong;
         }
     }
 

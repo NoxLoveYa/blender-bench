@@ -3,14 +3,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use bench::figures::Counts;
 use bench::{
-    Case, Checks, Experiment, NewExperiment, Outcome, Result, Run, SkillCommit, Skills, State,
-    Version, View,
+    Case, Checks, Experiment, NewExperiment, Outcome, Result, ReviewState, Reviewer, Run,
+    SkillCommit, Skills, State, Version, View,
 };
 use image::RgbaImage;
 
 use super::Source;
 use crate::art::{self, Look, Thing};
+
+mod reviews;
 
 /// The grey behind the real pictures, and the paper of a reference.
 const GREY: [f32; 3] = [0.486; 3];
@@ -304,12 +307,97 @@ impl Demo {
             ],
         );
         of_tuner.by = "skills-tuner".into();
+
+        let mut reviewing = experiment(
+            "8-crate",
+            "A small model on the crate",
+            now - 9000,
+            &crate_case,
+            &[opus, haiku],
+            vec![
+                vec![done(884.0, 1.97, 3310), done(912.0, 2.04, 3522)],
+                vec![done(402.0, 0.12, 1388), done(436.0, 0.13, 1467)],
+            ],
+        );
+        let mut review = reviews::asked(&reviewing, Reviewer::default());
+        review.state = ReviewState::Reviewing;
+        review.started = Some(now - 252);
+        review.passes = 1;
+        reviewing.reviews.push(review);
+
+        // Two reviewers that do not agree on the second place.
+        let mut reviewed = experiment(
+            "6-crate",
+            "Which model builds the best crate?",
+            now - 2 * 86_400,
+            &crate_case,
+            &[opus, sonnet, alone],
+            vec![
+                vec![
+                    done(872.0, 1.94, 3264),
+                    done(941.0, 2.12, 3890),
+                    done(903.0, 2.01, 3518),
+                ],
+                vec![
+                    done(604.0, 0.71, 2048),
+                    done(655.0, 0.78, 2416),
+                    done(618.0, 0.73, 2210),
+                ],
+                vec![
+                    done(1310.0, 2.88, 11_840),
+                    done(1187.0, 2.54, 9612),
+                    done(1264.0, 2.67, 10_428),
+                ],
+            ],
+        );
+        for (i, of) in reviews::of_crates().into_iter().enumerate() {
+            let started = now - 86_400 * (2 - i as u64) + 21_600;
+            let review = reviews::finished(&reviewed, of, started);
+            reviewed.reviews.push(review);
+        }
+
+        let mut tie = experiment(
+            "7-stool",
+            "Opus or Sonnet for the stool?",
+            now - 3 * 86_400,
+            &stool,
+            &[opus, sonnet, haiku],
+            vec![
+                vec![
+                    done(664.0, 1.44, 1820),
+                    done(702.0, 1.52, 1880),
+                    done(690.0, 1.49, 1764),
+                ],
+                vec![
+                    done(571.0, 0.66, 1688),
+                    done(588.0, 0.69, 1712),
+                    done(560.0, 0.64, 1650),
+                ],
+                vec![
+                    done(312.0, 0.09, 940),
+                    done(322.0, 0.09, 956),
+                    ended(
+                        State::Failed,
+                        "The file could not be opened. out/model.glb is broken.",
+                        296.0,
+                        0.08,
+                    ),
+                ],
+            ],
+        );
+        let review = reviews::finished(&tie, reviews::of_stools(), now - 3 * 86_400 + 5400);
+        tie.reviews.push(review);
+
         Self {
             state: Mutex::new(Data {
                 cases: vec![crate_case, stool],
                 versions,
-                experiments: vec![of_agent, of_tuner, running, stopped, finished],
-                running: ["5-crate", "4-stool", "3-crate"].map(String::from).to_vec(),
+                experiments: vec![
+                    of_agent, of_tuner, running, reviewing, stopped, reviewed, tie, finished,
+                ],
+                running: ["5-crate", "4-stool", "3-crate", "8-crate"]
+                    .map(String::from)
+                    .to_vec(),
                 changes: 0,
                 now,
             }),
@@ -321,6 +409,21 @@ impl Demo {
         let demo = Self::new(now);
         demo.state().experiments.clear();
         demo.state().running.clear();
+        demo
+    }
+
+    /// The review of "8-crate" came to the usage limit.
+    pub fn halted(now: u64) -> Self {
+        let demo = Self::new(now);
+        let mut state = demo.state();
+        state.running.retain(|r| r != "8-crate");
+        for review in state.experiments.iter_mut().flat_map(|e| &mut e.reviews) {
+            if review.state == ReviewState::Reviewing {
+                review.state = ReviewState::Waiting;
+                review.reason = LIMIT.into();
+            }
+        }
+        drop(state);
         demo
     }
 
@@ -377,7 +480,7 @@ impl Source for Demo {
         Ok(state.experiments.iter().map(|e| e.id.clone()).collect())
     }
 
-    /// They change only by `start` and `stop`, which count.
+    /// They change only by `start`, `stop` and `review`, which count.
     fn mark(&self, _id: &str) -> u64 {
         self.state().changes
     }
@@ -404,16 +507,27 @@ impl Source for Demo {
         let outcomes = vec![vec![waiting(""); new.repeats as usize]; versions.len()];
         let mut made = experiment(&id, &new.title, state.now, case, &versions, outcomes);
         made.parallel = new.parallel;
+        if let Some(reviewer) = &new.review {
+            made.reviews.push(reviews::asked(&made, reviewer.clone()));
+        }
         state.experiments.insert(0, made);
         Ok(id)
     }
 
-    /// Its next builds seem to begin, and stay so.
+    /// Its next builds seem to begin, or its review, and stay so.
     fn start(&self, id: &str) -> Result<()> {
         let mut state = self.state();
         state.changes += 1;
         let started = Some(state.now);
         if let Some(experiment) = state.experiments.iter_mut().find(|e| e.id == id) {
+            if Counts::of(experiment).is_finished() {
+                let mut reviews = experiment.reviews.iter_mut();
+                if let Some(review) = reviews.find(|r| r.state == ReviewState::Waiting) {
+                    review.state = ReviewState::Reviewing;
+                    review.reason = String::new();
+                    review.started = started;
+                }
+            }
             let waiting = experiment
                 .runs
                 .iter_mut()
@@ -433,10 +547,29 @@ impl Source for Demo {
         Ok(())
     }
 
+    fn review(&self, id: &str, reviewer: &Reviewer) -> Result<String> {
+        let mut state = self.state();
+        let mut experiments = state.experiments.iter_mut();
+        let experiment = experiments.find(|e| e.id == id).ok_or("It is not there.")?;
+        let review = reviews::asked(experiment, reviewer.clone());
+        let made = review.id.clone();
+        experiment.reviews.push(review);
+        drop(state);
+        self.start(id)?;
+        Ok(made)
+    }
+
     fn stop(&self, id: &str) -> Result<()> {
         let mut state = self.state();
         state.changes += 1;
         state.running.retain(|r| r != id);
+        let mut experiments = state.experiments.iter_mut().filter(|e| e.id == id);
+        for review in experiments.by_ref().flat_map(|e| &mut e.reviews) {
+            if review.state == ReviewState::Reviewing {
+                review.state = ReviewState::Waiting;
+                review.reason = "Stopped".into();
+            }
+        }
         let runs = state
             .experiments
             .iter_mut()

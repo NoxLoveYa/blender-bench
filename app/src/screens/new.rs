@@ -6,9 +6,10 @@ use std::rc::Rc;
 use bench::NewExperiment;
 use slint::{ComponentHandle as _, ModelRc, VecModel};
 
-use super::{first_reference, update};
+use super::{first_reference, review, update};
 use crate::App;
 use crate::pictures::Want;
+use crate::preferences::Reviewing;
 use crate::ui::{CaseItem, New, Screen, VersionItem};
 use crate::words;
 use bench::figures::longest_minutes;
@@ -31,6 +32,7 @@ struct Form {
     parallel: u32,
     /// Until the user writes one, it follows the choices.
     title: Option<String>,
+    review: Reviewing,
 }
 
 impl Default for Form {
@@ -41,6 +43,7 @@ impl Default for Form {
             repeats: 3,
             parallel: 2,
             title: None,
+            review: Reviewing::default(),
         }
     }
 }
@@ -74,6 +77,16 @@ pub fn connect(app: &App) {
     let this = app.clone();
     new.on_title_edited(move |title| change(&this, |form| form.title = Some(title.into())));
     let this = app.clone();
+    new.on_reviewer_picked(move |i| {
+        change(&this, |form| review::pick_model(&mut form.review, i));
+        review::remember(&this, this.form().form.borrow().review.clone());
+    });
+    let this = app.clone();
+    new.on_reviewer_effort_picked(move |i| {
+        change(&this, |form| review::pick_effort(&mut form.review, i));
+        review::remember(&this, this.form().form.borrow().review.clone());
+    });
+    let this = app.clone();
     new.on_started(move || start(&this));
     let this = app.clone();
     new.on_folder_asked(move || this.open_cases_folder());
@@ -91,8 +104,10 @@ fn change(app: &App, change: impl FnOnce(&mut Form)) {
     draw(app);
 }
 
-/// The choices of the last visit stay; the lists are read again, for a case that was added since.
+/// The choices of the last visit stay; the lists are read again, for a case that was added since. The reviewer is the
+/// one chosen last in any window.
 pub fn entered(app: &App) {
+    app.form().form.borrow_mut().review = app.last_reviewer().get();
     app.read_choices(None);
 }
 
@@ -146,6 +161,15 @@ pub fn draw(app: &App) {
         data.versions.iter().map(item).collect()
     });
     update(&app.form().versions, versions);
+
+    new.set_review(app.data(|data| {
+        let chosen = data.versions.iter();
+        let chosen: Vec<_> = chosen
+            .filter(|v| form.versions.contains(&v.id))
+            .cloned()
+            .collect();
+        review::choice(&form.review, &chosen, true)
+    }));
 
     let (at, minutes) = app.data(|data| {
         let at = data.cases.iter().position(|c| c.id == form.case);
@@ -246,7 +270,7 @@ fn start(app: &App) {
             repeats: form.repeats,
             parallel: form.parallel,
             by: String::new(),
-            review: None,
+            review: (!form.review.off).then(|| form.review.reviewer.clone()),
         }
     };
     app.form().starting.set(true);

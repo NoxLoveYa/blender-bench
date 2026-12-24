@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use bench::{Case, Experiment, NewExperiment, Result, SkillCommit, Store, Version};
+use bench::{Case, Experiment, NewExperiment, Result, Reviewer, SkillCommit, Store, Version};
 use image::{ImageReader, RgbaImage};
 
 use super::Source;
@@ -83,7 +83,7 @@ impl Source for Disk {
             .collect())
     }
 
-    /// Each outcome is written as a new file, so its time and size tell.
+    /// Each outcome and review is written as a new file, so its time and size tell.
     fn mark(&self, id: &str) -> u64 {
         let Ok(folder) = self.experiments_dir().map(|all| all.join(id)) else {
             return 0;
@@ -95,12 +95,11 @@ impl Source for Disk {
             (file, file_mark).hash(&mut hash);
         };
         add(folder.join("experiment.json"));
-        for run in fs::read_dir(folder.join("runs"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            add(run.path().join("outcome.json"));
+        for (all, file) in [("runs", "outcome.json"), ("reviews", "review.json")] {
+            let entries = fs::read_dir(folder.join(all)).into_iter().flatten();
+            for entry in entries.flatten() {
+                add(entry.path().join(file));
+            }
         }
         hash.finish()
     }
@@ -115,6 +114,10 @@ impl Source for Disk {
 
     fn start(&self, id: &str) -> Result<()> {
         self.store()?.start(id)
+    }
+
+    fn review(&self, id: &str, reviewer: &Reviewer) -> Result<String> {
+        self.store()?.review(id, reviewer, "")
     }
 
     fn stop(&self, id: &str) -> Result<()> {

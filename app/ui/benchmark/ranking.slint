@@ -1,0 +1,453 @@
+import {
+    Button, ButtonKind, Control, Curve, H2, H3, Icon, Icons, Label, MenuButton, PageBody, PageScreen, Progress, Slider, Soft, Tokens, Words
+} from "@nuk/nuk.slint";
+import { Benchmark, NewReview, RankRow, Ranking, ReviewNow } from "../state.slint";
+import { Hint } from "../reviewer.slint";
+import { Shot } from "../shot.slint";
+import { BenchmarkHead } from "head.slint";
+
+// The columns, the same for the names over them and for every version.
+global Cols {
+    out property <length> pad: Tokens.narrow ? 14px : 20px;
+    out property <length> gap: Tokens.narrow ? 14px : 24px;
+    out property <length> place: Tokens.narrow ? 22px : 28px;
+    out property <length> picture: Tokens.narrow ? 88px : 112px;
+    out property <length> score: 56px;
+    out property <length> quality: 60px;
+    out property <length> time: Tokens.narrow ? 100px : 176px;
+    out property <length> cost: 52px;
+    out property <length> triangles: 66px;
+    out property <length> row: 104px;
+    out property <length> step: 112px;
+}
+
+component Cell inherits VerticalLayout {
+    in property <string> text;
+    in property <string> line;
+
+    alignment: center;
+
+    Words {
+        horizontal-alignment: right;
+        text: root.text;
+        font-weight: Tokens.weight-strong;
+        accessible-role: none;
+    }
+
+    if root.line != "": Label {
+        horizontal-alignment: right;
+        text: root.line;
+        accessible-role: none;
+    }
+}
+
+component Names inherits HorizontalLayout {
+    height: 32px;
+    padding-left: Cols.pad;
+    padding-right: Cols.pad;
+    spacing: Cols.gap;
+
+    if Ranking.ranked: Rectangle { width: Cols.place; }
+
+    Label {
+        horizontal-stretch: 1;
+        text: "Version";
+    }
+
+    if Ranking.ranked: Label { width: Cols.score; horizontal-alignment: right; text: "Score"; }
+
+    if Ranking.ranked: Label { width: Cols.quality; horizontal-alignment: right; text: "Quality"; }
+
+    Label { width: Cols.time; horizontal-alignment: right; text: "Average time"; }
+
+    Label { width: Cols.cost; horizontal-alignment: right; text: "Cost"; }
+
+    if !Tokens.narrow: Label { width: Cols.triangles; horizontal-alignment: right; text: "Triangles"; }
+
+    Rectangle { width: 18px; }
+}
+
+// The colours of the two parts of a score.
+global Bar {
+    out property <brush> quality: Tokens.ink;
+    out property <brush> speed: Tokens.soft.with-alpha(0.6);
+}
+
+component Dot inherits Rectangle {
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+}
+
+// The score as a line: what quality gives, then what speed gives.
+component ScoreBar inherits Rectangle {
+    in property <float> by-quality;
+    in property <float> by-speed;
+
+    height: 6px;
+    border-radius: 3px;
+    background: Tokens.tone-2;
+    clip: true;
+
+    Rectangle {
+        x: 0px;
+        width: root.by-quality * parent.width;
+        background: Bar.quality;
+    }
+
+    Rectangle {
+        x: root.by-quality * parent.width + 2px;
+        width: max(0px, root.by-speed * parent.width - 2px);
+        background: Bar.speed;
+    }
+}
+
+component Row inherits Control {
+    in property <RankRow> it;
+    in property <int> index;
+
+    property <bool> filled: root.it.leads || !Ranking.ranked;
+
+    accessible-role: button;
+    name: (root.it.place != "" ? "Place " + root.it.place + (root.it.close ? ", too close to call" : "") + ". " : "")
+        + root.it.name + ". " + (root.it.score != "" ? "Score " + root.it.score + ", quality " + root.it.quality + ". " : "")
+        + "Average time " + root.it.time + ", cost " + root.it.cost + ". " + root.it.builds;
+    height: Cols.row;
+    border-radius: Tokens.radius-sheet;
+    ring-offset: -2px;
+    background: root.hover ? Tokens.tone : root.filled ? Tokens.sheet : Tokens.page;
+    animate background { duration: Tokens.dur-fast; easing: Curve.ease-out; }
+
+    HorizontalLayout {
+        padding-left: Cols.pad;
+        padding-right: Cols.pad;
+        spacing: Cols.gap;
+
+        if Ranking.ranked: H2 {
+            width: Cols.place;
+            text: root.it.place;
+            color: root.it.leads ? Tokens.ink : Tokens.soft;
+            accessible-role: none;
+        }
+
+        Shot {
+            cross-axis-self-alignment: center;
+            width: Cols.picture;
+            height: 80px;
+            picture: root.it.picture;
+            ground: root.it.ground;
+            corners: root.background;
+            icon: Icons.clock;
+            tells: root.index == 0;
+            sized(w, h) => { Ranking.sized(w, h); }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+
+            H3 {
+                min-width: 0px;
+                text: root.it.name;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            Label {
+                min-width: 0px;
+                text: root.it.line;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            if !Ranking.ranked: Label {
+                text: root.it.builds;
+                accessible-role: none;
+            }
+
+            if Ranking.ranked: VerticalLayout {
+                padding-top: 10px;
+
+                ScoreBar {
+                    by-quality: root.it.by-quality;
+                    by-speed: root.it.by-speed;
+                }
+            }
+        }
+
+        if Ranking.ranked: H2 {
+            width: Cols.score;
+            horizontal-alignment: right;
+            text: root.it.score;
+            accessible-role: none;
+        }
+
+        if Ranking.ranked: Cell {
+            width: Cols.quality;
+            text: root.it.quality;
+            line: root.it.failed;
+        }
+
+        Cell {
+            width: Cols.time;
+            text: root.it.time;
+            line: Tokens.narrow ? "" : root.it.range;
+        }
+
+        Cell {
+            width: Cols.cost;
+            text: root.it.cost;
+        }
+
+        if !Tokens.narrow: Cell {
+            width: Cols.triangles;
+            text: root.it.triangles;
+        }
+
+        Icon {
+            cross-axis-self-alignment: center;
+            glyph: Icons.chevron-right;
+            tint: root.hover ? Tokens.ink : Tokens.soft;
+        }
+    }
+}
+
+// The review that is not there yet: an invitation, how it goes, or why it does not go on.
+component Now inherits Rectangle {
+    in property <ReviewNow> now;
+
+    border-radius: Tokens.radius-sheet;
+    background: Tokens.sheet;
+
+    HorizontalLayout {
+        padding: root.now.invites ? 28px : 20px;
+        padding-left: 24px;
+        padding-right: 24px;
+        spacing: 32px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+
+            HorizontalLayout {
+                spacing: 9px;
+
+                if root.now.icon != "": Icon {
+                    cross-axis-self-alignment: center;
+                    glyph: root.now.icon;
+                    tint: Tokens.ink;
+                }
+
+                if root.now.icon == "": H2 {
+                    horizontal-stretch: 1;
+                    text: root.now.title;
+                }
+
+                if root.now.icon != "": H3 {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: root.now.title;
+                    overflow: elide;
+                    accessible-live-region: AccessibleLiveness.polite;
+                }
+            }
+
+            Soft {
+                max-width: 640px;
+                text: root.now.text;
+                wrap: word-wrap;
+                accessible-live-region: AccessibleLiveness.polite;
+            }
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        if root.now.live: VerticalLayout {
+            width: Tokens.narrow ? 200px : 280px;
+            alignment: center;
+
+            Progress {
+                value: root.now.share;
+                label: root.now.pass;
+                text: root.now.time;
+            }
+        }
+
+        if root.now.action != "": VerticalLayout {
+            alignment: center;
+
+            Button {
+                text: root.now.action;
+                kind: root.now.invites ? ButtonKind.main : ButtonKind.plain;
+                enabled: !Benchmark.changing;
+                clicked => { NewReview.asked(); }
+            }
+        }
+    }
+}
+
+// Who is best, by whom, and what counts.
+component Verdict inherits HorizontalLayout {
+    // With the line about the reviewer or without: the versions keep their place when another review is chosen.
+    height: Tokens.narrow ? 142px : 126px;
+    spacing: 48px;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: start;
+
+        H2 {
+            height: 32px;
+            min-width: 0px;
+            text: Ranking.verdict;
+            overflow: elide;
+            accessible-live-region: AccessibleLiveness.polite;
+        }
+
+        // As high for one line as for two: the slider changes the words.
+        Soft {
+            height: Tokens.narrow ? 42px : 24px;
+            min-width: 0px;
+            text: Ranking.verdict-line;
+            wrap: word-wrap;
+            overflow: elide;
+            vertical-alignment: top;
+        }
+
+        Rectangle { height: 6px; }
+
+        HorizontalLayout {
+            height: 32px;
+            spacing: 6px;
+
+            Label { text: "Reviewed by"; }
+
+            if Ranking.reviews.length < 2: Words {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: Ranking.reviewer;
+                font-size: Tokens.text-label;
+                font-weight: Tokens.weight-strong;
+                overflow: elide;
+            }
+
+            if Ranking.reviews.length > 1: MenuButton {
+                text: Ranking.reviewer;
+                small: true;
+                rows: Ranking.reviews;
+                picked(i) => { Ranking.review-picked(i); }
+            }
+
+            Rectangle { horizontal-stretch: Ranking.reviews.length > 1 ? 1 : 0; }
+        }
+
+        if Ranking.favour != "": Hint { text: Ranking.favour; }
+    }
+
+    VerticalLayout {
+        width: Tokens.narrow ? 260px : 340px;
+        alignment: start;
+
+        // The dots tell which part of a score is which.
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+
+            Dot { cross-axis-self-alignment: center; background: Bar.speed; }
+
+            Words {
+                text: "Speed";
+                font-weight: Tokens.weight-strong;
+                accessible-role: none;
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            Dot { cross-axis-self-alignment: center; background: Bar.quality; }
+
+            Words {
+                text: "Quality";
+                font-weight: Tokens.weight-strong;
+                accessible-role: none;
+            }
+        }
+
+        Slider {
+            name: "Quality against speed";
+            said: Ranking.share-line;
+            minimum: 0;
+            maximum: 100;
+            step: 5;
+            value <=> Ranking.share;
+            edited(percent) => { Ranking.shared(percent); }
+        }
+
+        Label {
+            horizontal-alignment: center;
+            text: Ranking.share-line;
+            accessible-role: none;
+        }
+    }
+}
+
+export component RankingScreen inherits PageScreen {
+    entered => { head.focus-tabs(); }
+
+    head := BenchmarkHead {
+        page: true;
+        // The invitation below has the main button.
+        invited: Ranking.now.invites;
+    }
+
+    PageBody {
+        content-y <=> Ranking.at;
+
+        if Ranking.now.there: Now { now: Ranking.now; }
+
+        if Ranking.now.there: Rectangle { height: Ranking.ranked ? 24px : 16px; }
+
+        if Ranking.ranked: Verdict { }
+
+        Names { }
+
+        rows := Rectangle {
+            height: Ranking.rows.length * Cols.step;
+
+            for row[i] in Ranking.rows: Row {
+                y: row.at * Cols.step;
+                animate y { duration: Tokens.dur-slow; easing: Curve.ease-out; }
+                it: row;
+                index: i;
+                clicked => { Ranking.clicked(i); }
+            }
+
+            // On the seam of the two it is about, over both.
+            for row in Ranking.rows: Rectangle {
+                x: Cols.pad + Cols.place + Cols.gap + Cols.picture + Cols.gap;
+                y: row.at * Cols.step - (Cols.step - Cols.row) / 2 - self.height / 2;
+                animate y { duration: Tokens.dur-slow; easing: Curve.ease-out; }
+                visible: row.close;
+                width: words.preferred-width + 22px;
+                height: 24px;
+                border-radius: 12px;
+                background: Tokens.tone-2;
+
+                words := Words {
+                    text: "Too close to call";
+                    font-size: Tokens.text-tiny;
+                    font-weight: Tokens.weight-title;
+                    accessible-role: none;
+                }
+            }
+        }
+
+        Label {
+            height: self.preferred-height + 8px;
+            vertical-alignment: bottom;
+            text: (Ranking.ranked ? "Quality is the average of all results, and a failed build counts 0. Speed is measured against the fastest version. " : "")
+                + "Time and cost count every build that ended, also those that failed. Costs are list prices.";
+            wrap: word-wrap;
+        }
+    }
+}

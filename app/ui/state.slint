@@ -2,7 +2,7 @@ import { Choice, MenuRow, Pick } from "@nuk/nuk.slint";
 
 // What Rust and the screens share. Rust writes it; the screens only call.
 
-export enum Screen { home, new, compare, runs, averages, settings }
+export enum Screen { home, new, compare, runs, ranking, settings }
 
 export global Nav {
     in-out property <Screen> screen;
@@ -31,6 +31,8 @@ export struct HomeRow {
     icon: string,
     progress: string,
     share: float,
+    // What the review came to, in place of the bar; "" without one.
+    outcome: string,
     when: string,
     // One result of each of the first versions.
     pictures: int,
@@ -67,6 +69,30 @@ export struct VersionItem {
     checked: bool,
 }
 
+// The two pickers of a reviewer and what they say about it.
+export struct ReviewerChoice {
+    models: [MenuRow],
+    model: string,
+    efforts: [MenuRow],
+    effort: string,
+    // "No review" is chosen.
+    off: bool,
+    line: string,
+    // It may favour its own work; "" when it can't.
+    favour: string,
+}
+
+// A review of the open benchmark, in a dialog.
+export global NewReview {
+    in property <bool> open;
+    in property <ReviewerChoice> choice;
+    callback asked();
+    callback model-picked(int);
+    callback effort-picked(int);
+    callback started();
+    callback cancelled();
+}
+
 // A new benchmark.
 export global New {
     in property <[CaseItem]> cases;
@@ -79,6 +105,9 @@ export global New {
     in property <string> longest;
     in property <bool> ready;
     in property <string> why-not;
+    in property <ReviewerChoice> review;
+    callback reviewer-picked(int);
+    callback reviewer-effort-picked(int);
     callback case-picked(int);
     callback version-toggled(int);
     callback repeats-picked(int);
@@ -114,7 +143,10 @@ export global Benchmark {
     in property <string> title;
     in property <string> sub;
     in property <bool> running;
+    // Builds, pictures or a review are left.
     in property <bool> unfinished;
+    // It has a finished review.
+    in property <bool> reviewed;
     // It is being started or stopped.
     in property <bool> changing;
     callback stopped();
@@ -146,12 +178,34 @@ export global Runs {
     callback sized(int, int);
 }
 
+// One of the four marks of a review.
+export struct QualityMark {
+    name: string,
+    share: float,
+    text: string,
+}
+
 // What there is to know about one run.
 export global Details {
     in property <bool> open;
+    // The name of the version.
     in property <string> title;
+    in property <[Choice]> siblings;
+    in property <int> sibling;
+    // It has pictures.
+    in property <bool> done;
+    in property <image> picture;
+    in property <color> ground;
+    in property <bool> scored;
+    in property <string> quality;
+    in property <string> spread;
+    in property <string> reviewer;
+    in property <[QualityMark]> marks;
+    in property <[string]> notes;
     in property <string> text;
     in property <string> outside;
+    callback sized(int, int);
+    callback sibling-picked(int);
     callback closed();
     callback folder-asked();
 }
@@ -161,6 +215,8 @@ export struct Tile {
     // "Run 2"; "" for the reference.
     run: string,
     line: string,
+    // "Quality 86"; "" without a review.
+    quality: string,
     picture: image,
     ground: color,
 }
@@ -186,19 +242,66 @@ export global Compare {
     callback run-picked(int, int);
 }
 
-export struct AverageRow {
+export struct RankRow {
+    // Where it stands now, from 0. The rows keep their order and glide there.
+    at: int,
     name: string,
     line: string,
-    done: string,
+    // "3 done, 1 failed"
+    builds: string,
     failed: string,
     time: string,
     range: string,
     cost: string,
     triangles: string,
+    picture: image,
+    ground: color,
+    // The rest is there once there is a review. Those too close to call share a place.
+    place: string,
+    leads: bool,
+    // Too close to the one above it.
+    close: bool,
+    score: string,
+    quality: string,
+    // The two parts of the score, together at most 1.
+    by-quality: float,
+    by-speed: float,
 }
 
-export global VersionTable {
-    in property <[AverageRow]> rows;
+// The review that is not there yet.
+export struct ReviewNow {
+    there: bool,
+    // Nobody asked for one so far.
+    invites: bool,
+    icon: string,
+    title: string,
+    text: string,
+    // At work: the time runs.
+    live: bool,
+    pass: string,
+    share: float,
+    time: string,
+    action: string,
+}
+
+export global Ranking {
+    in property <[RankRow]> rows;
+    in property <bool> ranked;
+    in property <ReviewNow> now;
+    in property <string> verdict;
+    in property <string> verdict-line;
+    // How much quality counts, in percent; speed has the rest.
+    in-out property <float> share;
+    in property <string> share-line;
+    // The review that counts, and all finished ones.
+    in property <string> reviewer;
+    in property <[MenuRow]> reviews;
+    in property <string> favour;
+    in-out property <length> at;
+    callback shared(float);
+    callback review-picked(int);
+    callback clicked(int);
+    callback sized(int, int);
 }
 
 export global Preferences {

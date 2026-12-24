@@ -7,10 +7,11 @@ use std::rc::Rc;
 use bench::{Experiment, Run, State as RunState};
 use slint::{ComponentHandle as _, ModelRc, VecModel};
 
-use super::{first_shot, update};
+use super::{first_shot, ranking, update};
 use crate::App;
 use crate::pictures::Want;
-use crate::ui::{Details, Icons, RunItem, Runs};
+use crate::reviews;
+use crate::ui::{Choice, Details, Icons, QualityMark, RunItem, Runs, Screen};
 use crate::words;
 
 #[derive(Default)]
@@ -19,6 +20,8 @@ pub struct State {
     size: Cell<(u32, u32)>,
     /// The folder of the run whose details are open.
     folder: RefCell<PathBuf>,
+    /// Of the picture in the details.
+    details_size: Cell<(u32, u32)>,
 }
 
 pub fn connect(app: &App) {
@@ -39,6 +42,28 @@ pub fn connect(app: &App) {
     let details = window.global::<Details>();
     let this = app.clone();
     details.on_closed(move || this.window().global::<Details>().set_open(false));
+    let this = app.clone();
+    details.on_sized(move |width, height| {
+        let size = (width as u32, height as u32);
+        if this.runs().details_size.replace(size) != size {
+            ask_for_pictures(&this);
+            redraw_details(&this);
+        }
+    });
+    let this = app.clone();
+    details.on_sibling_picked(move |i| {
+        let folder = this.runs().folder.borrow().clone();
+        let run = this.data(|d| {
+            let experiment = d.opened()?;
+            let now = experiment.runs.iter().find(|r| r.dir == folder)?;
+            siblings(experiment, now)
+                .nth(i as usize)
+                .map(|r| r.id.clone())
+        });
+        if let Some(run) = run {
+            show_run(&this, &run);
+        }
+    });
     let this = app.clone();
     details.on_folder_asked(move || this.open_folder(this.runs().folder.borrow().clone()));
 }
@@ -81,9 +106,40 @@ fn want(app: &App, experiment: &Experiment, run: &Run) -> Option<Want> {
         })
 }
 
-/// Asks for the pictures too.
-pub fn redraw(app: &App) {
-    let wants = app.data(|data| {
+fn siblings<'a>(experiment: &'a Experiment, run: &'a Run) -> impl Iterator<Item = &'a Run> {
+    let runs = experiment.runs.iter();
+    runs.filter(move |r| r.version == run.version)
+}
+
+fn details_want(app: &App, experiment: &Experiment, run: &Run) -> Option<Want> {
+    let (width, height) = app.runs().details_size.get();
+    let is_done = run.outcome.state == RunState::Done && width > 0;
+    Some(Want {
+        path: is_done.then(|| first_shot(experiment, run)).flatten()?,
+        width,
+        height,
+        padded: false,
+    })
+}
+
+/// Of the open details first, then those of the screen behind them.
+pub fn ask_for_pictures(app: &App) {
+    let folder = app.runs().folder.borrow().clone();
+    let of_details = app.data(|data| {
+        let experiment = data.opened()?;
+        let run = experiment.runs.iter().find(|r| r.dir == folder)?;
+        details_want(app, experiment, run)
+    });
+    let behind = match app.screen() {
+        Screen::Ranking => ranking::wants(app),
+        Screen::Runs => wants(app),
+        _ => return,
+    };
+    app.want(of_details.into_iter().chain(behind).collect());
+}
+
+fn wants(app: &App) -> Vec<Want> {
+    app.data(|data| {
         let Some(experiment) = data.opened() else {
             return Vec::new();
         };
@@ -92,10 +148,18 @@ pub fn redraw(app: &App) {
             .iter()
             .filter_map(|run| want(app, experiment, run))
             .collect()
-    });
-    app.want(wants);
+    })
+}
+
+/// Asks for the pictures too.
+pub fn redraw(app: &App) {
+    ask_for_pictures(app);
     draw(app);
-    // Details that are open tell what the run came to since.
+    redraw_details(app);
+}
+
+/// Details that are open tell what the run came to since.
+pub fn redraw_details(app: &App) {
     let folder = app.runs().folder.borrow().clone();
     let window = app.window();
     if window.global::<Details>().get_open()
@@ -168,26 +232,74 @@ fn row(app: &App, icons: &Icons, experiment: &Experiment, run: &Run) -> RunItem 
 }
 
 pub fn show_details(app: &App, index: usize) {
-    let Some((run, _)) = at(app, index) else {
+    if let Some((run, _)) = at(app, index) {
+        show_run(app, &run.id);
+    }
+}
+
+pub fn show_run(app: &App, id: &str) {
+    let Some(run) = app.data(|d| d.opened()?.runs.iter().find(|r| r.id == id).cloned()) else {
         return;
     };
+    app.runs().folder.replace(run.dir.clone());
+    ask_for_pictures(app);
     write_details(app, run);
     app.window().global::<Details>().set_open(true);
 }
 
 fn write_details(app: &App, run: Run) {
-    let version = app.data(|data| {
-        let versions = &data.opened()?.versions;
-        versions
-            .iter()
-            .find(|v| v.id == run.version)
-            .map(|v| v.title.clone())
-    });
     let window = app.window();
     let details = window.global::<Details>();
-    let name = words::run(run.number).to_lowercase();
-    details.set_title(format!("{}, {name}", version.unwrap_or_default()).into());
+    app.data(|data| {
+        let Some(experiment) = data.opened() else {
+            return;
+        };
+        let mut versions = experiment.versions.iter();
+        let version = versions.find(|v| v.id == run.version);
+        details.set_title(version.map_or("", |v| v.title.as_str()).into());
+
+        let runs: Vec<_> = siblings(experiment, &run).collect();
+        let choices: Vec<_> = runs
+            .iter()
+            .map(|r| Choice {
+                text: words::run(r.number).into(),
+                ..Choice::default()
+            })
+            .collect();
+        details.set_siblings(ModelRc::from(choices.as_slice()));
+        let at = runs.iter().position(|r| r.id == run.id);
+        details.set_sibling(at.map_or(-1, |at| at as i32));
+
+        let shown = details_want(app, experiment, &run)
+            .and_then(|w| app.picture(&w))
+            .unwrap_or_default();
+        details.set_done(run.outcome.state == RunState::Done);
+        details.set_picture(shown.image);
+        details.set_ground(shown.ground);
+
+        let review = ranking::chosen(app, experiment);
+        let score = review.and_then(|r| reviews::score(r, &run.id));
+        details.set_scored(score.is_some());
+        if let (Some(review), Some(score)) = (review, score) {
+            details.set_quality(words::whole(score.quality).into());
+            details.set_spread(words::spread(score.spread).into());
+            details.set_reviewer(words::reviewer(&review.reviewer).into());
+            let marks = [
+                ("Shape", score.shape),
+                ("Joins", score.joins),
+                ("Materials", score.materials),
+                ("Details", score.details),
+            ]
+            .map(|(name, mark)| QualityMark {
+                name: name.into(),
+                share: mark as f32 / 10.0,
+                text: format!("{mark:.1}").into(),
+            });
+            details.set_marks(ModelRc::from(marks.as_slice()));
+            let notes: Vec<_> = score.notes.iter().map(|n| n.as_str().into()).collect();
+            details.set_notes(ModelRc::from(notes.as_slice()));
+        }
+    });
     details.set_text(words::details(&run.outcome).into());
     details.set_outside(run.outcome.outside.join("\n").into());
-    app.runs().folder.replace(run.dir);
 }

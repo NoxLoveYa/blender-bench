@@ -1,8 +1,11 @@
 //! What people read: times, money, names and states in words.
 
-use bench::{Experiment, Outcome, Skills, State, Version, View};
+use bench::figures::{Counts, Rank};
+use bench::{
+    Experiment, Outcome, PASSES, Review, ReviewState, Reviewer, Skills, State, Version, View,
+};
 
-use bench::figures::Counts;
+use crate::reviews;
 
 /// Name and id, as the picker of a version offers them.
 pub const MODELS: [(&str, &str); 4] = [
@@ -135,6 +138,14 @@ pub fn benchmark_line(experiment: &Experiment, running: bool) -> String {
     let parts = [case, &by, &progress(counts)];
     let parts: Vec<_> = parts.into_iter().filter(|p| !p.is_empty()).collect();
     let line = capital(&parts.join(", "));
+    if counts.is_finished() {
+        // The builds are done: what is left is a review.
+        let review = reviews::pending(experiment).map(|review| {
+            let (title, _) = pending_review(review, running, true);
+            format!("{line}. {}", sentence(&title))
+        });
+        return review.unwrap_or(line);
+    }
     if running {
         let waits = experiment.runs.iter().any(|r| waits_for_place(&r.outcome));
         return if counts.building == 0 && waits {
@@ -187,6 +198,179 @@ pub fn quit(owners: &[String]) -> String {
     format!(
         "{goes_on} in the background without this app.{whose} {lost} builds at work are lost and start over later."
     )
+}
+
+// ---- Reviews ----
+
+pub const NO_REVIEW: &str = "No review";
+/// The reason of a review that was stopped.
+const STOPPED: &str = "Stopped";
+
+/// "Fable 5.2, high effort"
+pub fn reviewer(reviewer: &Reviewer) -> String {
+    format!(
+        "{}, {} effort",
+        model(&reviewer.model),
+        effort(&reviewer.effort)
+    )
+}
+
+/// What a review takes and what it sees. `later`: it is for a benchmark that is not built yet.
+pub fn review_costs(model: &str, off: bool, later: bool) -> String {
+    if off {
+        return "The results are not scored. You can ask for a review when the benchmark is finished."
+            .into();
+    }
+    let when = if later { ", after the pictures" } else { "" };
+    format!(
+        "{PASSES} sessions of {model} on your Claude allowance{when}. It sees neither which version made a result nor its time."
+    )
+}
+
+pub fn may_favour(model: &str) -> String {
+    format!("{model} is also compared here and may favour its own work.")
+}
+
+/// A score, always rounded the same way, so that what is shown adds up.
+pub fn whole(score: f64) -> String {
+    format!("{:.0}", score.round())
+}
+
+fn points(count: f64) -> String {
+    let count = count.round().max(1.0) as u32;
+    self::count(count, "point", "points")
+}
+
+/// Which version is best, and by how much. `title` gives the name of a version.
+pub fn verdict<'a>(ranks: &[Rank], title: impl Fn(&str) -> &'a str) -> (String, String) {
+    let leaders = reviews::leaders(ranks);
+    let name = |rank: &Rank| title(&rank.version);
+    // As they are shown, so that the numbers add up.
+    let apart = |a: &Rank, b: &Rank| points(a.score.round() - b.score.round());
+    match ranks {
+        [] => Default::default(),
+        [only] => (
+            format!("{} scores {} of 100", name(only), whole(only.score)),
+            "There is no other version to compare it with.".into(),
+        ),
+        [best, next, ..] if leaders == 1 => (
+            format!("{} is best", name(best)),
+            format!(
+                "It scores {} of 100, {} more than {}.",
+                whole(best.score),
+                apart(best, next),
+                name(next)
+            ),
+        ),
+        [best, ..] => (
+            "Too close to call".into(),
+            format!(
+                "{} are within {}. More builds could tell them apart.",
+                list(ranks[..leaders].iter().map(name)),
+                apart(best, &ranks[leaders - 1])
+            ),
+        ),
+    }
+}
+
+/// "75 % quality, 25 % speed"
+pub fn share(quality: f32) -> String {
+    let quality = (quality * 100.0).round();
+    format!("{quality:.0} % quality, {:.0} % speed", 100.0 - quality)
+}
+
+/// Inside a sentence: "just now".
+pub fn small(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next();
+    first.map_or(String::new(), |c| c.to_lowercase().chain(letters).collect())
+}
+
+/// "3 done, 1 failed"
+pub fn ended(done: usize, failed: usize) -> String {
+    match (done, failed) {
+        (0, 0) => "No build has ended yet".into(),
+        (_, 0) => format!("{done} done"),
+        _ => format!("{done} done, {failed} failed"),
+    }
+}
+
+/// In place of the ranking, a title and a text.
+pub fn no_review(is_built: bool) -> (&'static str, &'static str) {
+    if is_built {
+        (
+            "Which version is best?",
+            "A Claude model scores every result without knowing which version made it. Then the versions are ranked here by quality and time.",
+        )
+    } else {
+        (
+            "The ranking comes after the builds",
+            "Once every build has ended and has its pictures, you can ask for a review here.",
+        )
+    }
+}
+
+/// "Pass 2 of 3"
+pub fn pass(review: &Review) -> String {
+    format!("Pass {} of {PASSES}", (review.passes + 1).min(PASSES))
+}
+
+/// It does not go on by itself.
+pub fn is_review_halted(review: &Review, running: bool) -> bool {
+    let waits = review.reason.is_empty() || review.reason.trim_end_matches('.') == FREE_PLACE;
+    !running || (review.state == ReviewState::Waiting && !waits)
+}
+
+/// How a review that is not finished goes, a title and a text.
+pub fn pending_review(review: &Review, running: bool, is_built: bool) -> (String, String) {
+    let model = model(&review.reviewer.model);
+    if !is_built {
+        return (
+            format!("{model} reviews the results next"),
+            "It starts by itself once every build has ended and has its pictures.".into(),
+        );
+    }
+    if is_review_halted(review, running) {
+        let left = match review.passes {
+            0 => "Continue starts it again.".into(),
+            1 => format!("1 of {PASSES} passes is kept, and Continue goes on from there."),
+            n => format!("{n} of {PASSES} passes are kept, and Continue goes on from there."),
+        };
+        let reason = review.reason.trim_end_matches('.');
+        // A review at work that nobody works on: its process is gone.
+        return if reason.is_empty() || reason == STOPPED || reason == FREE_PLACE {
+            (format!("The review by {model} was stopped"), left)
+        } else {
+            (
+                format!("The review by {model} halted"),
+                format!("{} {left}", sentence(reason)),
+            )
+        };
+    }
+    if review.state == ReviewState::Reviewing {
+        return (
+            format!("{model} is reviewing"),
+            "Each pass is a new session that looks at every result.".into(),
+        );
+    }
+    (
+        format!("{model} waits for a free place"),
+        "Other work on this PC comes first. It starts by itself.".into(),
+    )
+}
+
+/// "Quality 86"
+pub fn quality(quality: f64) -> String {
+    format!("Quality {}", whole(quality))
+}
+
+/// How far the passes of a review are apart on one run.
+pub fn spread(spread: f64) -> String {
+    if spread < 0.5 {
+        format!("All {PASSES} passes agree")
+    } else {
+        format!("The {PASSES} passes are {} apart", points(spread))
+    }
 }
 
 pub fn run(number: u32) -> String {

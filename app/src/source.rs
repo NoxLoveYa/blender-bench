@@ -5,7 +5,7 @@ mod store;
 
 use std::path::{Path, PathBuf};
 
-use bench::{Case, Experiment, NewExperiment, Result, SkillCommit, Version};
+use bench::{Case, Experiment, NewExperiment, Result, Reviewer, SkillCommit, Version};
 use image::RgbaImage;
 
 pub use demo::Demo;
@@ -26,6 +26,8 @@ pub trait Source: Send + Sync {
     fn create(&self, new: &NewExperiment) -> Result<String>;
     /// Does every run that is left, in the background, also after this window is gone.
     fn start(&self, id: &str) -> Result<()>;
+    /// Asks the reviewer for one more review of a finished benchmark, which starts in the background. Gives its id.
+    fn review(&self, id: &str, reviewer: &Reviewer) -> Result<String>;
     /// Whoever started it.
     fn stop(&self, id: &str) -> Result<()>;
     /// Quick.

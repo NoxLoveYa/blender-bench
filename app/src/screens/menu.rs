@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use slint::{ComponentHandle as _, ModelRc};
 
 use crate::App;
+use crate::reviews;
 use crate::screens::{compare, runs};
 use crate::ui::{CardMenu, Icons, MenuRow, RowMenu, Screen};
-use bench::figures::Counts;
 
 #[derive(Clone)]
 enum Act {
@@ -94,8 +94,8 @@ fn of_experiment(app: &App, icons: &Icons, index: usize) -> Vec<(MenuRow, Act)> 
                 Act::Open(id(), Screen::Runs),
             ),
             (
-                row("Averages", icons.get_sliders()),
-                Act::Open(id(), Screen::Averages),
+                row("Ranking", icons.get_sliders()),
+                Act::Open(id(), Screen::Ranking),
             ),
             (
                 row("Open in a new window", icons.get_restore()),
@@ -110,7 +110,7 @@ fn of_experiment(app: &App, icons: &Icons, index: usize) -> Vec<(MenuRow, Act)> 
                 },
                 Act::Stop(id()),
             ));
-        } else if !Counts::of(experiment).is_finished() {
+        } else if reviews::is_unfinished(experiment) {
             rows.push((
                 MenuRow {
                     gap: true,

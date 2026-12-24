@@ -1,11 +1,49 @@
-import { Dialog, ReadText, ScrollArea, Soft } from "@nuk/nuk.slint";
-import { Details } from "state.slint";
+import { Chips, Dialog, Ground, H1, Label, ReadText, ScrollArea, Soft, Tokens, Words } from "@nuk/nuk.slint";
+import { Details, QualityMark } from "state.slint";
+import { Shot } from "shot.slint";
 
-// What there is to know about one run.
+component MarkLine inherits HorizontalLayout {
+    in property <QualityMark> mark;
+
+    height: 24px;
+    spacing: 12px;
+    accessible-role: text;
+    accessible-label: root.mark.name + " " + root.mark.text + " of 10";
+
+    Soft {
+        width: 68px;
+        text: root.mark.name;
+        accessible-role: none;
+    }
+
+    Rectangle {
+        cross-axis-self-alignment: center;
+        horizontal-stretch: 1;
+        height: 6px;
+        border-radius: 3px;
+        background: Tokens.tone-2;
+
+        Rectangle {
+            x: 0px;
+            width: root.mark.share * parent.width;
+            border-radius: 3px;
+            background: Tokens.ink;
+        }
+    }
+
+    Words {
+        width: 30px;
+        horizontal-alignment: right;
+        text: root.mark.text;
+        font-weight: Tokens.weight-strong;
+        accessible-role: none;
+    }
+}
+
+// What there is to know about one run: what the review says of it, then what was measured.
 export component DetailsDialog inherits Dialog {
     open: Details.open;
     title: Details.title;
-    text: Details.text;
     main: "Close";
     cancel: "";
     far: "Open its folder";
@@ -14,22 +52,129 @@ export component DetailsDialog inherits Dialog {
     cancelled => { Details.closed(); }
     far-clicked => { Details.folder-asked(); }
 
-    if Details.outside != "": VerticalLayout {
-        padding-top: 16px;
-        spacing: 12px;
+    VerticalLayout {
+        padding-top: 14px;
 
-        Soft {
-            text: "It opened files outside its own folder. They may have helped it, so compare this result with care.";
-            wrap: word-wrap;
+        if Details.siblings.length > 1: VerticalLayout {
+            padding-bottom: 16px;
+
+            Chips {
+                name: "Runs of this version";
+                on: Ground.pop;
+                choices: Details.siblings;
+                current: Details.sibling;
+                picked(i) => { Details.sibling-picked(i); }
+            }
         }
 
-        ScrollArea {
-            height: min(180px, paths.preferred-height);
+        // The title, the runs and the buttons keep their place.
+        Rectangle {
+            height: min(body.preferred-height, Tokens.window-height - 252px);
 
-            paths := VerticalLayout {
-                width: parent.width;
+            // Its bar is in the margin of the dialog.
+            ScrollArea {
+                x: 0px;
+                width: parent.width + 18px;
+                height: 100%;
+                tint: Tokens.pop-tone;
 
-                ReadText { text: Details.outside; }
+                body := VerticalLayout {
+                    x: 0px;
+                    width: parent.width - 18px;
+                    alignment: start;
+                    spacing: 18px;
+
+                    if Details.done: HorizontalLayout {
+                        spacing: 20px;
+
+                        Shot {
+                            width: Details.scored ? 184px : parent.width;
+                            height: 158px;
+                            border-radius: Tokens.radius-card;
+                            picture: Details.picture;
+                            ground: Details.ground;
+                            corners: Tokens.pop;
+                            tells: true;
+                            sized(w, h) => { Details.sized(w, h); }
+                        }
+
+                        if Details.scored: VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+
+                            HorizontalLayout {
+                                height: 42px;
+                                spacing: 10px;
+
+                                H1 {
+                                    text: Details.quality;
+                                    font-size: 38px;
+                                    accessible-label: "Quality " + Details.quality + " of 100";
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+
+                                    Words {
+                                        height: 18px;
+                                        text: "Quality";
+                                        font-weight: Tokens.weight-strong;
+                                        accessible-role: none;
+                                    }
+
+                                    Label {
+                                        height: 18px;
+                                        text: Details.spread;
+                                    }
+                                }
+                            }
+
+                            Rectangle { height: 16px; }
+
+                            for mark in Details.marks: MarkLine { mark: mark; }
+                        }
+                    }
+
+                    if Details.scored: VerticalLayout {
+                        spacing: 8px;
+
+                        Words {
+                            text: "Notes by " + Details.reviewer;
+                            font-weight: Tokens.weight-title;
+                        }
+
+                        for note in Details.notes: Soft {
+                            text: note;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        if Details.scored: Words {
+                            text: "The build";
+                            font-weight: Tokens.weight-title;
+                        }
+
+                        Soft {
+                            text: Details.text;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if Details.outside != "": VerticalLayout {
+                        spacing: 12px;
+
+                        Soft {
+                            text: "It opened files outside its own folder. They may have helped it, so compare this result with care.";
+                            wrap: word-wrap;
+                        }
+
+                        ReadText { text: Details.outside; }
+                    }
+                }
             }
         }
     }

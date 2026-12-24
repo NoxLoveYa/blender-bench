@@ -1,8 +1,11 @@
 import { Button, ButtonKind, Head, Icons, MenuButton, Segments } from "@nuk/nuk.slint";
-import { Benchmark, Nav, RowMenu, Screen } from "../state.slint";
+import { Benchmark, Nav, NewReview, RowMenu, Screen } from "../state.slint";
 
 // The top of the three screens of a benchmark.
 export component BenchmarkHead inherits Head {
+    // The screen itself asks for a first review, with the main button.
+    in property <bool> invited;
+
     public function focus-tabs() { tabs.focus-chosen(); }
 
     back: true;
@@ -23,11 +26,18 @@ export component BenchmarkHead inherits Head {
         clicked => { Benchmark.continued(); }
     }
 
+    if !Benchmark.running && !Benchmark.unfinished && !root.invited: Button {
+        text: Benchmark.reviewed ? "Review again" : "Review";
+        kind: Benchmark.reviewed ? ButtonKind.plain : ButtonKind.main;
+        enabled: !Benchmark.changing;
+        clicked => { NewReview.asked(); }
+    }
+
     tabs := Segments {
         name: "Show";
-        choices: [{ text: "Compare" }, { text: "Runs" }, { text: "Averages" }];
+        choices: [{ text: "Compare" }, { text: "Runs" }, { text: "Ranking" }];
         current: Nav.screen == Screen.compare ? 0 : Nav.screen == Screen.runs ? 1 : 2;
-        picked(i) => { Nav.go(i == 0 ? Screen.compare : i == 1 ? Screen.runs : Screen.averages); }
+        picked(i) => { Nav.go(i == 0 ? Screen.compare : i == 1 ? Screen.runs : Screen.ranking); }
     }
 
     MenuButton {

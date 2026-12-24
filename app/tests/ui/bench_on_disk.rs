@@ -1,0 +1,154 @@
+//! A store on disk for the tests, in which nothing is ever built or reviewed.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use bench::{Case, Experiment, NewExperiment, Result, Reviewer, SkillCommit, Version};
+use blender_bench::source::{Disk, Source};
+use image::RgbaImage;
+use nuk::testing;
+
+use crate::support::{NOW, Opened};
+
+/// A real store in a folder of its own. What runs is only told, not done.
+pub struct Bench {
+    disk: Disk,
+    pub root: PathBuf,
+    pub running: Mutex<Vec<String>>,
+    pub stopped: Mutex<Vec<String>>,
+    /// The experiments that were read.
+    pub read: Mutex<Vec<String>>,
+}
+
+impl Bench {
+    pub fn new(name: &str) -> Arc<Self> {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("live-{name}"));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        Arc::new(Self {
+            disk: Disk::at(&root),
+            root,
+            running: Mutex::default(),
+            stopped: Mutex::default(),
+            read: Mutex::default(),
+        })
+    }
+
+    /// As another process does it: `experiment.json` comes last.
+    pub fn add(&self, id: &str, title: &str, by: &str, age: u64, running: bool) {
+        let folder = self.root.join("experiments").join(id);
+        fs::create_dir_all(folder.join("case")).unwrap();
+        fs::create_dir_all(folder.join("versions/opus")).unwrap();
+        for run in ["opus-1", "opus-2"] {
+            fs::create_dir_all(folder.join("runs").join(run)).unwrap();
+        }
+        fs::write(
+            folder.join("case/case.json"),
+            r#"{"title":"Crate","minutes":30,"views":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.join("versions/opus/version.json"),
+            r#"{"title":"Opus","model":"claude-opus-5-6","effort":"high","skills":"none"}"#,
+        )
+        .unwrap();
+        let created = NOW - age;
+        fs::write(
+            folder.join("experiment.json"),
+            format!(
+                r#"{{"title":"{title}","by":"{by}","created":{created},"parallel":1,"case":"crate","versions":["opus"],"runs":["opus-1","opus-2"]}}"#
+            ),
+        )
+        .unwrap();
+        if running {
+            self.running.lock().unwrap().push(id.into());
+        }
+    }
+
+    pub fn set_running(&self, id: &str, running: bool) {
+        let mut all = self.running.lock().unwrap();
+        all.retain(|r| r != id);
+        if running {
+            all.push(id.into());
+        }
+    }
+
+    pub fn write_review(&self, id: &str, json: &str) {
+        let folder = self.root.join("experiments").join(id);
+        let folder = folder.join("reviews/review-1");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("new"), json).unwrap();
+        fs::rename(folder.join("new"), folder.join("review.json")).unwrap();
+    }
+
+    pub fn write_outcome(&self, id: &str, run: &str, json: &str) {
+        let folder = self
+            .root
+            .join("experiments")
+            .join(id)
+            .join("runs")
+            .join(run);
+        fs::write(folder.join("new"), json).unwrap();
+        fs::rename(folder.join("new"), folder.join("outcome.json")).unwrap();
+    }
+}
+
+impl Source for Bench {
+    fn cases(&self) -> Result<Vec<Case>> {
+        self.disk.cases()
+    }
+    fn cases_dir(&self) -> PathBuf {
+        self.disk.cases_dir()
+    }
+    fn versions(&self) -> Result<Vec<Version>> {
+        self.disk.versions()
+    }
+    fn save_version(&self, version: &Version) -> Result<()> {
+        self.disk.save_version(version)
+    }
+    fn commits(&self) -> Result<Vec<SkillCommit>> {
+        Ok(Vec::new())
+    }
+    fn ids(&self) -> Result<Vec<String>> {
+        self.disk.ids()
+    }
+    fn mark(&self, id: &str) -> u64 {
+        self.disk.mark(id)
+    }
+    fn experiment(&self, id: &str) -> Result<Experiment> {
+        self.read.lock().unwrap().push(id.into());
+        self.disk.experiment(id)
+    }
+    fn create(&self, new: &NewExperiment) -> Result<String> {
+        self.disk.create(new)
+    }
+    fn start(&self, id: &str) -> Result<()> {
+        self.running.lock().unwrap().push(id.into());
+        Ok(())
+    }
+    fn review(&self, id: &str, _reviewer: &Reviewer) -> Result<String> {
+        self.start(id)?;
+        Ok("review-1".into())
+    }
+    fn stop(&self, id: &str) -> Result<()> {
+        self.running.lock().unwrap().retain(|r| r != id);
+        self.stopped.lock().unwrap().push(id.into());
+        Ok(())
+    }
+    fn is_running(&self, id: &str) -> bool {
+        self.running.lock().unwrap().iter().any(|r| r == id)
+    }
+    fn picture(&self, path: &Path, side: u32) -> Result<RgbaImage> {
+        self.disk.picture(path, side)
+    }
+    fn open_folder(&self, folder: &Path) -> Result<()> {
+        self.disk.open_folder(folder)
+    }
+}
+
+/// The next look of the window.
+pub fn a_second_later(opened: &Opened) {
+    testing::advance(1000);
+    opened.settle();
+}

@@ -3,13 +3,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use bench::{Experiment, State as RunState};
+use bench::{Experiment, PASSES, State as RunState};
 use slint::{ComponentHandle as _, Model as _, ModelRc, VecModel};
 
 use super::{first_shot, update_by};
 use crate::App;
 use crate::app::Data;
 use crate::pictures::Want;
+use crate::reviews;
 use crate::ui::{CardMenu, Home, HomeRow, Icons};
 use crate::words;
 use bench::figures::Counts;
@@ -114,7 +115,11 @@ pub fn draw(app: &App) {
 
 fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRow {
     let counts = Counts::of(experiment);
-    let (state, icon) = if data.is_running(&experiment.id) {
+    let running = data.is_running(&experiment.id);
+    let pending = reviews::pending(experiment).filter(|_| counts.is_finished());
+    let (state, icon) = if running && pending.is_some() {
+        ("Reviewing", icons.get_eye())
+    } else if running {
         ("Running", icons.get_play())
     } else if counts.is_finished() {
         ("Finished", icons.get_check_circle())
@@ -140,8 +145,24 @@ fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRo
         versions: words::list(experiment.versions.iter().map(|v| v.title.as_str())).into(),
         state: state.into(),
         icon,
-        progress: words::progress(counts).into(),
-        share: counts.share(),
+        progress: match pending.filter(|_| running) {
+            Some(review) => words::pass(review),
+            None => words::progress(counts),
+        }
+        .into(),
+        share: match pending.filter(|_| running) {
+            Some(review) => review.passes as f32 / PASSES as f32,
+            None => counts.share(),
+        },
+        outcome: if running {
+            String::new()
+        } else {
+            let unfinished = || pending.map(|_| "Its review is not finished".into());
+            reviews::outcome(experiment)
+                .or_else(unfinished)
+                .unwrap_or_default()
+        }
+        .into(),
         when: words::ago(app.now().saturating_sub(experiment.created)).into(),
         pictures: shown.len() as i32,
         first: picture(0),

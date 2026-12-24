@@ -11,10 +11,12 @@ const WINDOW: &str = "--window";
 /// The one that window shows; `--screen` says how.
 const BENCHMARK: &str = "--benchmark";
 const SCREEN: &str = "--screen";
-const SCREENS: [(&str, Screen); 3] = [
+const SCREENS: [(&str, Screen); 4] = [
     ("compare", Screen::Compare),
     ("runs", Screen::Runs),
-    ("averages", Screen::Averages),
+    ("ranking", Screen::Ranking),
+    // Its name before there were reviews; the averages are still there.
+    ("averages", Screen::Ranking),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,7 +54,7 @@ impl Args {
                     let known = SCREENS.iter().find(|(known, _)| *known == name);
                     read.screen = known.map(|(_, screen)| *screen);
                     if known.is_none() {
-                        trouble = Some(format!("{SCREEN} is compare, runs or averages."));
+                        trouble = Some(format!("{SCREEN} is compare, runs or ranking."));
                     }
                 }
                 other => trouble = Some(format!("The app does not know \"{other}\".")),
@@ -99,7 +101,7 @@ mod tests {
             demo: true,
             window: true,
             benchmark: Some("3-crate".into()),
-            screen: Some(Screen::Averages),
+            screen: Some(Screen::Ranking),
             ..Args::default()
         };
         assert_eq!((&args, trouble), (&asked, None));

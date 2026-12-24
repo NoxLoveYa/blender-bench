@@ -3,6 +3,7 @@ import {
     PageScreen, SettingRow, Soft, Tokens, Words
 } from "@nuk/nuk.slint";
 import { New, NewVersion, VersionItem } from "state.slint";
+import { ReviewerRows } from "reviewer.slint";
 
 // A version to pick, with a check as in the kit's `PickList`.
 component VersionRow inherits Control {
@@ -244,7 +245,13 @@ export component NewScreen inherits PageScreen {
                     }
                 }
 
-                Rectangle { height: 22px; }
+                ReviewerRows {
+                    choice: New.review;
+                    model-picked(i) => { New.reviewer-picked(i); }
+                    effort-picked(i) => { New.reviewer-effort-picked(i); }
+                }
+
+                Rectangle { height: 18px; }
 
                 Rectangle {
                     border-radius: Tokens.radius-sheet;

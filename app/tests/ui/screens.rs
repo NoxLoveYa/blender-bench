@@ -1,6 +1,6 @@
 //! What the screens do.
 
-use blender_bench::ui::{Compare, Home, Nav, New, Runs, Screen, VersionTable};
+use blender_bench::ui::{Compare, Home, Nav, New, Ranking, Runs, Screen};
 use slint::{ComponentHandle as _, Model as _};
 
 use crate::support::open;
@@ -9,12 +9,12 @@ use crate::support::open;
 fn the_demo_opens_each_screen() {
     let opened = open(1280, 800);
     let window = &opened.window;
-    assert_eq!(window.global::<Home>().get_rows().row_count(), 5);
+    assert_eq!(window.global::<Home>().get_rows().row_count(), 8);
     opened.app.open("3-crate");
     for screen in [
         Screen::Compare,
         Screen::Runs,
-        Screen::Averages,
+        Screen::Ranking,
         Screen::New,
         Screen::Settings,
         Screen::Home,
@@ -25,7 +25,7 @@ fn the_demo_opens_each_screen() {
     }
     // Three versions with a name over the five runs of each.
     assert_eq!(window.global::<Runs>().get_rows().row_count(), 18);
-    assert_eq!(window.global::<VersionTable>().get_rows().row_count(), 3);
+    assert_eq!(window.global::<Ranking>().get_rows().row_count(), 3);
     assert_eq!(window.global::<New>().get_cases().row_count(), 2);
 }
 

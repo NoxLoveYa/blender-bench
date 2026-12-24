@@ -1,19 +1,20 @@
 import { AppWindow, Bar, CardMenu, Dialog, Frame, Icons, Shell, Tokens } from "@nuk/nuk.slint";
 import {
-    Answer, Benchmark, Compare, Details, Home, Nav, New, NewVersion, Preferences, Question, RowMenu, Runs, Screen, VersionTable
+    Answer, Benchmark, Compare, Details, Home, Nav, New, NewReview, NewVersion, Preferences, Question, Ranking, RowMenu, Runs, Screen
 } from "state.slint";
 import { HomeScreen } from "home.slint";
 import { NewScreen } from "new.slint";
 import { VersionDialog } from "version.slint";
 import { CompareScreen } from "benchmark/compare.slint";
 import { RunsScreen } from "benchmark/runs.slint";
-import { AveragesScreen } from "benchmark/averages.slint";
+import { RankingScreen } from "benchmark/ranking.slint";
+import { ReviewDialog } from "reviewer.slint";
 import { DetailsDialog } from "details.slint";
 import { SettingsScreen } from "settings.slint";
 
 export {
-    Benchmark, CardMenu, Compare, Details, Frame, Home, Icons, Nav, New, NewVersion, Preferences, Question, RowMenu, Runs, Screen,
-    Shell, Tokens, VersionTable
+    Benchmark, CardMenu, Compare, Details, Frame, Home, Icons, Nav, New, NewReview, NewVersion, Preferences, Question, Ranking,
+    RowMenu, Runs, Screen, Shell, Tokens
 }
 
 // Ctrl+N from what is in it. A dialog and an open menu keep their keys.
@@ -33,7 +34,7 @@ component WindowKeys inherits FocusScope {
 export component MainWindow inherits AppWindow {
     in property <string> name;
 
-    property <bool> shows-one: Nav.screen == Screen.compare || Nav.screen == Screen.runs || Nav.screen == Screen.averages;
+    property <bool> shows-one: Nav.screen == Screen.compare || Nav.screen == Screen.runs || Nav.screen == Screen.ranking;
     // In the taskbar it tells the windows apart.
     out property <string> caption: root.shows-one ? Benchmark.title + " - " + root.name : root.name;
 
@@ -66,12 +67,14 @@ export component MainWindow inherits AppWindow {
 
         if Nav.screen == Screen.runs: RunsScreen { }
 
-        if Nav.screen == Screen.averages: AveragesScreen { }
+        if Nav.screen == Screen.ranking: RankingScreen { }
 
         if Nav.screen == Screen.settings: SettingsScreen { }
     }
 
     VersionDialog { }
+
+    ReviewDialog { }
 
     DetailsDialog { }
 

@@ -7,9 +7,10 @@ use std::rc::Rc;
 use bench::{Experiment, Run, State as RunState, View};
 use slint::{ComponentHandle as _, ModelRc, VecModel};
 
-use super::{shot, update};
+use super::{ranking, shot, update};
 use crate::App;
 use crate::pictures::{Shown, Want};
+use crate::reviews;
 use crate::ui::{Choice, Compare, MenuRow, Pick, Tile};
 use crate::words;
 
@@ -450,12 +451,18 @@ pub fn draw_tiles(app: &App) {
                 },
             );
         }
+        let review = ranking::chosen(app, experiment);
         for run in runs {
+            let score = review.and_then(|r| reviews::score(r, &run.id));
             let version = experiment.versions.iter().find(|v| v.id == run.version);
             let tile = Tile {
                 name: version.map_or("", |v| v.title.as_str()).into(),
                 run: words::run(run.number).into(),
                 line: words::result(&run.outcome).into(),
+                quality: score
+                    .map(|s| words::quality(s.quality))
+                    .unwrap_or_default()
+                    .into(),
                 ..Tile::default()
             };
             add(&run.id, current(&now, views, run), tile);
