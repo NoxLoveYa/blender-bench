@@ -285,8 +285,19 @@ pub fn start(
     })
 }
 
-/// Where the run is that holds a session which may be given up, lost or cut: for `Store::build_again` and
-/// `Store::leave_out`. Call with the lock held and what a crash left at work recovered.
+/// Whether the run holds a session that may be given up, lost or cut: `Store::build_again` and `Store::leave_out` take
+/// only such a run, while nothing works on the benchmark. Reads the disk.
+pub fn may_give_up(run: &Run) -> bool {
+    // A cut one too: going on with it can fail for ever. A missing `outcome.json` is damage, not a cut session.
+    // With a damaged note too: building it again is the way out of one.
+    let cut = || {
+        run.dir.join("outcome.json").is_file()
+            && session::note(&run.dir).map_or(true, |note| note.is_some_and(|n| !n.spent_nothing()))
+    };
+    run.outcome.state == State::Waiting && (run.outcome.lost || cut())
+}
+
+/// Where the run is that `may_give_up`. Call with the lock held and what a crash left at work recovered.
 fn with_session(experiment: &Experiment, run: &str) -> Result<usize> {
     let at = experiment
         .runs
@@ -294,11 +305,7 @@ fn with_session(experiment: &Experiment, run: &str) -> Result<usize> {
         .position(|r| r.id == run)
         .ok_or_else(|| format!("\"{}\" has no run \"{run}\"", experiment.id))?;
     let run = &experiment.runs[at];
-    // A cut one too: going on with it can fail for ever. A missing `outcome.json` is damage, not a cut session.
-    // With a damaged note too: building it again is the way out of one.
-    let cut = run.dir.join("outcome.json").is_file()
-        && session::note(&run.dir).map_or(true, |note| note.is_some_and(|n| !n.spent_nothing()));
-    if run.outcome.state != State::Waiting || !(run.outcome.lost || cut) {
+    if !may_give_up(run) {
         return Err(format!(
             "run \"{}\" holds no session: only a lost one or one that was cut is built again or left out",
             run.id

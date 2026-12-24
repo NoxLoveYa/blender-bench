@@ -28,6 +28,7 @@ pub use model::*;
 pub use places::{DEFAULT_LIMIT, MOST_PLACES, jobs_at_work, limit, set_limit, state_dir, testing};
 pub use providers::{MODELS, OfferedModel, Provider};
 pub use reviews::{MOST_SESSIONS, PASSES, cached as review_cached, reviewers, spent_reason};
+pub use runner::may_give_up;
 pub use store::EFFORTS;
 
 use runner::Start;
