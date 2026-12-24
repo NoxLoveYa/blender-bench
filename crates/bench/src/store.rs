@@ -1,11 +1,16 @@
 //! Reads cases, versions and experiments, and writes versions.
 
-use std::path::PathBuf;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::files::{at, entries, read_json, write_json};
-use crate::{Case, Experiment, Outcome, Result, Run, Store, Version};
+use crate::files::{at, entries, read_json, write_json, write_new_json};
+use crate::freeze::{check_case, commit_files, skills_repo};
+use crate::{
+    Case, Damaged, Experiment, NewCase, Outcome, Result, Run, Skills, Store, Version, View,
+};
 
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -128,19 +133,142 @@ pub fn save_version(store: &Store, version: &Version) -> Result<()> {
     write_json(&store.version_file(&version.id), version)
 }
 
-pub fn experiments(store: &Store) -> Result<Vec<Experiment>> {
-    let mut all = entries(&store.root().join("experiments"))?
-        .into_iter()
-        .filter(|folder| folder.join("experiment.json").is_file())
-        // A damaged one does not hide the others; `experiment` still says what is wrong with it.
-        .filter_map(|folder| {
-            let id = folder.file_name().unwrap_or_default().to_string_lossy();
-            experiment(store, &id)
-                .inspect_err(|e| eprintln!("experiment {id} is left out: {e}"))
-                .ok()
-        })
-        .collect::<Vec<_>>();
+/// `BLENDER_BENCH_ROOT`, else the nearest folder over the exe or the current one that holds the cases and versions.
+pub fn find_root() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("BLENDER_BENCH_ROOT") {
+        return Some(root.into());
+    }
+    let starts = [std::env::current_exe(), std::env::current_dir()];
+    starts.iter().flatten().find_map(|start| {
+        let holds =
+            |folder: &&Path| folder.join("cases").is_dir() && folder.join("versions").is_dir();
+        start.ancestors().find(holds).map(Path::to_path_buf)
+    })
+}
+
+/// Copies the files into `cases/<id>/`; `case.json` comes last, so that nobody sees half a case.
+pub fn add_case(store: &Store, new: &NewCase) -> Result<Case> {
+    check_id(&new.id)?;
+    if new.title.trim().is_empty() {
+        return Err("a case needs a title".into());
+    }
+    let prompt = fs::read_to_string(&new.prompt).map_err(at(&new.prompt))?;
+    if prompt.trim().is_empty() {
+        return Err(format!("{} is empty", new.prompt.display()));
+    }
+    // Each reference file once, and no two under one name.
+    let mut refs: Vec<(PathBuf, String)> = Vec::new();
+    let mut name_of = |file: &Path| -> Result<String> {
+        if !file.is_file() {
+            return Err(format!("{} is not a file", file.display()));
+        }
+        let name = file
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let full = std::path::absolute(file).map_err(at(file))?;
+        match refs.iter().find(|(_, n)| n.eq_ignore_ascii_case(&name)) {
+            Some((other, n)) if *other == full => Ok(n.clone()),
+            Some(_) => Err(format!("two reference files are called {name}")),
+            None => {
+                refs.push((full, name.clone()));
+                Ok(name)
+            }
+        }
+    };
+    let mut views: Vec<View> = new.views.clone();
+    for view in &mut views {
+        if let Some(file) = &view.reference {
+            // Written with `/`, as in a case made by hand.
+            view.reference = Some(format!("refs/{}", name_of(file)?).into());
+        }
+    }
+    for file in &new.refs {
+        name_of(file)?;
+    }
+    let case = Case {
+        id: new.id.clone(),
+        title: new.title.clone(),
+        minutes: new.minutes,
+        views,
+    };
+
+    let all = store.root().join("cases");
+    fs::create_dir_all(&all).map_err(at(&all))?;
+    let folder = store.case_dir(&new.id);
+    fs::create_dir(&folder).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => format!("the case \"{}\" is there already", new.id),
+        _ => at(&folder)(e),
+    })?;
+    let filled = (|| {
+        let target = folder.join("prompt.md");
+        fs::write(&target, &prompt).map_err(at(&target))?;
+        if !refs.is_empty() {
+            let inside = folder.join("refs");
+            fs::create_dir(&inside).map_err(at(&inside))?;
+            for (file, name) in &refs {
+                fs::copy(file, inside.join(name)).map_err(at(file))?;
+            }
+        }
+        check_case(&case, &folder)?;
+        write_json(&folder.join("case.json"), &case)
+    })();
+    if filled.is_err() {
+        let _ = fs::remove_dir_all(&folder);
+    }
+    filled.map(|()| case)
+}
+
+/// A new version file; one that is there is not changed. The skills it names must be there.
+pub fn add_version(store: &Store, version: &Version) -> Result<()> {
+    check_version(version)?;
+    if version.title.trim().is_empty() {
+        return Err("a version needs a title".into());
+    }
+    match &version.skills {
+        Skills::None => {}
+        Skills::WorkingCopy => {
+            let skills = skills_repo().join("skills");
+            if !skills.is_dir() {
+                return Err(format!("{} is not there", skills.display()));
+            }
+        }
+        Skills::Commit(commit) => {
+            commit_files(&skills_repo(), commit)?;
+        }
+    }
+    let folder = store.root().join("versions");
+    fs::create_dir_all(&folder).map_err(at(&folder))?;
+    write_new_json(&store.version_file(&version.id), version)
+}
+
+/// All experiments, newest first, and apart the folders that do not read, with why.
+pub fn scan(store: &Store) -> Result<(Vec<Experiment>, Vec<Damaged>)> {
+    let (mut all, mut damaged) = (Vec::new(), Vec::new());
+    for folder in entries(&store.root().join("experiments"))? {
+        if !folder.join("experiment.json").is_file() {
+            continue;
+        }
+        let id = folder.file_name().unwrap_or_default().to_string_lossy();
+        match experiment(store, &id) {
+            Ok(found) => all.push(found),
+            Err(error) => damaged.push(Damaged {
+                id: id.into_owned(),
+                error,
+            }),
+        }
+    }
     all.sort_by(|a, b| (b.created, &b.id).cmp(&(a.created, &a.id)));
+    Ok((all, damaged))
+}
+
+pub fn experiments(store: &Store) -> Result<Vec<Experiment>> {
+    // A damaged one does not hide the others; `experiment` still says what is wrong with it.
+    let (all, damaged) = scan(store)?;
+    for Damaged { id, error } in damaged {
+        eprintln!("experiment {id} is left out: {error}");
+    }
     Ok(all)
 }
 

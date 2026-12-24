@@ -1,18 +1,25 @@
 //! Runs a Blender case with several versions of a model and its skills, and keeps what came out. No UI.
 
 mod claude;
+mod detach;
 pub mod figures;
 mod files;
 mod freeze;
 mod model;
 mod outside;
+mod places;
 mod process;
 mod prompt;
 mod result;
 mod runner;
 mod store;
+mod worker;
 
+pub use detach::{ascii, launch};
+pub use freeze::skills_repo;
 pub use model::*;
+pub use places::{DEFAULT_LIMIT, MOST_PLACES, jobs_at_work, limit, set_limit};
+pub use store::EFFORTS;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +41,15 @@ impl Store {
         Ok(Self { root })
     }
 
+    /// The store of this PC: `BLENDER_BENCH_ROOT`, else the folder over the exe or the current one that holds
+    /// `cases` and `versions`.
+    pub fn find() -> Result<Self> {
+        let root = store::find_root().ok_or(
+            "The folder with the cases and versions was not found. Set BLENDER_BENCH_ROOT to it.",
+        )?;
+        Self::open(&root)
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -50,6 +66,21 @@ impl Store {
         store::save_version(self, version)
     }
 
+    /// As `save_version`, but never over a version that is there.
+    pub fn add_version(&self, version: &Version) -> Result<()> {
+        store::add_version(self, version)
+    }
+
+    /// Copies the files of a new case into the store.
+    pub fn add_case(&self, new: &NewCase) -> Result<Case> {
+        store::add_case(self, new)
+    }
+
+    /// As `experiments`, and apart the folders that do not read.
+    pub fn scan_experiments(&self) -> Result<(Vec<Experiment>, Vec<Damaged>)> {
+        store::scan(self)
+    }
+
     /// Newest first.
     pub fn experiments(&self) -> Result<Vec<Experiment>> {
         store::experiments(self)
@@ -59,6 +90,11 @@ impl Store {
         store::experiment(self, id)
     }
 
+    /// What `create` would refuse, without making anything; else the case and the versions it would freeze.
+    pub fn check(&self, new: &NewExperiment) -> Result<(Case, Vec<Version>)> {
+        freeze::check(self, new)
+    }
+
     /// Freezes the case and the skills of every version into the experiment, so later edits do not change it.
     pub fn create(&self, new: &NewExperiment) -> Result<String> {
         freeze::create(self, new)
@@ -66,25 +102,30 @@ impl Store {
 
     /// Does every run that is left, in a background process of its own: it goes on when the caller ends. Also how a
     /// benchmark continues after a stop or a crash. Returns once that process has the benchmark, or says why it has not.
-    pub fn start(&self, _id: &str) -> Result<()> {
-        todo!()
+    pub fn start(&self, id: &str) -> Result<()> {
+        worker::start(self, id)
     }
 
     /// Stops a benchmark, whoever started it, and waits until its processes are gone. None at work is no error.
-    pub fn stop(&self, _id: &str) -> Result<()> {
-        todo!()
+    pub fn stop(&self, id: &str) -> Result<()> {
+        worker::stop(self, id)
     }
 
     /// Whether any process works on it now. Quick: a look at its lock.
-    pub fn is_running(&self, _id: &str) -> bool {
-        todo!()
+    pub fn is_running(&self, id: &str) -> bool {
+        worker::is_running(self, id)
+    }
+
+    /// Whether `stop` ended the last work on it.
+    pub fn was_stopped(&self, id: &str) -> bool {
+        store::check_id(id).is_ok() && self.experiment_dir(id).join(worker::STOP).exists()
     }
 }
 
 /// Every program that calls `Store::start` calls this first in `main`. `Store::start` starts the same exe again as the
 /// background process; there this does the work and returns true, and `main` ends.
 pub fn is_worker() -> bool {
-    false
+    worker::run_if_asked()
 }
 
 /// The commits of the skills repo, newest first, for the picker of a version.
@@ -126,6 +167,14 @@ impl Runner {
 
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    /// Waits until the work is done, without stopping it.
+    fn join(&self) {
+        let mut thread = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(thread) = thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 

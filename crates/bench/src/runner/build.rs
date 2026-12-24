@@ -14,7 +14,7 @@ use crate::files::{at, copy_dir, entries, move_dir};
 use crate::freeze::{frames_dir, is_video, now};
 use crate::process::{Ended, Tree};
 use crate::result::{self, Verdict};
-use crate::{Outcome, Result, Run, State, Version, claude, outside, prompt};
+use crate::{Outcome, Result, Run, State, Version, claude, outside, places, prompt};
 
 /// The file in a run that says where its work folder is.
 pub const WORK_NOTE: &str = "work.txt";
@@ -40,6 +40,22 @@ pub fn remove_work(folder: &Path) {
 }
 
 pub fn build(work: &Work, run: &Run) {
+    let halted = || work.halted.load(Ordering::SeqCst);
+    // Its clock starts only once it has a place.
+    let _place = match work.place(run, &Outcome::default(), places::take, halted) {
+        Ok(Some(place)) => place,
+        Ok(None) => return,
+        Err(reason) => {
+            work.halted.store(true, Ordering::SeqCst);
+            return work.save(
+                run,
+                &Outcome {
+                    reason,
+                    ..Outcome::default()
+                },
+            );
+        }
+    };
     let mut outcome = Outcome {
         state: State::Building,
         started: Some(now()),

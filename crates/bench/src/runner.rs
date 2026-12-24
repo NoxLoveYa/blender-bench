@@ -5,16 +5,26 @@ mod photograph;
 
 use std::collections::VecDeque;
 use std::fs::{self, File, TryLockError};
+use std::io;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::Duration;
 
 use crate::files::{at, write_json};
+use crate::places::Place;
 use crate::store::check_id;
-use crate::{Experiment, Outcome, Result, Run, Runner, State, Store};
+use crate::{Experiment, Outcome, Result, Run, Runner, State, Store, worker};
 
 /// The name of every thread of a runner.
 pub const THREAD: &str = "bench-runner";
+
+/// Why a run waits while the places of the PC are all taken.
+const NO_PLACE: &str = "Waits for a free place";
+const STOPPED: &str = "Stopped";
+/// How often the stop file and a taken place are looked at again.
+const LOOK: Duration = Duration::from_millis(200);
 
 type Changed = Box<dyn Fn() + Send + Sync>;
 
@@ -45,17 +55,51 @@ impl Work {
         }
         (self.changed)();
     }
+
+    /// Waits for a place among the jobs of the whole PC, and says so in the run. None: a stop or `give_up` ended
+    /// the wait, and the run is as `waiting` again.
+    fn place(
+        &self,
+        run: &Run,
+        waiting: &Outcome,
+        take: fn() -> Result<Option<Place>>,
+        give_up: impl Fn() -> bool,
+    ) -> Result<Option<Place>> {
+        let mut said = false;
+        loop {
+            if self.stopped() || give_up() {
+                let mut outcome = waiting.clone();
+                if self.stopped() {
+                    outcome.reason = STOPPED.into();
+                }
+                self.save(run, &outcome);
+                return Ok(None);
+            }
+            if let Some(place) = take()? {
+                return Ok(Some(place));
+            }
+            if !said {
+                let mut outcome = waiting.clone();
+                outcome.reason = NO_PLACE.into();
+                self.save(run, &outcome);
+                said = true;
+            }
+            thread::sleep(LOOK);
+        }
+    }
 }
 
 pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
     check_id(id)?;
     // Held while this runner lives: so a `Building` on disk is from a crash when we get it.
-    let lock_file = store.experiment_dir(id).join("lock");
-    let lock = File::create(&lock_file).map_err(at(&lock_file))?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Err("this experiment is already running".into()),
-        Err(TryLockError::Error(e)) => return Err(at(&lock_file)(e)),
+    let folder = store.experiment_dir(id);
+    let lock = lock(&folder.join(worker::LOCK))?;
+    // A stop that was for the runner before this one.
+    let stop_file = folder.join(worker::STOP);
+    if let Err(e) = fs::remove_file(&stop_file)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(at(&stop_file)(e));
     }
     let mut experiment = store.experiment(id)?;
     for run in &mut experiment.runs {
@@ -78,6 +122,19 @@ pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
         queue: Mutex::new(queue),
     };
     let done = running.clone();
+    let (asked, busy) = (stop.clone(), running.clone());
+    // `Store::stop` of any process.
+    thread::Builder::new()
+        .spawn(move || {
+            while busy.load(Ordering::SeqCst) {
+                if stop_file.exists() {
+                    asked.store(true, Ordering::SeqCst);
+                    break;
+                }
+                thread::sleep(LOOK);
+            }
+        })
+        .map_err(|e| format!("no thread: {e}"))?;
     let thread = thread::Builder::new()
         .name(THREAD.into())
         .spawn(move || {
@@ -94,20 +151,42 @@ pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
     })
 }
 
-/// Puts a run that a crash left half done back to the step before.
+/// The lock of an experiment. A moment of patience: a look at it by `is_running` holds it for a moment.
+fn lock(path: &Path) -> Result<File> {
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(at(path))?;
+    for _ in 0..50 {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
+            Err(TryLockError::Error(e)) => return Err(at(path)(e)),
+        }
+    }
+    Err("this experiment is already running".into())
+}
+
+/// Puts a run that a crash left half done back to the step before, and drops the reason it waited for.
 fn recover(run: &mut Run) -> Result<()> {
     let state = match run.outcome.state {
         State::Building => State::Waiting,
         State::Photographing => State::Built,
+        state @ (State::Waiting | State::Built) if !run.outcome.reason.is_empty() => state,
         _ => return Ok(()),
     };
-    if state == State::Waiting {
+    if run.outcome.state == State::Building
         // Its work folder stayed behind, where a later build could read it.
-        if let Ok(folder) = fs::read_to_string(run.dir.join(build::WORK_NOTE)) {
-            build::remove_work(folder.trim().as_ref());
-        }
+        && let Ok(folder) = fs::read_to_string(run.dir.join(build::WORK_NOTE))
+    {
+        build::remove_work(folder.trim().as_ref());
+    }
+    if state == State::Waiting {
         run.outcome = Outcome::default();
     }
+    run.outcome.reason.clear();
     run.outcome.state = state;
     write_json(&run.dir.join("outcome.json"), &run.outcome)
 }

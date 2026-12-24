@@ -21,10 +21,28 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Writes under another name, then renames, so that a reader never sees half a file.
+fn json<T: Serialize>(path: &Path, value: &T) -> Result<String> {
+    serde_json::to_string_pretty(value).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let text =
-        serde_json::to_string_pretty(value).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_text(path, &json(path, value)?)
+}
+
+/// As `write_json`, but never over a file that is there, also when two write it at once.
+pub fn write_new_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let temporary = path.with_extension(format!("{}.new", std::process::id()));
+    fs::write(&temporary, json(path, value)?).map_err(at(&temporary))?;
+    let linked = fs::hard_link(&temporary, path);
+    let _ = fs::remove_file(&temporary);
+    linked.map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => format!("{} is there already", path.display()),
+        _ => at(path)(e),
+    })
+}
+
+/// Writes under another name, then renames, so that a reader never sees half a file.
+pub fn write_text(path: &Path, text: &str) -> Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&temporary, text).map_err(at(&temporary))?;
     let mut tries = 0;

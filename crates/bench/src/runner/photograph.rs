@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::Work;
 use crate::files::{at, read_json};
 use crate::process::{Ended, Tree};
-use crate::{Checks, Outcome, Result, Run, State, claude};
+use crate::{Checks, Outcome, Result, Run, State, claude, places};
 
 /// The exit code of the script for a file that the model got wrong.
 const BROKEN: i32 = 3;
@@ -15,6 +15,14 @@ const LIMIT: Duration = Duration::from_secs(20 * 60);
 
 pub fn photograph(work: &Work, run: &Run) {
     let mut outcome = run.outcome.clone();
+    let _place = match work.place(run, &outcome, places::take_picture, || false) {
+        Ok(Some(place)) => place,
+        Ok(None) => return,
+        Err(reason) => {
+            outcome.reason = reason;
+            return work.save(run, &outcome);
+        }
+    };
     outcome.state = State::Photographing;
     outcome.reason.clear();
     work.save(run, &outcome);

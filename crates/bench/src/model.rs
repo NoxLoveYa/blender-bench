@@ -72,6 +72,28 @@ pub struct NewExperiment {
     pub by: String,
 }
 
+/// A case to be added to the store.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewCase {
+    pub id: String,
+    pub title: String,
+    /// The time limit of one build.
+    pub minutes: u32,
+    /// A file with the prompt; it is copied.
+    pub prompt: PathBuf,
+    /// `reference` of a view is a file anywhere; it is copied into `refs/`.
+    pub views: Vec<View>,
+    /// More reference files; they are copied into `refs/`.
+    pub refs: Vec<PathBuf>,
+}
+
+/// A folder of an experiment that does not read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Damaged {
+    pub id: String,
+    pub error: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Experiment {
     pub id: String,
