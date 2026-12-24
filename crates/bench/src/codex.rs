@@ -123,10 +123,12 @@ fn skill_files(root: &Path) -> Result<Vec<PathBuf>> {
                 if name == "SKILL.md" {
                     found.push(path);
                 }
-            } else if depth < SKILL_DEPTH && !name.starts_with('.') && seen.len() < SKILL_FOLDERS {
-                if seen.insert(fs::canonicalize(&path).map_err(at(&path))?) {
-                    queue.push_back((path, depth + 1));
-                }
+            } else if depth < SKILL_DEPTH
+                && !name.starts_with('.')
+                && seen.len() < SKILL_FOLDERS
+                && seen.insert(fs::canonicalize(&path).map_err(at(&path))?)
+            {
+                queue.push_back((path, depth + 1));
             }
         }
     }
