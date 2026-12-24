@@ -18,24 +18,26 @@ pub fn photograph(work: &Work, run: &Run) {
     let waits = |reason: &str| {
         let mut waiting = outcome.clone();
         waiting.reason = reason.into();
-        work.save(run, &waiting);
+        // Pictures cost nothing: a failed write only stops the runner's new sessions.
+        let _ = work.save(run, &waiting);
     };
     let _place = match work.place(places::take_picture, || false, waits) {
         Ok(Some(place)) => place,
         Ok(None) => return,
         Err(reason) => {
             outcome.reason = reason;
-            return work.save(run, &outcome);
+            let _ = work.save(run, &outcome);
+            return;
         }
     };
     outcome.state = State::Photographing;
     outcome.reason.clear();
-    work.save(run, &outcome);
+    let _ = work.save(run, &outcome);
     if let Err(reason) = attempt(work, run, &mut outcome) {
         // Not the model's fault: the next start tries again.
         (outcome.state, outcome.reason) = (State::Built, reason);
     }
-    work.save(run, &outcome);
+    let _ = work.save(run, &outcome);
 }
 
 fn attempt(work: &Work, run: &Run, outcome: &mut Outcome) -> Result<()> {

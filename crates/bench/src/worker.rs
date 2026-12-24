@@ -53,7 +53,7 @@ pub fn is_running(store: &Store, id: &str) -> bool {
 }
 
 /// Removes a stop that was for the runner before the next one.
-pub fn clear_stop(folder: &Path) -> Result<()> {
+fn clear_stop(folder: &Path) -> Result<()> {
     let stop = folder.join(STOP);
     match fs::remove_file(&stop) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(&stop)(e)),

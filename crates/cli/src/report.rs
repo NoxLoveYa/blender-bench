@@ -242,7 +242,7 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-const INTERRUPTED: &str = "Interrupted: `continue` does it again";
+const INTERRUPTED: &str = "Interrupted: `continue` goes on with it";
 
 /// State and reason of a run. Without a process, what was at work was interrupted.
 fn state_of(run: &Run, running: bool) -> (State, &str) {

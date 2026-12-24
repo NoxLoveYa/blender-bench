@@ -179,25 +179,12 @@ pub fn skill_commits(repo: &Path, limit: usize) -> Result<Vec<SkillCommit>> {
 }
 
 /// One experiment at work on threads of its own. Dropping it stops it.
-pub struct Runner {
+struct Runner {
     stop: Arc<AtomicBool>,
-    running: Arc<AtomicBool>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Runner {
-    /// Does every run that has no final state yet: also how an experiment goes on after a stop or a crash.
-    /// `changed` is called from a worker thread after each change on disk; the caller reads the store again.
-    pub fn start(
-        store: Store,
-        experiment: &str,
-        changed: impl Fn() + Send + Sync + 'static,
-    ) -> Result<Self> {
-        let folder = store.experiment_dir(experiment);
-        let ready = move || worker::clear_stop(&folder);
-        runner::start(store, experiment, Box::new(changed), Start::Continue, ready)
-    }
-
     /// Ends the processes of this experiment. Runs that were building go back to `Waiting`.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
@@ -210,10 +197,6 @@ impl Runner {
         if let Some(thread) = thread.take() {
             let _ = thread.join();
         }
-    }
-
-    pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::SeqCst)
     }
 
     /// Waits until the work is done, without stopping it.

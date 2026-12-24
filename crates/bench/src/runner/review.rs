@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::build::{self, WORK_NOTE};
+use super::build;
 use super::{STOPPED, Start, Work};
 use crate::agent::{self, ReviewInput};
 use crate::figures::Counts;
@@ -87,11 +87,8 @@ pub fn recover(experiment: &Path, review: &mut Review, start: Start) -> Result<(
         (Start::Review, ReviewState::Reviewing) => INTERRUPTED,
         (Start::Review, ReviewState::Waiting) => return Ok(()),
     };
-    if review.state == ReviewState::Reviewing
-        && let Ok(folder) =
-            fs::read_to_string(reviews::folder(experiment, &review.id).join(WORK_NOTE))
-    {
-        build::remove_work(folder.trim().as_ref());
+    if review.state == ReviewState::Reviewing {
+        build::clear_work(&reviews::folder(experiment, &review.id));
     }
     review.state = ReviewState::Waiting;
     review.reason = reason.into();
@@ -104,6 +101,7 @@ fn save(work: &Work, review: &Review) -> Result<()> {
     let saved = reviews::save(&experiment, review);
     if let Err(e) = &saved {
         eprintln!("{e}");
+        work.unwritable.store(true, Ordering::SeqCst);
     }
     (work.changed)();
     saved
@@ -253,8 +251,7 @@ fn ask(
 ) -> std::result::Result<Vec<answer::Mark>, Trouble> {
     let halt = Trouble::Halt;
     fs::create_dir_all(blind).map_err(|e| halt(at(blind)(e)))?;
-    let note = folder.join(WORK_NOTE);
-    fs::write(&note, blind.to_string_lossy().as_bytes()).map_err(|e| halt(at(&note)(e)))?;
+    build::note_work(folder, blind).map_err(halt)?;
     let provider = provider_of(&review.reviewer.model).map_err(halt)?;
     let attached = provider == Provider::OpenAi;
     let filled = blind::fill(blind, experiment, runs, attached).map_err(halt)?;
@@ -280,7 +277,7 @@ fn ask(
     if work.stopped() {
         return Err(halt(STOPPED.into()));
     }
-    if work.halted(provider).load(Ordering::SeqCst) {
+    if work.halted(provider) {
         return Err(halt(format!(
             "Not started: an earlier session of {program} halted"
         )));
@@ -308,7 +305,7 @@ fn ask(
         Verdict::Failed(reason) => return Err(halt(reason)),
         Verdict::Halt(reason) => {
             // Nor would another review of this provider get further now.
-            work.halted(provider).store(true, Ordering::SeqCst);
+            work.halt(provider);
             return Err(halt(reason));
         }
     }

@@ -227,6 +227,10 @@ def check_glb(path):
 def photograph(blend, glb, shots, case):
     with open(case, encoding="utf-8") as file:
         views = json.load(file)["views"]
+    for view in views:
+        # Not `Broken`: a bad name is the fault of the case, not of the model.
+        if os.path.basename(view["name"]) != view["name"]:
+            raise ValueError(f"the view name {view['name']!r} leads out of the shots folder")
     open_blend(blend)
     scene, shown = stage()
     checks, center, size = measure(shown)
