@@ -14,7 +14,7 @@ pub struct Rank {
     pub quality: f64,
     /// The average time of its builds.
     pub seconds: f64,
-    /// 0 to 100: the fastest version's time against this one's.
+    /// 0 to 100: the fastest version's time against this one's; 0 when all its builds failed.
     pub speed: f64,
     /// 0 to 100: quality and speed by their shares.
     pub score: f64,
@@ -68,10 +68,17 @@ pub fn ranking(experiment: &Experiment, review: &Review, quality_share: f32) -> 
         .iter()
         .map(|v| averages(experiment, &v.id).time.map_or(0.0, |t| t.average))
         .collect();
-    let fastest = times
+    // A version that made nothing was not fast.
+    let made = |version: &Version| {
+        let done = |r: &Run| r.version == version.id && r.outcome.state == State::Done;
+        experiment.runs.iter().any(done)
+    };
+    let fastest = experiment
+        .versions
         .iter()
-        .copied()
-        .filter(|&t| t > 0.0)
+        .zip(&times)
+        .filter(|&(version, &t)| t > 0.0 && made(version))
+        .map(|(_, &t)| t)
         .fold(f64::MAX, f64::min);
     let mut ranked: Vec<(Rank, f64)> = experiment
         .versions
@@ -79,7 +86,9 @@ pub fn ranking(experiment: &Experiment, review: &Review, quality_share: f32) -> 
         .zip(times)
         .map(|(version, seconds)| {
             let (quality, variance) = quality_of(experiment, review, &version.id);
-            let speed = if seconds > 0.0 {
+            let speed = if !made(version) {
+                0.0
+            } else if seconds > 0.0 {
                 100.0 * fastest / seconds
             } else {
                 100.0
@@ -419,19 +428,20 @@ mod tests {
     }
 
     #[test]
-    fn all_failed_still_ranks_by_speed() {
+    fn a_version_that_made_nothing_gets_no_speed() {
+        // `b` failed fast: neither points for it, nor is `a` measured against it.
         assert_eq!(
-            rows(&[("a", 40.0, None), ("b", 10.0, None)]),
+            rows(&[("b", 10.0, None), ("a", 40.0, Some((60.0, 0.0)))]),
             [
-                row("b", 1, 0.0, 100.0, 25.0, false),
-                row("a", 2, 0.0, 25.0, 6.25, false),
+                row("a", 1, 60.0, 100.0, 70.0, false),
+                row("b", 2, 0.0, 0.0, 0.0, false),
             ]
         );
         assert_eq!(
-            rows(&[("a", 10.0, None), ("b", 10.0, None)]),
+            rows(&[("a", 40.0, None), ("b", 10.0, None)]),
             [
-                row("a", 1, 0.0, 100.0, 25.0, false),
-                row("b", 1, 0.0, 100.0, 25.0, true),
+                row("a", 1, 0.0, 0.0, 0.0, false),
+                row("b", 1, 0.0, 0.0, 0.0, true),
             ]
         );
     }

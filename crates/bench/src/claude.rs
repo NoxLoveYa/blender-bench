@@ -31,6 +31,10 @@ fn program() -> Result<PathBuf> {
     if let Some(path) = env::var_os("BENCH_CLAUDE") {
         return Ok(path.into());
     }
+    // Only tests move the state: one that forgot its stand-in must not spend the owner's allowance.
+    if env::var_os("BENCH_STATE_DIR").is_some() {
+        return Err("BENCH_STATE_DIR is for tests: set BENCH_CLAUDE to a stand-in too".into());
+    }
     let path = env::var_os("PATH").unwrap_or_default();
     env::split_paths(&path)
         .flat_map(|folder| {

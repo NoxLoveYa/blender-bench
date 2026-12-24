@@ -263,16 +263,15 @@ missing).
 - A pass's `quality` is (40 % shape + 20 % joins + 25 % materials + 15 % details) × 10. A run's score is the mean of
   the three passes; `spread` is the highest minus the lowest.
 - A version's `quality` is the mean over its runs; a failed run counts 0. `speed` is 100 × the fastest version's
-  average time / this one's (times count all ended builds, also failed ones). `score` is 75 % quality and 25 % speed.
+  average time / this one's (times count all ended builds, also failed ones; 0 when all of them failed). `score` is 75 % quality and 25 % speed.
 - `close` is true when the gap in score to the version above is less than 2 points, or less than the standard error of
   the difference of their qualities (from how far the runs and the passes are apart) times the quality share. Do not
   call such a pair ranked.
 
 **What it does not mean.** It is one model's opinion of rendered pictures: it does not test the files (textures in the
 GLB, topology, how it works in a game). Scores of different reviews, reviewers or benchmarks are not comparable. A
-version whose builds all failed has quality 0 but still gets points for speed. Read the `notes` and look at the pictures
-before you conclude. A note names a result by its letter in that pass; `pass-<n>.json` in the review's `dir` says which
-run had which letter.
+version whose builds all failed gets 0 for quality and for speed. Read the `notes` and look at the pictures before you
+conclude. If a note names a result by a letter, `pass-<n>.json` in the review's `dir` says which run had it in that pass.
 
 ## Troubleshooting
 
