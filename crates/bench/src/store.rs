@@ -130,13 +130,14 @@ pub fn experiments(store: &Store) -> Result<Vec<Experiment>> {
     let mut all = entries(&store.root().join("experiments"))?
         .into_iter()
         .filter(|folder| folder.join("experiment.json").is_file())
-        .map(|folder| {
-            experiment(
-                store,
-                &folder.file_name().unwrap_or_default().to_string_lossy(),
-            )
+        // A damaged one does not hide the others; `experiment` still says what is wrong with it.
+        .filter_map(|folder| {
+            let id = folder.file_name().unwrap_or_default().to_string_lossy();
+            experiment(store, &id)
+                .inspect_err(|e| eprintln!("experiment {id} is left out: {e}"))
+                .ok()
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Vec<_>>();
     all.sort_by(|a, b| (b.created, &b.id).cmp(&(a.created, &a.id)));
     Ok(all)
 }
@@ -199,6 +200,37 @@ pub fn experiment(store: &Store, id: &str) -> Result<Experiment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_experiment_is_left_out() {
+        let root = std::env::temp_dir().join(format!("bench-damaged-{}", std::process::id()));
+        for (id, json) in [
+            (
+                "good",
+                r#"{"title":"","created":1,"parallel":1,"case":"c","versions":[],"runs":[]}"#,
+            ),
+            ("bad", "{"),
+        ] {
+            let folder = root.join("experiments").join(id);
+            std::fs::create_dir_all(folder.join("case")).unwrap();
+            std::fs::write(folder.join("experiment.json"), json).unwrap();
+            std::fs::write(
+                folder.join("case/case.json"),
+                r#"{"title":"","minutes":1,"views":[]}"#,
+            )
+            .unwrap();
+        }
+        let store = Store::open(&root).unwrap();
+        let listed: Vec<String> = experiments(&store)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        let bad = experiment(&store, "bad");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(listed, ["good"]);
+        assert!(bad.is_err());
+    }
 
     #[test]
     fn ids_are_plain_names() {
