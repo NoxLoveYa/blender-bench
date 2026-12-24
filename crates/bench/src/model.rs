@@ -35,7 +35,7 @@ pub struct Version {
     #[serde(skip)]
     pub id: String,
     pub title: String,
-    /// A full model id, such as `claude-opus-5-6`.
+    /// A full model id, such as `claude-opus-5-6` or `gpt-6.3-astra`: `Provider::of` tells which program runs it.
     pub model: String,
     /// `low`, `medium`, `high`, `xhigh` or `max`.
     pub effort: String,
@@ -76,10 +76,10 @@ pub struct NewExperiment {
     pub human_first: bool,
 }
 
-/// The Claude model that reviews, chosen by the user. `default` is the first of `reviewers`.
+/// The model that reviews, chosen by the user. `default` is the first of `reviewers`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reviewer {
-    /// A full model id, such as `claude-opus-5-6`.
+    /// A full model id of either provider, as `Version::model`.
     pub model: String,
     /// One of `EFFORTS`.
     pub effort: String,
@@ -113,6 +113,7 @@ pub struct Review {
     /// All its sessions together, also those that gave no usable answer.
     #[serde(default)]
     pub seconds: f64,
+    /// At list price; 0 is unknown, never free.
     #[serde(default)]
     pub cost_usd: f64,
     /// Passes done, of `PASSES`.
@@ -272,12 +273,14 @@ pub struct Outcome {
     /// The whole build, from the start of the process to its end.
     #[serde(default)]
     pub seconds: f64,
-    /// The part of it spent waiting for the model.
+    /// The part of it spent waiting for the model; 0 is unknown, which it always is with Codex.
     #[serde(default)]
     pub model_seconds: f64,
-    /// At list price, also on a subscription.
+    /// At list price, also on a subscription. 0 is unknown (a build cut off before its end, a model with no known
+    /// price), never free: show it as unknown.
     #[serde(default)]
     pub cost_usd: f64,
+    /// Turns of the agent. Codex calls a whole run one turn, so for it these are the steps in its log.
     #[serde(default)]
     pub turns: u32,
     #[serde(default)]

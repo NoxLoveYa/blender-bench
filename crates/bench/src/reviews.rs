@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use crate::figures::Counts;
 use crate::files::{at, entries, read_json, write_json};
-use crate::store::{EFFORTS, is_model_id};
-use crate::{OfferedReviewer, Result, Review, ReviewState, Reviewer, Store};
+use crate::providers::provider_of;
+use crate::store::EFFORTS;
+use crate::{MODELS, OfferedReviewer, Result, Review, ReviewState, Reviewer, Store};
 
 /// Sessions of one review. Each scores every result.
 pub const PASSES: u32 = 3;
@@ -15,21 +16,14 @@ pub const PASSES: u32 = 3;
 /// The effort of a reviewer when none is said.
 const EFFORT: &str = "high";
 
-const OFFERED: [(&str, &str); 4] = [
-    ("claude-fable-5-2", "Fable 5.2"),
-    ("claude-opus-5-6", "Opus 5.6"),
-    ("claude-sonnet-5-6", "Sonnet 5.6"),
-    ("claude-haiku-5-5", "Haiku 5.5"),
-];
-
-/// The reviewers to offer, the default first. Any other full Claude model id is accepted too.
+/// The reviewers to offer, the default first: `MODELS`. Any other full id of either provider is accepted too.
 pub fn reviewers() -> Vec<OfferedReviewer> {
-    OFFERED
+    MODELS
         .iter()
-        .map(|&(model, title)| OfferedReviewer {
-            title,
+        .map(|model| OfferedReviewer {
+            title: model.title,
             reviewer: Reviewer {
-                model: model.into(),
+                model: model.id.into(),
                 effort: EFFORT.into(),
             },
         })
@@ -39,20 +33,14 @@ pub fn reviewers() -> Vec<OfferedReviewer> {
 impl Default for Reviewer {
     fn default() -> Self {
         Self {
-            model: OFFERED[0].0.into(),
+            model: MODELS[0].id.into(),
             effort: EFFORT.into(),
         }
     }
 }
 
 pub fn check(reviewer: &Reviewer) -> Result<()> {
-    let model = &reviewer.model;
-    if !model.starts_with("claude-") || !is_model_id(model) {
-        return Err(format!(
-            "\"{model}\" is not a full Claude model id, such as {}",
-            OFFERED[0].0
-        ));
-    }
+    provider_of(&reviewer.model)?;
     if !EFFORTS.contains(&reviewer.effort.as_str()) {
         return Err(format!("the effort is one of {}", EFFORTS.join(", ")));
     }
