@@ -32,6 +32,8 @@ const LIMIT: Duration = Duration::from_secs(30 * 60);
 const PATIENCE: Duration = Duration::from_secs(5);
 /// Why a review that a crash cut off waits.
 const INTERRUPTED: &str = "Interrupted";
+/// Why one that was asked for earlier and never begun waits while another is done.
+const NOT_BEGUN: &str = "Not begun yet";
 
 /// Why a session gave no marks.
 enum Trouble {
@@ -90,6 +92,12 @@ pub fn recover(experiment: &Path, review: &mut Review, start: Start) -> Result<(
         }
         (Start::Continue | Start::Again(_), _) => String::new(),
         (Start::Review(_), ReviewState::Reviewing) => INTERRUPTED.into(),
+        // It would be paid for unasked, along with the one that is asked for.
+        (Start::Review(id), ReviewState::Waiting)
+            if review.reason.is_empty() && review.id != id =>
+        {
+            NOT_BEGUN.into()
+        }
         (Start::Review(_), ReviewState::Waiting) => return Ok(()),
     };
     if review.state == ReviewState::Reviewing {

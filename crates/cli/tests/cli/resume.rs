@@ -489,9 +489,13 @@ fn a_cut_run_can_be_left_out_unpaid() {
         );
     }
     assert_eq!(count(&bench.stub(), "prompt-"), 0);
+    // Another review is done alone; only `continue` does the first one.
+    bench.ok(&["review", &id, "--by", "test"]);
+    waits(&bench, &id);
+    assert_eq!(count(&bench.stub(), "prompt-"), 3);
     bench.ok(&["continue", &id]);
     finishes(&bench, &id);
-    assert_eq!(count(&bench.stub(), "prompt-"), 3);
+    assert_eq!(count(&bench.stub(), "prompt-"), 6);
     assert_eq!(calls(&bench, "-p").len(), 1);
 
     let ranking = bench.ok(&["ranking", &id])["ranking"].clone();
@@ -521,5 +525,5 @@ fn a_cut_run_can_be_left_out_unpaid() {
         bench.ok(&["ranking", &id])["ranking"],
         serde_json::json!([])
     );
-    assert_eq!(count(&bench.stub(), "prompt-"), 3);
+    assert_eq!(count(&bench.stub(), "prompt-"), 6);
 }
