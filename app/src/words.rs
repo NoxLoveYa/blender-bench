@@ -776,7 +776,7 @@ pub fn pending_review(review: &Review, running: bool, is_built: bool) -> (String
         return (
             format!("The review by {model} has no result"),
             format!(
-                "It used all {MOST_SESSIONS} sessions a review may take, and too few gave a usable answer. Only a new review can give a result."
+                "None of the {MOST_SESSIONS} sessions a review may take is left, and it has too few usable answers. Only a new review can give a result."
             ),
         );
     }

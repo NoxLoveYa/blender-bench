@@ -27,7 +27,9 @@ pub fn pending(experiment: &Experiment, running: bool) -> Option<&Review> {
 
 /// Nothing of it is done yet, and nothing went wrong: it was asked for before the builds ended.
 pub fn is_new(review: &Review) -> bool {
-    review.started.is_none() && review.reason.is_empty()
+    // The engine's reasons for one it has not come to.
+    let reasons = ["", "Not begun yet", "Not started yet"];
+    review.started.is_none() && reasons.contains(&review.reason.as_str())
 }
 
 /// It was cut off and cannot go on: the user has it built again or leaves it out, or nobody does.
