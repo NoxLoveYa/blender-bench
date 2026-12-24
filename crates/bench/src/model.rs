@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::{MOST_SESSIONS, PASSES};
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Case {
     /// The folder's name; not in the file.
@@ -119,9 +121,19 @@ pub struct Review {
     /// Passes done, of `PASSES`.
     #[serde(default)]
     pub passes: u32,
+    /// Sessions that did any work, over every start of this review: never more than `MOST_SESSIONS`.
+    #[serde(default)]
+    pub sessions: u32,
     /// One for each run with pictures, once the state is `Done`; a failed run has none.
     #[serde(default)]
     pub scores: Vec<Score>,
+}
+
+impl Review {
+    /// It has used all its sessions without an end: continuing does nothing for it, only a new review does.
+    pub fn is_spent(&self) -> bool {
+        self.state != ReviewState::Done && self.passes < PASSES && self.sessions >= MOST_SESSIONS
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,6 +300,14 @@ pub struct Outcome {
     /// Paths outside the work folder that its log shows it opened. Blender and the frozen files do not count.
     #[serde(default)]
     pub outside: Vec<String>,
+    /// How often its session was cut off, by a stop, a crash or a limit, and then gone on with. `seconds` and
+    /// `cost_usd` are of all its parts.
+    #[serde(default)]
+    pub resumed: u32,
+    /// With `Waiting`: its session was cut off and cannot be gone on with. Only `Store::build_again` builds it, as that
+    /// spends one more session.
+    #[serde(default)]
+    pub lost: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

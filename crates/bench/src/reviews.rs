@@ -113,6 +113,7 @@ pub fn add(experiment: &Path, reviewer: &Reviewer, by: &str) -> Result<String> {
             seconds: 0.0,
             cost_usd: 0.0,
             passes: 0,
+            sessions: 0,
             scores: Vec::new(),
         },
     )?;

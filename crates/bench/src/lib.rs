@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::SystemTime;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -112,8 +113,14 @@ impl Store {
 
     /// Does every run that is left, in a background process of its own: it goes on when the caller ends. Also how a
     /// benchmark continues after a stop or a crash. Returns once that process has the benchmark, or says why it has not.
-    pub fn start(&self, id: &str) -> Result<()> {
+    /// `asked` is when the user or the agent asked for it: a `stop` that came later wins.
+    pub fn start(&self, id: &str, _asked: SystemTime) -> Result<()> {
         worker::start(self, id, Start::Continue)
+    }
+
+    /// Builds a `lost` run anew and does what else is left, as `start`. It spends one more session.
+    pub fn build_again(&self, _id: &str, _run: &str, _asked: SystemTime) -> Result<()> {
+        Err("not built yet".into())
     }
 
     /// The owner's ranking and notes: the stored one, or a new one that holds only the letters of the results, drawn
@@ -141,8 +148,15 @@ impl Store {
     }
 
     /// Asks for a blind review of a finished benchmark and starts the background process if none runs; gives the id
-    /// of the review. No review is ever overwritten: each call adds one. `by` is empty for the user.
-    pub fn review(&self, id: &str, reviewer: &Reviewer, by: &str) -> Result<String> {
+    /// of the review. No review is ever overwritten: each call adds one. `by` is empty for the user; `asked`
+    /// as in `start`.
+    pub fn review(
+        &self,
+        id: &str,
+        reviewer: &Reviewer,
+        by: &str,
+        _asked: SystemTime,
+    ) -> Result<String> {
         let review = reviews::ask(self, id, reviewer, by)?;
         worker::start(self, id, Start::Review).map_err(|e| {
             reviews::did_not_start(&self.experiment_dir(id), &review, &e);

@@ -1,7 +1,7 @@
 //! Benchmarks: plan, start, look at them, wait for them, stop and go on.
 
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bench::{NewExperiment, Result, Store, figures};
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ pub fn start(args: Args) -> Result<Output> {
         return Err("--by is missing: say who asks, such as the name of your agent".into());
     }
     let id = store.create(&new)?;
-    store.start(&id).map_err(|e| {
+    store.start(&id, SystemTime::now()).map_err(|e| {
         format!("\"{id}\" is made but did not start: {e}. `bbench continue {id}` tries again.")
     })?;
     plan["id"] = json!(id);
@@ -158,7 +158,7 @@ pub fn resume(args: Args) -> Result<Output> {
     let id = args.word("the id of the benchmark")?;
     let store = Store::find()?;
     experiment(&store, id)?;
-    store.start(id)?;
+    store.start(id, SystemTime::now())?;
     let (experiment, status) = look(&store, id)?;
     Ok(Output::Json(report::summary(&experiment, &status)))
 }

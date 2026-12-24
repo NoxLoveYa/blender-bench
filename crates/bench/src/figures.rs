@@ -420,6 +420,7 @@ mod tests {
             seconds: 0.0,
             cost_usd: 0.0,
             passes: PASSES,
+            sessions: PASSES,
             scores: vec![],
         };
         let mut experiment = Experiment {

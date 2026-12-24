@@ -5,6 +5,7 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 use bench::{
     Case, Experiment, Judgement, NewExperiment, Result, Reviewer, SkillCommit, Store, Version,
@@ -116,11 +117,11 @@ impl Source for Disk {
     }
 
     fn start(&self, id: &str) -> Result<()> {
-        self.store()?.start(id)
+        self.store()?.start(id, SystemTime::now())
     }
 
     fn review(&self, id: &str, reviewer: &Reviewer) -> Result<String> {
-        self.store()?.review(id, reviewer, "")
+        self.store()?.review(id, reviewer, "", SystemTime::now())
     }
 
     fn judge(&self, id: &str) -> Result<Judgement> {

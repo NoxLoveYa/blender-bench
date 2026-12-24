@@ -1,5 +1,7 @@
 //! Blind reviews of a finished benchmark, and the ranking from one.
 
+use std::time::SystemTime;
+
 use bench::{Experiment, Provider, Result, Review, ReviewState, Reviewer, State, Store, figures};
 use serde_json::{Value, json};
 
@@ -50,7 +52,7 @@ pub fn review(args: Args) -> Result<Output> {
     }
     let store = Store::find()?;
     let versions = experiment(&store, id)?.versions;
-    let review = store.review(id, &asked, by)?;
+    let review = store.review(id, &asked, by, SystemTime::now())?;
     Ok(Output::Json(json!({
         "id": id,
         "review": review,

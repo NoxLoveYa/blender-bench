@@ -198,6 +198,7 @@ pub fn asked(experiment: &Experiment, reviewer: Reviewer) -> Review {
         seconds: 0.0,
         cost_usd: 0.0,
         passes: 0,
+        sessions: 0,
         scores: Vec::new(),
     }
 }
@@ -232,6 +233,7 @@ pub fn finished(
         seconds: 402.0,
         cost_usd: 1.86,
         passes: PASSES,
+        sessions: PASSES,
         scores: scores.collect(),
         ..asked(experiment, reviewer)
     }
