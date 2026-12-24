@@ -8,7 +8,7 @@ mod order;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use bench::figures::{Counts, HumanRank};
+use bench::figures::{Counts, HumanRank, human_ranking};
 use bench::{Experiment, Judgement, Run, State as RunState, View, letter};
 use slint::{ComponentHandle as _, ModelRc, SharedString, VecModel};
 
@@ -932,7 +932,7 @@ fn versions(
     page: &Page,
     tile: impl Fn(usize) -> RankTile,
 ) -> Vec<VersionNotes> {
-    let ranks = reviews::own_ranks(experiment, &page.mine);
+    let ranks = human_ranking(experiment, &page.mine);
     let mut builds = app.rank().builds.borrow_mut();
     builds.resize_with(experiment.versions.len(), Rc::default);
     let one = |(version, model): (&bench::Version, &Rc<VecModel<RankTile>>)| {

@@ -239,7 +239,7 @@ fn a_lost_build_is_left_out_only_after_a_question_and_then_its_review_can_go_on(
     bench.write_outcome("a", "opus-2", r#"{"state":"waiting","lost":true}"#);
     bench.write_review(
         "a",
-        r#"{"reviewer":{"model":"claude-fable-5-2","effort":"high"},"state":"waiting"}"#,
+        r#"{"reviewer":{"model":"claude-fable-5-2","effort":"high"},"state":"waiting","sessions":0}"#,
     );
     let opened = open_with(bench.clone(), 1280, 800);
     let window = &opened.window;

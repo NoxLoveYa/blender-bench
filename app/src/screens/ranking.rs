@@ -3,7 +3,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use bench::figures::{Averages, Counts, HumanRank, QUALITY_SHARE, Rank, averages, may_favour_own};
+use bench::figures::{
+    Averages, Counts, HumanRank, QUALITY_SHARE, Rank, averages, human_ranking, may_favour_own,
+    ranking,
+};
 use bench::{Experiment, PASSES, Review, ReviewState, Run, State as RunState, Version};
 use slint::{ComponentHandle as _, ModelRc, VecModel};
 
@@ -106,7 +109,7 @@ pub fn chosen<'a>(app: &App, experiment: &'a Experiment) -> Option<&'a Review> {
 fn own_ranks(experiment: &Experiment) -> Vec<HumanRank> {
     let judgement = experiment.judgement.as_ref();
     let submitted = judgement.filter(|j| j.ranked.is_some());
-    submitted.map_or_else(Vec::new, |j| reviews::own_ranks(experiment, j))
+    submitted.map_or_else(Vec::new, |j| human_ranking(experiment, j))
 }
 
 fn title_of<'a>(experiment: &'a Experiment, id: &str) -> &'a str {
@@ -212,7 +215,7 @@ pub fn draw(app: &App) {
             return;
         };
         let review = chosen(app, experiment);
-        let ranks = review.map_or_else(Vec::new, |r| reviews::ranks(experiment, r, share));
+        let ranks = review.map_or_else(Vec::new, |r| ranking(experiment, r, share));
         let running = data.is_running(&experiment.id);
         let mine = own_ranks(experiment);
         let placed = !ranks.is_empty() || !mine.is_empty();

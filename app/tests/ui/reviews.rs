@@ -220,13 +220,13 @@ fn a_review_on_disk_shows_by_itself() {
         bench.set_running("a", running);
         a_second_later(&opened);
     };
-    write(r#""reviewing""#, "", true);
+    write(r#""reviewing","sessions":2"#, "", true);
     let now = ranking.get_now();
     assert!(now.live);
     assert_eq!(now.pass, "Pass 2 of 3");
 
     // It halts, and Continue is there for it.
-    let halted = r#""waiting","reason":"Claude Code: You've hit your limit.""#;
+    let halted = r#""waiting","reason":"Claude Code: You've hit your limit.","sessions":2"#;
     write(halted, "", false);
     let now = ranking.get_now();
     assert!(!now.live && now.text.contains("hit your limit"));
@@ -247,7 +247,7 @@ fn a_review_on_disk_shows_by_itself() {
         )
     };
     let scores = [score("opus-1"), score("opus-2")].join(",");
-    write(r#""done""#, &scores, true);
+    write(r#""done","sessions":3"#, &scores, true);
     assert!(ranking.get_ranked() && !ranking.get_now().there);
     assert_eq!(ranking.get_rows().row_data(0).unwrap().quality, "80");
 }

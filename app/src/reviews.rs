@@ -1,7 +1,7 @@
 //! What the reviews of a benchmark mean for the window: which one counts, which one is under way, and who leads.
 
-use bench::figures::{Counts, HumanRank, QUALITY_SHARE, Rank, human_ranking, ranking};
-use bench::{Experiment, Judgement, Outcome, Review, ReviewState, Score, State};
+use bench::figures::{Counts, QUALITY_SHARE, Rank, ranking};
+use bench::{Experiment, Outcome, Review, ReviewState, Score, State};
 
 /// The newest finished one.
 pub fn newest(experiment: &Experiment) -> Option<&Review> {
@@ -76,27 +76,6 @@ pub fn is_out(experiment: &Experiment, version: &str) -> bool {
     left_out(experiment, version) > 0 && runs.all(|r| r.outcome.state == State::LeftOut)
 }
 
-/// The versions by a review, without those that are out: they have no place, not even the last one.
-pub fn ranks(experiment: &Experiment, review: &Review, share: f32) -> Vec<Rank> {
-    let mut ranks = ranking(experiment, review, share);
-    ranks.retain(|r| !is_out(experiment, &r.version));
-    ranks
-}
-
-/// The same by the user's own order.
-pub fn own_ranks(experiment: &Experiment, judgement: &Judgement) -> Vec<HumanRank> {
-    let mut ranks = human_ranking(experiment, judgement);
-    ranks.retain(|r| !is_out(experiment, &r.version));
-    // One with nothing to compare counts as half won, which can be a place in the middle.
-    for i in 0..ranks.len() {
-        ranks[i].place = match i.checked_sub(1) {
-            Some(above) if ranks[above].wins == ranks[i].wins => ranks[above].place,
-            _ => i as u32 + 1,
-        };
-    }
-    ranks
-}
-
 pub fn score<'a>(review: &'a Review, run: &str) -> Option<&'a Score> {
     review.scores.iter().find(|s| s.run == run)
 }
@@ -121,7 +100,7 @@ pub fn places(ranks: &[Rank]) -> Vec<u32> {
 
 /// For the list: "Best: Opus with skills". `None` without a finished review, or with nothing to compare.
 pub fn outcome(experiment: &Experiment) -> Option<String> {
-    let ranks = ranks(experiment, newest(experiment)?, QUALITY_SHARE);
+    let ranks = ranking(experiment, newest(experiment)?, QUALITY_SHARE);
     if ranks.len() < 2 {
         return None;
     }
