@@ -1,0 +1,113 @@
+import { Label, PageBody, PageScreen, Tokens, Words } from "@nuk/nuk.slint";
+import { AverageRow, VersionTable } from "../state.slint";
+import { BenchmarkHead } from "head.slint";
+
+component Cell inherits VerticalLayout {
+    in property <string> text;
+    in property <string> line;
+
+    alignment: center;
+
+    Words {
+        horizontal-alignment: right;
+        text: root.text;
+        font-weight: Tokens.weight-strong;
+    }
+
+    if root.line != "": Label {
+        horizontal-alignment: right;
+        text: root.line;
+    }
+}
+
+// The columns, the same for the names over them and for every version.
+component Row inherits HorizontalLayout {
+    in property <AverageRow> item;
+    in property <bool> names;
+
+    padding-left: 20px;
+    padding-right: 20px;
+    spacing: Tokens.narrow ? 14px : 32px;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+
+        if root.names: Label { text: root.item.name; }
+
+        if !root.names: Words {
+            min-width: 0px;
+            text: root.item.name;
+            font-weight: Tokens.weight-title;
+            overflow: elide;
+        }
+
+        if !root.names: Label {
+            min-width: 0px;
+            text: root.item.line;
+            overflow: elide;
+        }
+    }
+
+    for cell in [
+        { text: root.item.done, line: "", wide: 44px },
+        { text: root.item.failed, line: "", wide: 44px },
+        { text: root.item.time, line: root.item.range, wide: 190px },
+        { text: root.item.cost, line: "", wide: 84px },
+        { text: root.item.triangles, line: "", wide: 112px },
+    ]: Rectangle {
+        width: cell.wide;
+
+        if root.names: Label {
+            width: 100%;
+            height: 100%;
+            horizontal-alignment: right;
+            text: cell.text;
+        }
+
+        if !root.names: Cell {
+            width: 100%;
+            height: 100%;
+            text: cell.text;
+            line: cell.line;
+        }
+    }
+}
+
+export component AveragesScreen inherits PageScreen {
+    entered => { head.focus-tabs(); }
+
+    head := BenchmarkHead { page: true; }
+
+    PageBody {
+        Row {
+            height: 32px;
+            names: true;
+            item: { name: "Version", done: "Done", failed: "Failed", time: "Average time", cost: "Average cost", triangles: "Average triangles" };
+        }
+
+        VerticalLayout {
+            spacing: Tokens.gap;
+
+            for row in VersionTable.rows: Rectangle {
+                height: 76px;
+                border-radius: Tokens.radius-card;
+                background: Tokens.sheet;
+
+                Row { item: row; }
+            }
+        }
+
+        Rectangle { height: 16px; }
+
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+
+            Label {
+                text: "Time and cost count every build that ended, also those that failed. Costs are list prices.";
+                wrap: word-wrap;
+            }
+        }
+    }
+}

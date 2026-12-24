@@ -528,6 +528,7 @@ name = "blender-bench"
 version = "0.1.0"
 dependencies = [
  "bench",
+ "image",
  "nuk",
  "nuk-build",
  "nuk-desktop",
@@ -2943,6 +2944,7 @@ version = "2.1.0"
 source = "git+https://github.com/NoxLoveYa/native-ui-kit?tag=v2.1.0#7acd62b96fba19b70013d4e338b8eb39dcded124"
 dependencies = [
  "log",
+ "png",
  "slint",
  "windows-sys 0.61.2",
 ]

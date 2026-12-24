@@ -1,0 +1,19 @@
+//! The window of Blender Bench. A library beside the binary, so that the tests can open it.
+
+mod app;
+mod art;
+mod figures;
+mod jobs;
+mod pictures;
+mod screens;
+pub mod source;
+mod words;
+
+/// What the `.slint` files make.
+pub mod ui {
+    slint::include_modules!();
+    nuk::glue!(MainWindow);
+}
+
+pub use app::App;
+pub use art::icon;

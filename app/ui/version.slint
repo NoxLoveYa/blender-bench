@@ -1,0 +1,72 @@
+import { ButtonKind, Dialog, Field, Ground, MenuButton, SettingRow } from "@nuk/nuk.slint";
+import { NewVersion } from "state.slint";
+
+component Picker inherits MenuButton {
+    kind: ButtonKind.plain;
+    on: Ground.pop;
+    small: true;
+    align-right: true;
+    max-width: 240px;
+}
+
+export component VersionDialog inherits Dialog {
+    open: NewVersion.open;
+    title: "New version";
+    text: "A model, its effort and the skills it reads.";
+    main: "Save the version";
+    main-enabled: NewVersion.title != "";
+    main-tip: "Give the version a name first";
+    wide: true;
+    own-focus: true;
+    accepted => { NewVersion.saved(); }
+    cancelled => { NewVersion.cancelled(); }
+
+    VerticalLayout {
+        padding-top: 18px;
+
+        Field {
+            name: "Name";
+            hint: "Name";
+            tall: true;
+            first: true;
+            on: Ground.pop;
+            text <=> NewVersion.title;
+            edited(text) => { NewVersion.title-edited(text); }
+        }
+
+        Rectangle { height: 12px; }
+
+        SettingRow {
+            title: "Model";
+            text: "The Claude model that builds.";
+
+            Picker {
+                text: NewVersion.model;
+                rows: NewVersion.models;
+                picked(i) => { NewVersion.model-picked(i); }
+            }
+        }
+
+        SettingRow {
+            title: "Effort";
+            text: "More takes longer and costs more.";
+
+            Picker {
+                text: NewVersion.effort;
+                rows: NewVersion.efforts;
+                picked(i) => { NewVersion.effort-picked(i); }
+            }
+        }
+
+        SettingRow {
+            title: "Skills";
+            text: NewVersion.skill-line;
+
+            Picker {
+                text: NewVersion.skill;
+                rows: NewVersion.skills;
+                picked(i) => { NewVersion.skills-picked(i); }
+            }
+        }
+    }
+}

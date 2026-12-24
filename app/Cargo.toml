@@ -1,15 +1,23 @@
-[package]
+﻿[package]
 name = "blender-bench"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[lib]
+name = "blender_bench"
+
 [dependencies]
 bench.workspace = true
+# The one Slint brings anyway; decodes and scales off the UI thread.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 nuk.workspace = true
 nuk-desktop.workspace = true
 slint.workspace = true
 
 [build-dependencies]
 nuk-build.workspace = true
+
+[dev-dependencies]
+nuk = { workspace = true, features = ["testing"] }

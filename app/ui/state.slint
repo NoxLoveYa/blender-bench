@@ -1,0 +1,212 @@
+import { Choice, MenuRow, Pick } from "@nuk/nuk.slint";
+
+// What Rust and the screens share. Rust writes it; the screens only call.
+
+export enum Screen { home, new, compare, runs, averages, settings }
+
+export global Nav {
+    in-out property <Screen> screen;
+    callback go(Screen);
+}
+
+// The rows of the menu that is open, for the "..." buttons; a right click uses `CardMenu` with the same rows.
+export global RowMenu {
+    in property <[MenuRow]> rows;
+    callback opening(string, int);
+    callback picked(int);
+}
+
+export struct HomeRow {
+    title: string,
+    case: string,
+    versions: string,
+    // What it does now, with its icon.
+    state: string,
+    icon: string,
+    progress: string,
+    share: float,
+    when: string,
+    // One result of each of the first versions.
+    pictures: int,
+    first: image,
+    second: image,
+    third: image,
+    ground: color,
+}
+
+export global Home {
+    in property <[HomeRow]> rows;
+    in property <bool> loaded;
+    // Why there is nothing to show.
+    in property <string> trouble;
+    in property <string> sub;
+    in-out property <int> current: -1;
+    in-out property <length> at;
+    callback opened(int);
+    callback retried();
+    // The place of one picture, in pixels of the screen.
+    callback sized(int, int);
+}
+
+export struct CaseItem {
+    title: string,
+    note: string,
+    has-reference: bool,
+    picture: image,
+}
+
+export struct VersionItem {
+    title: string,
+    line: string,
+    checked: bool,
+}
+
+// A new benchmark.
+export global New {
+    in property <[CaseItem]> cases;
+    in property <[VersionItem]> versions;
+    in property <int> case;
+    in property <int> repeats;
+    in property <int> parallel;
+    in-out property <string> title;
+    in property <string> builds;
+    in property <string> longest;
+    in property <bool> ready;
+    in property <string> why-not;
+    callback case-picked(int);
+    callback version-toggled(int);
+    callback repeats-picked(int);
+    callback parallel-picked(int);
+    callback title-edited(string);
+    callback started();
+    callback folder-asked();
+    callback sized(int, int);
+}
+
+// A new version, in a dialog.
+export global NewVersion {
+    in property <bool> open;
+    in-out property <string> title;
+    in property <[MenuRow]> models;
+    in property <string> model;
+    in property <[MenuRow]> efforts;
+    in property <string> effort;
+    in property <[MenuRow]> skills;
+    in property <string> skill;
+    in property <string> skill-line;
+    callback asked();
+    callback title-edited(string);
+    callback model-picked(int);
+    callback effort-picked(int);
+    callback skills-picked(int);
+    callback saved();
+    callback cancelled();
+}
+
+// The benchmark that is open.
+export global Benchmark {
+    in property <string> title;
+    in property <string> sub;
+    in property <bool> running;
+    in property <bool> unfinished;
+    callback stopped();
+    callback continued();
+}
+
+export struct RunItem {
+    // The name of the version, over its runs.
+    heading: bool,
+    name: string,
+    line: string,
+    icon: string,
+    // At work: the time runs.
+    live: bool,
+    time: string,
+    cost: string,
+    triangles: string,
+    outside: bool,
+    picture: image,
+    ground: color,
+}
+
+export global Runs {
+    in property <[RunItem]> rows;
+    in-out property <int> current: -1;
+    in-out property <length> at;
+    callback clicked(int);
+    callback outside-asked(int);
+    callback sized(int, int);
+}
+
+// What there is to know about one run.
+export global Details {
+    in property <bool> open;
+    in property <string> title;
+    in property <string> text;
+    in property <string> outside;
+    callback closed();
+    callback folder-asked();
+}
+
+export struct Tile {
+    name: string,
+    // "Run 2"; "" for the reference.
+    run: string,
+    line: string,
+    picture: image,
+    ground: color,
+}
+
+export global Compare {
+    in property <[Tile]> tiles;
+    in property <[Choice]> angles;
+    // -1 while it is turned to a frame between them.
+    in property <int> angle;
+    in property <int> frame;
+    // Where the camera is, in words.
+    in property <string> degrees;
+    in property <[Pick]> results;
+    in property <bool> one-of-each;
+    in property <[MenuRow]> other-runs;
+    callback sized(int, int);
+    callback turned(int);
+    callback angle-picked(int);
+    callback result-toggled(int);
+    callback results-cleared();
+    callback one-of-each-asked();
+    callback other-runs-asked(int);
+    callback run-picked(int, int);
+}
+
+export struct AverageRow {
+    name: string,
+    line: string,
+    done: string,
+    failed: string,
+    time: string,
+    range: string,
+    cost: string,
+    triangles: string,
+}
+
+export global VersionTable {
+    in property <[AverageRow]> rows;
+}
+
+export global Preferences {
+    // 0 follows the system, 1 is light, 2 dark.
+    in property <int> theme;
+    in property <bool> autostart;
+    callback theme-picked(int);
+    callback autostart-toggled(bool);
+}
+
+// A question before something that can't be undone.
+export global Question {
+    in property <bool> open;
+    in property <string> title;
+    in property <string> text;
+    in property <string> main;
+    in property <string> cancel;
+    callback answered(bool);
+}
