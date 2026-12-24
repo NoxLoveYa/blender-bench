@@ -1,7 +1,8 @@
-//! An experiment at work: `parallel` builds at once, then the pictures one at a time.
+//! An experiment at work: `parallel` builds at once, then the pictures one at a time, then the reviews.
 
 mod build;
 mod photograph;
+mod review;
 
 use std::collections::VecDeque;
 use std::fs::{self, File, TryLockError};
@@ -56,32 +57,25 @@ impl Work {
         (self.changed)();
     }
 
-    /// Waits for a place among the jobs of the whole PC, and says so in the run. None: a stop or `give_up` ended
-    /// the wait, and the run is as `waiting` again.
+    /// Waits for a place among the jobs of the whole PC; `waits` saves why the job waits. None: a stop or
+    /// `give_up` ended the wait.
     fn place(
         &self,
-        run: &Run,
-        waiting: &Outcome,
         take: fn() -> Result<Option<Place>>,
         give_up: impl Fn() -> bool,
+        mut waits: impl FnMut(&str),
     ) -> Result<Option<Place>> {
         let mut said = false;
         loop {
             if self.stopped() || give_up() {
-                let mut outcome = waiting.clone();
-                if self.stopped() {
-                    outcome.reason = STOPPED.into();
-                }
-                self.save(run, &outcome);
+                waits(if self.stopped() { STOPPED } else { "" });
                 return Ok(None);
             }
             if let Some(place) = take()? {
                 return Ok(Some(place));
             }
             if !said {
-                let mut outcome = waiting.clone();
-                outcome.reason = NO_PLACE.into();
-                self.save(run, &outcome);
+                waits(NO_PLACE);
                 said = true;
             }
             thread::sleep(LOOK);
@@ -93,7 +87,8 @@ pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
     check_id(id)?;
     // Held while this runner lives: so a `Building` on disk is from a crash when we get it.
     let folder = store.experiment_dir(id);
-    let lock = lock(&folder.join(worker::LOCK))?;
+    let lock_file = folder.join(worker::LOCK);
+    let held = lock(&lock_file)?;
     // A stop that was for the runner before this one.
     let stop_file = folder.join(worker::STOP);
     if let Err(e) = fs::remove_file(&stop_file)
@@ -104,6 +99,9 @@ pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
     let mut experiment = store.experiment(id)?;
     for run in &mut experiment.runs {
         recover(run)?;
+    }
+    for review in &mut experiment.reviews {
+        review::recover(&folder, review)?;
     }
     let stop = Arc::new(AtomicBool::new(false));
     let running = Arc::new(AtomicBool::new(true));
@@ -139,7 +137,20 @@ pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
         .name(THREAD.into())
         .spawn(move || {
             run(&work);
-            drop(lock);
+            let mut held = Some(held);
+            let mut tried = Vec::new();
+            loop {
+                review::reviews(&work, &mut tried);
+                drop(held.take());
+                // A review asked for while this one ended: who asked saw the lock held and started nothing.
+                if work.stopped() || !review::waits(&work, &tried) {
+                    break;
+                }
+                match lock(&lock_file) {
+                    Ok(again) => held = Some(again),
+                    Err(_) => break,
+                }
+            }
             done.store(false, Ordering::SeqCst);
             (work.changed)();
         })

@@ -109,15 +109,18 @@ pub fn versions(store: &Store) -> Result<Vec<Version>> {
         .collect()
 }
 
+/// It goes on a command line.
+pub fn is_model_id(model: &str) -> bool {
+    model.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && model
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.[]".contains(c))
+}
+
 pub fn check_version(version: &Version) -> Result<()> {
     check_id(&version.id)?;
     let model = &version.model;
-    // It goes on a command line.
-    if !model.starts_with(|c: char| c.is_ascii_alphanumeric())
-        || !model
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_.[]".contains(c))
-    {
+    if !is_model_id(model) {
         return Err(format!("\"{model}\" is not a model id"));
     }
     if !EFFORTS.contains(&version.effort.as_str()) {
@@ -362,6 +365,52 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(listed, ["good"]);
         assert!(bad.is_err());
+    }
+
+    #[test]
+    fn an_old_experiment_reads_and_reviews_are_only_added() {
+        let root = std::env::temp_dir().join(format!("bench-old-{}", std::process::id()));
+        let folder = root.join("experiments/old");
+        std::fs::create_dir_all(folder.join("case")).unwrap();
+        // As written before there were reviews.
+        std::fs::write(
+            folder.join("experiment.json"),
+            r#"{"title":"Old","created":1,"by":"","parallel":1,"case":"c","versions":[],"runs":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("case/case.json"),
+            r#"{"title":"","minutes":1,"views":[]}"#,
+        )
+        .unwrap();
+        let store = Store::open(&root).unwrap();
+        let old = experiment(&store, "old").unwrap();
+
+        let reviewer = crate::Reviewer::default();
+        // By number: `review-10` is after `review-2`.
+        let added: Vec<String> = (0..10)
+            .map(|_| reviews::add(&folder, &reviewer, "x").unwrap())
+            .collect();
+        // Half made, and one with only what it must have.
+        std::fs::create_dir_all(folder.join("reviews/review-11")).unwrap();
+        std::fs::write(
+            folder.join("reviews/review-1/review.json"),
+            r#"{"reviewer":{"model":"claude-opus-5-6","effort":"low"}}"#,
+        )
+        .unwrap();
+        let next = reviews::add(&folder, &reviewer, "x").unwrap();
+        let read = experiment(&store, "old").unwrap().reviews;
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(old.reviews.is_empty());
+        assert_eq!(
+            (added[0].as_str(), next.as_str()),
+            ("review-1", "review-12")
+        );
+        let ids: Vec<&str> = read.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids[1..3], ["review-2", "review-3"]);
+        assert_eq!(ids[9..], ["review-10", "review-12"]);
+        assert_eq!(read[0].reviewer.effort, "low");
+        assert_eq!(read[0].state, crate::ReviewState::Waiting);
     }
 
     #[test]

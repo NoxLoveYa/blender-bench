@@ -6,9 +6,9 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::files::{at, copy_dir, entries, write_json};
-use crate::process;
 use crate::store::{self, ExperimentFile, check_id};
 use crate::{Case, NewExperiment, Outcome, Result, SkillCommit, Skills, Store, Version};
+use crate::{process, reviews};
 
 const SKILLS_REPO: &str = r"D:\Project\blender-dev-agents";
 
@@ -65,6 +65,9 @@ pub fn check(store: &Store, new: &NewExperiment) -> Result<(Case, Vec<Version>)>
     }
     if new.versions.is_empty() {
         return Err("choose at least one version".into());
+    }
+    if let Some(reviewer) = &new.review {
+        reviews::check(reviewer)?;
     }
     let case = store::case(store, &new.case)?;
     check_case(&case, &store.case_dir(&case.id))?;
@@ -181,6 +184,9 @@ fn fill(
         let dir = folder.join("runs").join(run);
         fs::create_dir_all(&dir).map_err(at(&dir))?;
         write_json(&dir.join("outcome.json"), &Outcome::default())?;
+    }
+    if let Some(reviewer) = &new.review {
+        reviews::add(folder, reviewer, &new.by)?;
     }
     let title = if new.title.trim().is_empty() {
         &case.title

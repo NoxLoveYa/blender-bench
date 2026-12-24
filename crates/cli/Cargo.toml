@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 bench.workspace = true
 # The same as the app: decodes and scales the pictures of `compare`.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image.workspace = true
 serde_json.workspace = true
 
 [[test]]
