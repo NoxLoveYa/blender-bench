@@ -565,3 +565,90 @@ fn the_ranking_of_the_user_stands_apart_from_the_review() {
         "Opus with skills"
     );
 }
+
+/// What the engine says of a run names it, and that tells which version it is of.
+#[test]
+fn no_error_names_a_run_or_a_version_before_the_blind_ranking() {
+    use blender_bench::ui::Shell;
+    let bench = Bench::new("rank-errors");
+    bench.add_blind("a");
+    let lost = r#"{"state":"waiting","lost":true}"#;
+    bench.write_outcome("a", "opus-1", lost);
+    let opened = open_with(bench.clone(), 1280, 800);
+    let window = &opened.window;
+    let benchmark = window.global::<Benchmark>();
+    let question = window.global::<Question>();
+    let shell = window.global::<Shell>();
+    let refused = "run \"opus-1\" holds no session: only a lost one is built again or left out";
+    let says = |start: &str| {
+        opened.settle();
+        let text = shell.get_toast_text();
+        assert!(shell.get_toast_open() && text.starts_with(start), "{text}");
+        assert!(!text.to_lowercase().contains("opus"), "{text}");
+        // The next one is not to pass on this one.
+        opened.app.kit().dismiss_error();
+    };
+    opened.app.open_at("a", Screen::Runs);
+    opened.settle();
+    assert!(benchmark.get_hidden() && benchmark.get_again());
+
+    // Another window left it out while the question was open.
+    benchmark.invoke_leave_asked();
+    bench.write_outcome("a", "opus-1", r#"{"state":"left-out"}"#);
+    *bench.refuses.lock().unwrap() = refused;
+    question.invoke_answered(Answer::Main);
+    says("The build was not left out.");
+    assert!(!benchmark.get_again(), "the list was not read again");
+
+    bench.write_outcome("a", "opus-1", lost);
+    opened.app.refresh();
+    opened.settle();
+    benchmark.invoke_again_asked();
+    question.invoke_answered(Answer::Main);
+    says("The build was not built again.");
+    benchmark.invoke_continued();
+    says("The benchmark did not go on.");
+    opened.app.ask_for_review(bench::Reviewer::default());
+    says("The review did not start.");
+    bench.set_running("a", true);
+    opened.app.refresh();
+    opened.settle();
+    benchmark.invoke_stopped();
+    says("The benchmark was not stopped.");
+    opened.app.quit(|_| ());
+    opened.settle();
+    question.invoke_answered(Answer::Far);
+    says("The benchmark was not stopped.");
+    bench.set_running("a", false);
+
+    // Its notes too.
+    bench.write_outcome("a", "opus-1", r#"{"state":"done","seconds":60}"#);
+    opened.app.refresh();
+    opened.settle();
+    opened.app.open("a");
+    opened.settle();
+    let rank = window.global::<Rank>();
+    rank.invoke_typed(Note::Worse, 0, "Too thin".into());
+    testing::advance(1000);
+    says("Not saved: ");
+    opened.app.go(Screen::Home);
+    says("Your notes were not saved: ");
+
+    // The list, of a file that does not read.
+    bench.write_outcome("a", "opus-1", "{");
+    opened.app.refresh();
+    opened.settle();
+    opened.app.refresh();
+    opened.settle();
+    let row = window.global::<Home>().get_rows().row_data(0).unwrap();
+    let damage = row.damage;
+    assert!(damage.starts_with("outcome.json of a build"), "{damage}");
+
+    // Where nothing is hidden, the engine has the word.
+    bench.add("b", "Open", "", 50, false);
+    opened.app.refresh();
+    opened.settle();
+    opened.app.start("b".into(), std::time::SystemTime::now());
+    opened.settle();
+    assert_eq!(shell.get_toast_text(), refused);
+}

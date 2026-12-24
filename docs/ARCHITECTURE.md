@@ -91,7 +91,13 @@ not be saved are lost. Each visible window looks at the store once a second (`ap
 every tenth time, and reads only what changed. One whose files do not read twice in a row is listed by its id, with what
 is wrong, its folder, and "Stop" while it runs. "Continue" shows only while something is left that it goes on with: a
 `lost` run has "Build again" and "Leave it out" instead, which ask first, and a review that used its 6 sessions "Ask for a
-new review". A start takes the time of the click that asked for it, so that a stop after the click wins.
+new review". A run that was cut and may still go on has the same two only in its menu and its details
+(`bench::may_give_up`, read when these open or the benchmark changed). A start takes the time of the click that asked for
+it, so that a stop after the click wins.
+
+What the engine says of an error can name a run or a version. While the names of a benchmark are hidden, or it does not
+read, the window tells its own words instead (`App::told`), and `stderr` has the rest. The list does not say of which
+build a damaged file is either.
 
 A run that is left out stays in the lists as "Left out" and counts nowhere. A version without any other run has no place:
 it stands last in the ranking, and says so in Compare beside one result of each other version.

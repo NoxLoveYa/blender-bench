@@ -53,7 +53,7 @@ pub fn review(args: Args) -> Result<Output> {
         return Err("--by is missing: say who asks, such as the name of your agent".into());
     }
     let store = Store::find()?;
-    let versions = experiment(&store, id)?.versions;
+    let versions = figures::compared(&experiment(&store, id)?);
     let review = store.review(id, &asked, by, now)?;
     Ok(Output::Json(json!({
         "id": id,
@@ -157,7 +157,7 @@ pub fn ranking(args: Args) -> Result<Output> {
         "review": review.id,
         "reviewer": report::reviewer(&review.reviewer),
         "quality_share": percent,
-        "warning": report::warning(&experiment.versions, &review.reviewer),
+        "warning": report::warning(&figures::compared(&experiment), &review.reviewer),
         "ranking": ranking,
     })))
 }

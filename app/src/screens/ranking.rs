@@ -4,8 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use bench::figures::{
-    Averages, Counts, HumanRank, QUALITY_SHARE, Rank, averages, human_ranking, may_favour_own,
-    ranking,
+    Averages, Counts, HumanRank, QUALITY_SHARE, Rank, averages, compared, human_ranking,
+    may_favour_own, ranking,
 };
 use bench::{Experiment, PASSES, Review, ReviewState, Run, State as RunState, Version};
 use slint::{ComponentHandle as _, ModelRc, VecModel};
@@ -242,7 +242,7 @@ pub fn draw(app: &App) {
             };
             let rows: Vec<_> = finished(experiment).map(row).collect();
             global.set_reviews(ModelRc::from(rows.as_slice()));
-            let favours = may_favour_own(&experiment.versions, &review.reviewer);
+            let favours = may_favour_own(&compared(experiment), &review.reviewer);
             let line = favours.then(|| words::may_favour(words::model(&review.reviewer.model)));
             global.set_favour(line.unwrap_or_default().into());
         }

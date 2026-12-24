@@ -19,9 +19,9 @@ enum Act {
     /// What this window shows, in another one.
     ThisWindow,
     Start(String),
-    /// This lost run of the open benchmark.
+    /// This run of the open benchmark, which is lost or was cut.
     BuildAgain(String),
-    /// The other way out of a lost run.
+    /// The other way out of such a run.
     LeaveOut(String),
     Stop(String),
     Folder(PathBuf),
@@ -187,10 +187,7 @@ fn of_run(app: &App, icons: &Icons, index: usize) -> Vec<(MenuRow, Act)> {
             Act::Compare(run.id.clone()),
         ));
     }
-    if app.data(|d| {
-        d.opened()
-            .is_some_and(|e| runs::can_build_again(d, e, &run))
-    }) {
+    if app.data(runs::is_at_rest) && app.may_give_up(&run) {
         let left_out = app.window().global::<Glyphs>().get_left_out();
         rows.push((row("Leave it out", left_out), Act::LeaveOut(run.id.clone())));
         rows.push((

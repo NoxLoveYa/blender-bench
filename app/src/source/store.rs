@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::SystemTime;
 
 use bench::{
-    Case, Experiment, Judgement, NewExperiment, Result, Reviewer, SkillCommit, Store, Version,
+    Case, Experiment, Judgement, NewExperiment, Result, Reviewer, Run, SkillCommit, Store, Version,
 };
 use image::{ImageReader, RgbaImage};
 
@@ -107,6 +107,10 @@ impl Source for Disk {
 
     fn start(&self, id: &str, asked: SystemTime) -> Result<()> {
         self.store()?.start(id, asked)
+    }
+
+    fn may_give_up(&self, run: &Run) -> bool {
+        bench::may_give_up(run)
     }
 
     fn build_again(&self, id: &str, run: &str, asked: SystemTime) -> Result<()> {

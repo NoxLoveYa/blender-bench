@@ -21,6 +21,8 @@ pub struct State {
     size: Cell<(u32, u32)>,
     /// The folder of the run whose details are open.
     folder: RefCell<PathBuf>,
+    /// Whether that run may be given up, as the disk said when the details opened or the benchmark changed.
+    may_give_up: Cell<bool>,
     /// Of the picture in the details.
     details_size: Cell<(u32, u32)>,
 }
@@ -120,11 +122,10 @@ pub fn at(app: &App, index: usize) -> Option<Run> {
     app.data(|data| listed(data.revealed()?).nth(index)?.1.cloned())
 }
 
-/// It was cut off for good, and nothing else is built now. Then it can be left out too.
-pub fn can_build_again(data: &Data, experiment: &Experiment, run: &Run) -> bool {
-    reviews::is_lost(&run.outcome)
-        && !data.is_running(&experiment.id)
-        && !data.is_changing(&experiment.id)
+/// Nothing works on the open benchmark: a run of it that may be given up can be built again or left out.
+pub fn is_at_rest(data: &Data) -> bool {
+    let open = data.open.as_deref();
+    open.is_some_and(|id| !data.is_running(id) && !data.is_changing(id))
 }
 
 fn want(app: &App, experiment: &Experiment, run: &Run) -> Option<Want> {
@@ -193,14 +194,25 @@ pub fn redraw(app: &App) {
     redraw_details(app);
 }
 
+/// The run whose details are open.
+fn of_details(app: &App) -> Option<Run> {
+    if !app.window().global::<Details>().get_open() {
+        return None;
+    }
+    let folder = app.runs().folder.borrow().clone();
+    app.data(|d| d.revealed()?.runs.iter().find(|r| r.dir == folder).cloned())
+}
+
+/// A look at the store brought something: what the disk says of the run in the details may be old.
+pub fn refreshed(app: &App) {
+    if let Some(run) = of_details(app) {
+        app.runs().may_give_up.set(app.may_give_up(&run));
+    }
+}
+
 /// Details that are open tell what the run came to since.
 pub fn redraw_details(app: &App) {
-    let folder = app.runs().folder.borrow().clone();
-    let window = app.window();
-    if window.global::<Details>().get_open()
-        && let Some(run) =
-            app.data(|d| d.revealed()?.runs.iter().find(|r| r.dir == folder).cloned())
-    {
+    if let Some(run) = of_details(app) {
         write_details(app, run);
     }
 }
@@ -282,6 +294,7 @@ pub fn show_run(app: &App, id: &str) {
         return;
     };
     app.runs().folder.replace(run.dir.clone());
+    app.runs().may_give_up.set(app.may_give_up(&run));
     ask_for_pictures(app);
     write_details(app, run);
     app.window().global::<Details>().set_open(true);
@@ -342,7 +355,7 @@ fn write_details(app: &App, run: Run) {
 
         let running = data.is_running(&experiment.id);
         details.set_text(words::details(experiment, &run, running).into());
-        details.set_again(can_build_again(data, experiment, &run));
+        details.set_again(app.runs().may_give_up.get() && is_at_rest(data));
 
         let own = rank::of_run(experiment, &run);
         details.set_own_action(own.action.into());

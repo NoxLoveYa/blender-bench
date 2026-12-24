@@ -6,13 +6,15 @@ mod store;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use bench::{Case, Experiment, Judgement, NewExperiment, Result, Reviewer, SkillCommit, Version};
+use bench::{
+    Case, Experiment, Judgement, NewExperiment, Result, Reviewer, Run, SkillCommit, Version,
+};
 use image::RgbaImage;
 
 pub use demo::Demo;
 pub use store::Disk;
 
-/// Every call may take a while, so all are made off the UI thread.
+/// Every call may take a while, so all are made off the UI thread, but `may_give_up`.
 pub trait Source: Send + Sync {
     fn cases(&self) -> Result<Vec<Case>>;
     fn cases_dir(&self) -> PathBuf;
@@ -31,10 +33,12 @@ pub trait Source: Send + Sync {
     /// Does every run that is left, in the background, also after this window is gone. `asked` is the moment of the
     /// click, here and below: a stop that came later wins.
     fn start(&self, id: &str, asked: SystemTime) -> Result<()>;
-    /// Builds a lost run anew, and does what else is left.
+    /// Whether the run is lost or was cut: only such a one is built again or left out. Quick, but it reads the disk.
+    fn may_give_up(&self, run: &Run) -> bool;
+    /// Builds a run anew that `may_give_up`, and does what else is left.
     fn build_again(&self, id: &str, run: &str, asked: SystemTime) -> Result<()>;
-    /// Ends a lost run without building it: it counts for nothing, for good. Only while nothing is at work; it starts
-    /// nothing.
+    /// Ends a run that `may_give_up` without building it: it counts for nothing, for good. Only while nothing is at
+    /// work; it starts nothing.
     fn leave_out(&self, id: &str, run: &str) -> Result<()>;
     /// Asks the reviewer for one more review of a finished benchmark, which starts in the background. Gives its id.
     fn review(&self, id: &str, reviewer: &Reviewer, asked: SystemTime) -> Result<String>;

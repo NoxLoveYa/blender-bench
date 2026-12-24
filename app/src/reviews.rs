@@ -25,10 +25,13 @@ pub fn pending(experiment: &Experiment, running: bool) -> Option<&Review> {
         .or_else(|| reviews.last().filter(|r| is_spent(r, running)))
 }
 
-/// Nothing of it is done yet, and nothing went wrong: it was asked for before the builds ended.
+/// The engine's reason for a review that waits for its first start to be taken. A refused one goes away.
+pub const ASKED: &str = "Not started yet";
+
+/// Nothing of it is done yet, and nothing went wrong: it was asked for before the builds ended, or just now.
 pub fn is_new(review: &Review) -> bool {
     // The engine's reasons for one it has not come to.
-    let reasons = ["", "Not begun yet", "Not started yet"];
+    let reasons = ["", "Not begun yet", ASKED];
     review.started.is_none() && reasons.contains(&review.reason.as_str())
 }
 
