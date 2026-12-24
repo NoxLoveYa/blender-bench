@@ -1,0 +1,351 @@
+//! Makes an experiment: a frozen copy of the case and of each version's skills.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::files::{at, copy_dir, entries, write_json};
+use crate::process;
+use crate::store::{self, ExperimentFile, check_id};
+use crate::{Case, NewExperiment, Outcome, Result, SkillCommit, Skills, Store, Version};
+
+const SKILLS_REPO: &str = r"D:\Project\blender-dev-agents";
+const FRAMES: u32 = 24;
+
+pub fn is_video(path: &Path) -> bool {
+    path.extension().is_some_and(|e| {
+        ["mp4", "webm", "mov"]
+            .iter()
+            .any(|v| e.eq_ignore_ascii_case(v))
+    })
+}
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+pub fn skill_commits(repo: &Path, limit: usize) -> Result<Vec<SkillCommit>> {
+    let limit = format!("--max-count={limit}");
+    let log = git(
+        repo,
+        &["log", &limit, "--date=short", "--format=%h%x09%ad%x09%s"],
+    )?;
+    Ok(log
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            Some(SkillCommit {
+                hash: parts.next()?.into(),
+                date: parts.next()?.into(),
+                subject: parts.next()?.into(),
+            })
+        })
+        .collect())
+}
+
+fn git(repo: &Path, args: &[&str]) -> Result<String> {
+    process::output(Command::new("git").arg("-C").arg(repo).args(args))
+}
+
+pub fn create(store: &Store, new: &NewExperiment) -> Result<String> {
+    if !(1..=5).contains(&new.repeats) {
+        return Err("each version is built 1 to 5 times".into());
+    }
+    if new.parallel == 0 {
+        return Err("at least one build runs at a time".into());
+    }
+    if new.versions.is_empty() {
+        return Err("choose at least one version".into());
+    }
+    let case = store::case(store, &new.case)?;
+    check_case(&case, &store.case_dir(&case.id))?;
+    let mut versions: Vec<Version> = Vec::new();
+    for id in &new.versions {
+        if versions.iter().any(|v| &v.id == id) {
+            return Err(format!("version \"{id}\" is chosen twice"));
+        }
+        let version = store::version(store, id)?;
+        store::check_version(&version)?;
+        versions.push(version);
+    }
+
+    let created = now();
+    let all = store.root().join("experiments");
+    fs::create_dir_all(&all).map_err(at(&all))?;
+    let (id, folder) = new_folder(store, &format!("{created}-{}", case.id))?;
+    let frozen = fill(store, new, &case, &versions, created, &folder);
+    if frozen.is_err() {
+        let _ = fs::remove_dir_all(&folder);
+    }
+    frozen.map(|()| id)
+}
+
+fn new_folder(store: &Store, stem: &str) -> Result<(String, PathBuf)> {
+    for n in 1.. {
+        let id = if n == 1 {
+            stem.into()
+        } else {
+            format!("{stem}-{n}")
+        };
+        check_id(&id)?;
+        let folder = store.experiment_dir(&id);
+        match fs::create_dir(&folder) {
+            Ok(()) => return Ok((id, folder)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(at(&folder)(e)),
+        }
+    }
+    unreachable!()
+}
+
+fn check_case(case: &Case, folder: &Path) -> Result<()> {
+    let wrong = |what: String| Err(format!("case \"{}\": {what}", case.id));
+    if case.minutes == 0 {
+        return wrong("the time limit is 0 minutes".into());
+    }
+    if !folder.join("prompt.md").is_file() {
+        return wrong("prompt.md is missing".into());
+    }
+    for (i, view) in case.views.iter().enumerate() {
+        check_id(&view.name)?;
+        if case.views[..i]
+            .iter()
+            .any(|v| v.name.eq_ignore_ascii_case(&view.name))
+        {
+            return wrong(format!("two views are called {}", view.name));
+        }
+        if let Some(reference) = &view.reference {
+            let inside = reference
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+            // Only `refs/` is given to a build.
+            if !inside || !reference.starts_with("refs") || !folder.join(reference).is_file() {
+                return wrong(format!("{} is not a file in refs/", reference.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The first of every version, then the second of every version.
+fn run_order(versions: &[String], repeats: u32) -> Vec<String> {
+    (1..=repeats)
+        .flat_map(|n| versions.iter().map(move |v| format!("{v}-{n}")))
+        .collect()
+}
+
+fn fill(
+    store: &Store,
+    new: &NewExperiment,
+    case: &Case,
+    versions: &[Version],
+    created: u64,
+    folder: &Path,
+) -> Result<()> {
+    let case_dir = folder.join("case");
+    copy_dir(&store.case_dir(&case.id), &case_dir)?;
+    for file in entries(&case_dir.join("refs"))? {
+        if is_video(&file) {
+            extract_frames(&file)?;
+        }
+    }
+    let repo = std::env::var_os("BENCH_SKILLS_REPO")
+        .map_or_else(|| PathBuf::from(SKILLS_REPO), PathBuf::from);
+    for version in versions {
+        let target = folder.join("versions").join(&version.id);
+        fs::create_dir_all(&target).map_err(at(&target))?;
+        match &version.skills {
+            Skills::None => {}
+            Skills::WorkingCopy => copy_working(&repo, &target)?,
+            Skills::Commit(commit) => archive_commit(&repo, commit, &target)?,
+        }
+        write_json(&target.join("version.json"), version)?;
+    }
+    let runs = run_order(&new.versions, new.repeats);
+    for run in &runs {
+        let dir = folder.join("runs").join(run);
+        fs::create_dir_all(&dir).map_err(at(&dir))?;
+        write_json(&dir.join("outcome.json"), &Outcome::default())?;
+    }
+    let title = if new.title.trim().is_empty() {
+        &case.title
+    } else {
+        &new.title
+    };
+    write_json(
+        &folder.join("experiment.json"),
+        &ExperimentFile {
+            title: title.clone(),
+            created,
+            parallel: new.parallel,
+            case: case.id.clone(),
+            versions: new.versions.clone(),
+            runs,
+        },
+    )
+}
+
+/// The folder of the frames of a video reference.
+pub fn frames_dir(video: &Path) -> PathBuf {
+    let mut name = video.file_name().unwrap_or_default().to_os_string();
+    name.push("-frames");
+    video.with_file_name(name)
+}
+
+/// 24 frames, evenly spaced, so that every version gets the same ones.
+fn extract_frames(video: &Path) -> Result<()> {
+    let text = process::output(
+        Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(video),
+    )?;
+    let seconds: f64 = text
+        .trim()
+        .parse()
+        .map_err(|_| format!("{}: ffprobe finds no length", video.display()))?;
+    let folder = frames_dir(video);
+    fs::create_dir_all(&folder).map_err(at(&folder))?;
+    for i in 0..FRAMES {
+        let time = seconds * (f64::from(i) + 0.5) / f64::from(FRAMES);
+        let frame = folder.join(format!("{:02}.png", i + 1));
+        process::output(
+            Command::new("ffmpeg")
+                .args(["-v", "error", "-ss", &format!("{time:.3}"), "-i"])
+                .arg(video)
+                .args(["-frames:v", "1"])
+                .arg(&frame),
+        )?;
+        if !frame.is_file() {
+            return Err(format!("{}: no frame at {time:.3} s", video.display()));
+        }
+    }
+    Ok(())
+}
+
+/// The skills and the agent prompt as they are on disk, with edits that are not committed.
+fn copy_working(repo: &Path, target: &Path) -> Result<()> {
+    copy_dir(&repo.join("skills"), &target.join("skills"))?;
+    let agent = repo.join("agents").join("blender.md");
+    if agent.is_file() {
+        fs::copy(&agent, target.join("agent.md")).map_err(at(&agent))?;
+    }
+    Ok(())
+}
+
+/// The same from a commit, with `git archive`: it only reads the repo.
+fn archive_commit(repo: &Path, commit: &str, target: &Path) -> Result<()> {
+    if commit.len() < 4 || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("\"{commit}\" is not a commit hash"));
+    }
+    let listed = git(
+        repo,
+        &[
+            "ls-tree",
+            "--name-only",
+            commit,
+            "skills",
+            "agents/blender.md",
+        ],
+    )?;
+    if !listed.lines().any(|l| l == "skills") {
+        return Err(format!("commit {commit} has no skills folder"));
+    }
+    let tar = target.join("skills.tar");
+    let mut archive = Command::new("git");
+    archive
+        .arg("-C")
+        .arg(repo)
+        .args(["archive", "--format=tar", "-o"]);
+    archive.arg(&tar).arg(commit).args(listed.lines());
+    process::output(&mut archive)?;
+    // Windows' own tar: the one of Git reads `C:` as a remote host.
+    let system =
+        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    process::output(
+        Command::new(system.join("System32").join("tar.exe"))
+            .arg("-xf")
+            .arg(&tar)
+            .arg("-C")
+            .arg(target),
+    )?;
+    fs::remove_file(&tar).map_err(at(&tar))?;
+    let agents = target.join("agents");
+    if agents.is_dir() {
+        fs::rename(agents.join("blender.md"), target.join("agent.md")).map_err(at(&agents))?;
+        fs::remove_dir_all(&agents).map_err(at(&agents))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_version_gets_its_first_build_before_any_second() {
+        let versions = ["a".to_string(), "b-1".to_string()];
+        assert_eq!(
+            run_order(&versions, 3),
+            ["a-1", "b-1-1", "a-2", "b-1-2", "a-3", "b-1-3"]
+        );
+    }
+
+    #[test]
+    fn create_freezes_the_case_and_reads_back() {
+        let root = std::env::temp_dir().join(format!("bench-create-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("cases/box/refs")).unwrap();
+        fs::write(
+            root.join("cases/box/case.json"),
+            r#"{"title":"Box","minutes":1,"views":[]}"#,
+        )
+        .unwrap();
+        fs::write(root.join("cases/box/prompt.md"), "A box.").unwrap();
+        let store = Store::open(&root).unwrap();
+        let version = Version {
+            id: "bare".into(),
+            title: "Bare".into(),
+            model: "claude-haiku-5-5".into(),
+            effort: "low".into(),
+            skills: Skills::None,
+        };
+        store.save_version(&version).unwrap();
+        let mut new = NewExperiment {
+            title: String::new(),
+            case: "box".into(),
+            versions: vec!["bare".into()],
+            repeats: 6,
+            parallel: 1,
+        };
+        assert!(store.create(&new).is_err());
+        new.repeats = 2;
+        let id = store.create(&new).unwrap();
+        // Later edits do not reach it.
+        fs::write(root.join("cases/box/prompt.md"), "A ball.").unwrap();
+        let experiment = store.experiment(&id).unwrap();
+        assert_eq!(
+            fs::read_to_string(experiment.case_dir.join("prompt.md")).unwrap(),
+            "A box."
+        );
+        assert_eq!(experiment.title, "Box");
+        assert_eq!(experiment.versions, [version]);
+        let runs: Vec<_> = experiment
+            .runs
+            .iter()
+            .map(|r| (r.version.as_str(), r.number))
+            .collect();
+        assert_eq!(runs, [("bare", 1), ("bare", 2)]);
+        assert_eq!(store.experiments().unwrap().len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
