@@ -79,13 +79,19 @@ pub fn spends(
             let of = |model: &str| Provider::of(model) == Some(provider);
             let builds =
                 versions.iter().filter(|v| of(&v.model)).count() as u32 * builds_per_version;
-            let sessions = if reviewer.is_some_and(|r| of(&r.model)) {
-                bench::PASSES
+            let reviews = reviewer.is_some_and(|r| of(&r.model));
+            let (sessions, most) = if reviews {
+                (bench::PASSES, bench::MOST_SESSIONS)
             } else {
-                0
+                (0, 0)
             };
             (builds + sessions > 0).then(|| {
-                json!({ "account": provider.account(), "builds": builds, "review_sessions": sessions })
+                json!({
+                    "account": provider.account(),
+                    "builds": builds,
+                    "review_sessions": sessions,
+                    "review_sessions_most": most,
+                })
             })
         })
         .collect()
@@ -410,6 +416,7 @@ pub fn whole(experiment: &Experiment, status: &Status) -> Value {
                     "slowest": t.slowest,
                 })),
                 "cost_usd": averages.cost,
+                "cost_known_of": { "known": averages.cost_known, "ended": averages.ended },
                 "triangles": averages.triangles,
             });
             value

@@ -11,11 +11,14 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::files::{at, write_text};
+use crate::runner::{self, Start};
 use crate::store::check_id;
-use crate::{Result, Runner, Store, detach};
+use crate::{Result, Store, detach};
 
 /// The first argument of a worker, then the root, the experiment and the name of its note.
 const ARGUMENT: &str = "--bench-worker";
+/// In its place for `Start::Review`.
+const FOR_REVIEW: &str = "--bench-reviewer";
 /// Held by a runner while it works.
 pub const LOCK: &str = "lock";
 /// Held by a worker until its process is gone.
@@ -35,7 +38,7 @@ pub fn is_running(store: &Store, id: &str) -> bool {
     check_id(id).is_ok() && held(&store.experiment_dir(id).join(LOCK))
 }
 
-pub fn start(store: &Store, id: &str) -> Result<()> {
+pub fn start(store: &Store, id: &str, why: Start) -> Result<()> {
     // Says what is wrong with an experiment that is not there or damaged.
     store.experiment(id)?;
     if is_running(store, id) {
@@ -48,7 +51,11 @@ pub fn start(store: &Store, id: &str) -> Result<()> {
         .map_or(0, |d| d.as_nanos());
     let token = format!("start-{}-{nanos}", process::id());
     let root = store.root().to_string_lossy();
-    let pid = detach::launch(&exe, &[ARGUMENT, &root, id, &token], &[])?;
+    let argument = match why {
+        Start::Continue => ARGUMENT,
+        Start::Review => FOR_REVIEW,
+    };
+    let pid = detach::launch(&exe, &[argument, &root, id, &token], &[])?;
 
     // The worker answers with this note: empty when it has the benchmark, else why not.
     let note = folder.join(&token);
@@ -106,21 +113,23 @@ pub fn run_if_asked() -> bool {
     let [argument, root, id, token] = args.as_slice() else {
         return false;
     };
-    if argument != ARGUMENT {
-        return false;
-    }
+    let why = match argument {
+        a if a == ARGUMENT => Start::Continue,
+        a if a == FOR_REVIEW => Start::Review,
+        _ => return false,
+    };
     let (id, token) = (id.to_string_lossy(), token.to_string_lossy());
     if check_id(&id).is_err() || check_id(&token).is_err() {
         return true;
     }
     match Store::open(Path::new(root)) {
-        Ok(store) => work(&store, &id, &token),
+        Ok(store) => work(&store, &id, &token, why),
         Err(e) => eprintln!("{e}"),
     }
     true
 }
 
-fn work(store: &Store, id: &str, token: &str) {
+fn work(store: &Store, id: &str, token: &str, why: Start) {
     let folder = store.experiment_dir(id);
     let log = folder.join(LOG);
     match File::create(&log) {
@@ -132,7 +141,7 @@ fn work(store: &Store, id: &str, token: &str) {
             eprintln!("{e}");
         }
     };
-    match Runner::start(store.clone(), id, || {}) {
+    match runner::start(store.clone(), id, Box::new(|| {}), why) {
         Ok(runner) => {
             keep_alive(&folder.join(ALIVE));
             answer("");

@@ -20,15 +20,18 @@ pub struct ResultLine {
 }
 
 impl ResultLine {
-    /// The structured answer; else what the text holds as JSON, with or without a code fence.
-    pub fn answer(self) -> Option<Value> {
-        self.structured_output.or_else(|| json_in(&self.result?))
+    /// The structured answer; else the text.
+    pub fn answer(self) -> Option<String> {
+        self.structured_output
+            .map(|answer| answer.to_string())
+            .or(self.result)
     }
 }
 
 /// What a text holds as JSON, with or without a code fence.
 pub fn json_in(text: &str) -> Option<Value> {
-    serde_json::from_str(&text[text.find('{')?..=text.rfind('}')?]).ok()
+    // None, not a panic, when the last `}` comes before the first `{`.
+    serde_json::from_str(text.get(text.find('{')?..=text.rfind('}')?)?).ok()
 }
 
 #[derive(Debug, PartialEq)]
@@ -127,6 +130,11 @@ mod tests {
             Verdict::Halt("error_during_execution".into())
         );
         assert!(matches!(verdict("half a li"), Verdict::Halt(_)));
+    }
+
+    #[test]
+    fn braces_the_wrong_way_round_hold_no_json() {
+        assert_eq!(json_in("} abc {"), None);
     }
 
     #[test]

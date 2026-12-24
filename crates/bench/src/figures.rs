@@ -263,6 +263,9 @@ pub struct Averages {
     /// Of the builds that ended, also those that failed; waiting ones and those at work do not count.
     pub time: Option<Times>,
     pub cost: Option<f64>,
+    /// The ended builds whose cost is known, which alone `cost` is of, and all that ended.
+    pub cost_known: usize,
+    pub ended: usize,
     /// Of the results.
     pub triangles: Option<f64>,
 }
@@ -304,6 +307,8 @@ pub fn averages(experiment: &Experiment, version: &str) -> Averages {
             slowest: seconds.iter().copied().fold(0.0, f64::max),
         }),
         cost: mean(&costs),
+        cost_known: costs.len(),
+        ended: ended.len(),
         triangles: mean(&triangles),
     }
 }
@@ -389,11 +394,14 @@ mod tests {
             failed: 1,
             time: Some(times),
             cost: Some(2.0),
+            cost_known: 2,
+            ended: 2,
             triangles: Some(1000.0),
         };
         assert_eq!(averages(&experiment, "a"), a);
         assert_eq!(averages(&experiment, "c"), Averages::default());
-        assert_eq!(averages(&experiment, "d").cost, Some(4.0));
+        let d = averages(&experiment, "d");
+        assert_eq!((d.cost, d.cost_known, d.ended), (Some(4.0), 1, 2));
         assert_eq!(averages(&experiment, "e").cost, None);
     }
 

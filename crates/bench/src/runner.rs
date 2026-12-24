@@ -29,6 +29,15 @@ const LOOK: Duration = Duration::from_millis(200);
 
 type Changed = Box<dyn Fn() + Send + Sync>;
 
+/// Why a runner is started.
+#[derive(Clone, Copy)]
+pub enum Start {
+    /// `Store::start`: also takes up what was stopped or halted.
+    Continue,
+    /// A review was asked for: older ones that wait for a reason go on waiting.
+    Review,
+}
+
 /// What the threads of one runner share.
 struct Work {
     store: Store,
@@ -108,7 +117,7 @@ impl Work {
     }
 }
 
-pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
+pub fn start(store: Store, id: &str, changed: Changed, why: Start) -> Result<Runner> {
     check_id(id)?;
     // Held while this runner lives: so a `Building` on disk is from a crash when we get it.
     let folder = store.experiment_dir(id);
@@ -126,7 +135,7 @@ pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
         recover(run)?;
     }
     for review in &mut experiment.reviews {
-        review::recover(&folder, review)?;
+        review::recover(&folder, review, why)?;
     }
     let stop = Arc::new(AtomicBool::new(false));
     let running = Arc::new(AtomicBool::new(true));

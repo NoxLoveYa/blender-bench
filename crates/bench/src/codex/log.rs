@@ -93,7 +93,7 @@ pub fn ending(model: &str, log: &str, stderr: &str) -> Ending {
         model_seconds: 0.0,
         cost_usd: price::cost(model, &usage),
         turns,
-        answer: answer.as_deref().and_then(result::json_in),
+        answer,
     }
 }
 
@@ -118,7 +118,7 @@ mod tests {
         // 0.2M input at 8, 0.8M cached at 0.40, 0.1M output (the reasoning is in it) at 40.
         assert!((ending.cost_usd - 5.92).abs() < 1e-9, "{}", ending.cost_usd);
         assert_eq!((ending.turns, ending.model_seconds), (2, 0.0));
-        assert_eq!(ending.answer, Some(serde_json::json!({ "results": [] })));
+        assert_eq!(ending.answer.unwrap(), "```json\n{\"results\":[]}\n```");
         // A model with no known price: unknown, not free of charge in the report.
         assert_eq!(super::ending("gpt-9", LOG, "").cost_usd, 0.0);
     }

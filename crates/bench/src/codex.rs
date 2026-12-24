@@ -4,8 +4,10 @@
 mod log;
 mod price;
 
+use std::collections::{HashSet, VecDeque};
 use std::env;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -61,6 +63,10 @@ const REVIEW_OFF: [&str; 3] = ["shell_tool", "unified_exec", "view_image"];
 /// Codex puts these of its home folder into every session and has no switch for it.
 const OWN_INSTRUCTIONS: [&str; 2] = ["AGENTS.override.md", "AGENTS.md"];
 
+/// How far Codex 0.180.0 looks below a skills folder, and into how many folders at most.
+const SKILL_DEPTH: u32 = 6;
+const SKILL_FOLDERS: usize = 2000;
+
 /// The real program, not the npm shim: a `.cmd` or `.ps1` would add a shell between.
 fn program() -> Result<PathBuf> {
     agent::program(
@@ -92,35 +98,59 @@ fn own_instructions(codex_home: &Path) -> Option<PathBuf> {
         .find(|file| fs::read(file).is_ok_and(|bytes| !bytes.trim_ascii().is_empty()))
 }
 
-/// Every `SKILL.md` under `folder`.
-fn skill_files(folder: &Path, depth: u32, found: &mut Vec<PathBuf>) {
-    for path in entries(folder).unwrap_or_default() {
-        if path.is_dir() {
-            if depth > 0 {
-                skill_files(&path, depth - 1, found);
+/// Every `SKILL.md` that Codex can find under `root`: through links, not in hidden folders below it. A folder that
+/// cannot be read is an error, as a skill in it could not be switched off.
+fn skill_files(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    match fs::metadata(root) {
+        Ok(kind) if kind.is_dir() => {}
+        Ok(_) => return Ok(found),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(found),
+        Err(e) => return Err(at(root)(e)),
+    }
+    // By their real paths: a link that leads back up would go round for ever.
+    let mut seen = HashSet::from([fs::canonicalize(root).map_err(at(root))?]);
+    // Level by level, as Codex does, so that a folder with two paths is read at its least depth.
+    let mut queue = VecDeque::from([(root.to_path_buf(), 0)]);
+    while let Some((folder, depth)) = queue.pop_front() {
+        for path in entries(&folder)? {
+            // A link that leads nowhere is nothing, for Codex too.
+            let Ok(kind) = fs::metadata(&path) else {
+                continue;
+            };
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if kind.is_file() {
+                if name == "SKILL.md" {
+                    found.push(path);
+                }
+            } else if depth < SKILL_DEPTH && !name.starts_with('.') && seen.len() < SKILL_FOLDERS {
+                if seen.insert(fs::canonicalize(&path).map_err(at(&path))?) {
+                    queue.push_back((path, depth + 1));
+                }
             }
-        } else if path.file_name().is_some_and(|name| name == "SKILL.md") {
-            found.push(path);
         }
     }
+    Ok(found)
 }
-
 /// A text as a TOML string; a JSON string is one.
 fn quoted(text: &str) -> String {
     serde_json::Value::from(text).to_string()
 }
 
 /// The setting that switches the owner's own skills off, if there are any.
-fn without_skills(folders: &[PathBuf]) -> Option<String> {
-    let mut found = Vec::new();
+fn without_skills(folders: &[PathBuf]) -> Result<Option<String>> {
+    let mut off = Vec::new();
     for folder in folders {
-        skill_files(folder, 3, &mut found);
+        let files = skill_files(folder).map_err(|e| {
+            format!("Codex cannot be told to skip your skills, as a folder cannot be read: {e}")
+        })?;
+        off.extend(
+            files
+                .iter()
+                .map(|file| format!("{{path={},enabled=false}}", quoted(&file.to_string_lossy()))),
+        );
     }
-    let off: Vec<String> = found
-        .iter()
-        .map(|file| format!("{{path={},enabled=false}}", quoted(&file.to_string_lossy())))
-        .collect();
-    (!off.is_empty()).then(|| format!("skills.config=[{}]", off.join(",")))
+    Ok((!off.is_empty()).then(|| format!("skills.config=[{}]", off.join(","))))
 }
 
 fn session(model: &str, effort: &str, work: &Path) -> Result<Command> {
@@ -156,7 +186,7 @@ fn session(model: &str, effort: &str, work: &Path) -> Result<Command> {
         home().join(".agents").join("skills"),
         codex_home().join("skills"),
     ];
-    if let Some(setting) = without_skills(&folders) {
+    if let Some(setting) = without_skills(&folders)? {
         command.args(["-c", &setting]);
     }
     for feature in OFF {
@@ -201,6 +231,8 @@ pub fn review_command(reviewer: &Reviewer, work: &Path, input: &ReviewInput) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
     use super::*;
 
     #[test]
@@ -209,18 +241,40 @@ mod tests {
         let skill = folder.join("skills").join("mine");
         fs::create_dir_all(&skill).unwrap();
         assert_eq!(own_instructions(&folder), None);
-        assert_eq!(without_skills(&[folder.join("skills")]), None);
+        assert_eq!(without_skills(&[folder.join("skills")]), Ok(None));
         fs::write(folder.join("AGENTS.md"), " \n").unwrap();
         assert_eq!(own_instructions(&folder), None);
         fs::write(folder.join("AGENTS.md"), "Always answer in French.").unwrap();
         assert_eq!(own_instructions(&folder), Some(folder.join("AGENTS.md")));
         fs::write(skill.join("SKILL.md"), "---\nname: mine\n---\n").unwrap();
-        let setting = without_skills(&[folder.join("skills"), folder.join("none")]).unwrap();
+        let folders = [folder.join("skills"), folder.join("none")];
+        let setting = without_skills(&folders).unwrap().unwrap();
         let file = quoted(&skill.join("SKILL.md").to_string_lossy());
         assert_eq!(
             setting,
             format!("skills.config=[{{path={file},enabled=false}}]")
         );
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_deep_skill_is_found_and_a_folder_that_cannot_be_read_refuses() {
+        let skills = env::temp_dir().join(format!("bench-codex-deep-{}", std::process::id()));
+        let deep = skills.join(r"1\2\3\4\5\6");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("SKILL.md"), "").unwrap();
+        assert_eq!(skill_files(&skills), Ok(vec![deep.join("SKILL.md")]));
+        // Held without sharing, a folder cannot be listed.
+        let held = fs::File::options()
+            .read(true)
+            // FILE_FLAG_BACKUP_SEMANTICS: what opens a folder.
+            .custom_flags(0x0200_0000)
+            .share_mode(0)
+            .open(&deep)
+            .unwrap();
+        let error = without_skills(std::slice::from_ref(&skills)).unwrap_err();
+        assert!(error.contains(&*deep.to_string_lossy()), "{error}");
+        drop(held);
+        fs::remove_dir_all(&skills).unwrap();
     }
 }

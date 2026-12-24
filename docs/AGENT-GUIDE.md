@@ -18,12 +18,14 @@ ask the owner to run `tools\build.ps1`.
 
 **Every build and every review spends one of the owner's accounts**: a `claude-` model runs in Claude Code on the Claude
 allowance, a `gpt-` model in Codex CLI on the ChatGPT plan. A benchmark is versions × builds real sessions, each with
-the whole time limit of the case at most. A review is 3 more sessions of the reviewer's model, each
+the whole time limit of the case at most. A review is 3 more sessions of the reviewer's model, up to 6 when answers do
+not fit, each
 of which looks at every picture of every result (30 minutes at most each). Measured once, 4 results with Fable 5.2:
 about 3.5 minutes and $3.2 at list price.
 
 - Start only what the owner asked for. `plan` first, and tell them the number of builds, the longest time, the review
-  sessions and which account each goes to (`spends`).
+  sessions, both numbers (`review_sessions`, 3, and `review_sessions_most`, 6), and which account each goes to
+  (`spends`). The most is for one go at a review: `continue` of one that gave up starts sessions on top.
 - Ask for a review only when the owner wants one. A second review costs as much again.
 - The smallest useful test first: 2 versions × 1 build. More builds only when the difference matters and they agree.
 - A stopped or failed benchmark has already spent what it built.
@@ -88,7 +90,7 @@ with a stand-in for Claude, so its times and costs mean nothing. Paths are short
 ```json
 { "case": "try-crate", "builds": 4, "builds_per_version": 2, "parallel": 2,
   "minutes_per_build": 10, "longest_minutes": 20, "places": 3, "human_first": false, "versions": [ ... ],
-  "spends": [ { "account": "Claude allowance", "builds": 4, "review_sessions": 0 } ] }
+  "spends": [ { "account": "Claude allowance", "builds": 4, "review_sessions": 0, "review_sessions_most": 0 } ] }
 ```
 
 ```powershell
@@ -126,7 +128,7 @@ It returns at once. The builds run in a background process that goes on when you
 ```json
 { "status": "finished",
   "versions": [ { "id": "try-committed", "skills": "4b14dec",
-                  "averages": { "done": 2, "failed": 0, "cost_usd": 0.12, "triangles": 1632.0,
+                  "averages": { "done": 2, "failed": 0, "cost_usd": 0.12, "cost_known_of": { "known": 2, "ended": 2 }, "triangles": 1632.0,
                                 "seconds": { "average": 30.5, "fastest": 30.4, "slowest": 30.6 } } } ],
   "runs": [ { "id": "try-committed-1", "state": "done", "seconds": 30.6, "outside": [],
               "checks": { "triangles": 1632, "objects": 2, "materials": 2, "textures": 1,
@@ -236,14 +238,14 @@ Read the notes only when the owner asks you to.
 | `version add <id> --title --model --effort --skills none\|working-copy\|<commit>` | a new version; never over one | `version` as above |
 | `commits [--limit n]` | commits of the skills repo, newest first (20) | `repo`, `commits[]`: `hash`, `date`, `subject` |
 | `plan` + options of `start` | checks and counts, starts nothing (`--by` not needed) | the fields of `start` without `id`, `dir` |
-| `start --case --versions "a,b" --builds 1-5 [--parallel 1-4] [--title] [--reviewer <model>[:<effort>]] [--human first\|later] --by <name>` | makes the benchmark and starts it (`--parallel` is 2; no review without `--reviewer`; `--human` is `later`) | `id`, `dir`, `case`, `versions[]`, `builds_per_version`, `parallel`, `builds`, `minutes_per_build`, `longest_minutes`, `places`, `human_first`, `reviewer`, `review_sessions` (3 or 0), `spends[]` (`account`, `builds`, `review_sessions`), `warning` |
+| `start --case --versions "a,b" --builds 1-5 [--parallel 1-4] [--title] [--reviewer <model>[:<effort>]] [--human first\|later] --by <name>` | makes the benchmark and starts it (`--parallel` is 2; no review without `--reviewer`; `--human` is `later`) | `id`, `dir`, `case`, `versions[]`, `builds_per_version`, `parallel`, `builds`, `minutes_per_build`, `longest_minutes`, `places`, `human_first`, `reviewer`, `review_sessions` (3 or 0), `review_sessions_most` (6 or 0), `spends[]` (`account`, `builds`, `review_sessions`, `review_sessions_most`), `warning` |
 | `list` | all benchmarks, newest first | `root`, `experiments[]` (summary), `damaged[]`: `id`, `error` |
 | `show <id>` | everything of one | see below |
 | `wait <id> [--minutes n]` | waits until finished (reviews too), only the owner is awaited, standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]`, `reviews[]` |
 | `stop <id>` | stops it, returns when its processes are gone | summary |
 | `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash | summary |
-| `reviewers` | the reviewers to offer | `reviewers[]`: `model`, `title`, `account`, `effort`, `default`; `review_sessions` |
-| `review <id> [--reviewer <model>[:<effort>]] --by <name>` | asks for a review of a finished benchmark, returns at once (default: Fable 5.2, effort `high`; any full `claude-` or `gpt-` model id works) | `id`, `review`, `reviewer`, `review_sessions`, `warning` |
+| `reviewers` | the reviewers to offer | `reviewers[]`: `model`, `title`, `account`, `effort`, `default`; `review_sessions`, `review_sessions_most` |
+| `review <id> [--reviewer <model>[:<effort>]] --by <name>` | asks for a review of a finished benchmark, returns at once (default: Fable 5.2, effort `high`; any full `claude-` or `gpt-` model id works) | `id`, `review`, `reviewer`, `review_sessions`, `review_sessions_most`, `warning` |
 | `ranking <id> [--review <review id>] [--quality 0-100]` | ranks by the newest review that is done, or the one given; quality is 75 % of the score unless said | `id`, `review`, `reviewer`, `quality_share`, `warning`, `ranking[]` (below) |
 | `notes <id>` | the owner's ranking and notes, when the owner asks for them | above |
 | `compare <id> --view <name>\|--turn <degrees> [--runs "a,b"] --out <file.png>` | reference and results of one angle in one picture | as above, `turn` instead of `view` |
@@ -263,11 +265,14 @@ The id of a run is `<version>-<n>`, such as `try-working-2`.
 
 **`show`** adds `parallel`, `human_first`, `has_notes` (the owner wrote some), `note` (only while `human` is
 `waiting`), `case` (the frozen one), `versions[]` with `averages` (`done`, `failed`, `seconds`
-{`average`, `fastest`, `slowest`}, `cost_usd`, `triangles`; `null` before there is a value) and `runs[]`: `id`,
+{`average`, `fastest`, `slowest`}, `cost_usd`, `cost_known_of`, `triangles`; `null` before there is a value) and `runs[]`: `id`,
 `version`, `number`, `state`, `reason`, `started`, `elapsed_seconds` (while building), `seconds`, `model_seconds`,
 `cost_usd`, `turns`, `checks`, `outside`, `dir`, `model_blend`, `model_glb`, `pictures` (`null` until `done`).
 
 A run's `state`: `waiting` → `building` → `built` → `photographing` → `done`, or `failed`.
+
+`cost_usd` of `averages` is over the builds with a known cost only: `cost_known_of` {`known`, `ended`} says how many of
+the ended builds those are.
 
 **`reviews[]`** (in `wait` and `show`, newest last): `id`, `reviewer` {`model`, `effort`}, `state` (`waiting` →
 `reviewing` → `done`), `reason`, `passes` (done, of 3). `show` adds `by`, `started`, `seconds`, `cost_usd`, `warning`,
@@ -364,7 +369,7 @@ conclude. If a note names a result by a letter, `pass-<n>.json` in the review's 
 | "Waits for a free place" for a long time | Others build. `limit` shows `in_use`; wait. |
 | A run `built` with "The pictures failed" | Read `photograph.log` in the run's `dir`; `continue` tries again. |
 | A run `failed` | `reason` says why. `log.jsonl` and `stderr.log` in its `dir` say more; `work/` holds its scripts. |
-| A review `waiting` with a reason | A usage limit, sign-in or network problem, a stop, or "The reviewer's answer does not fit". `continue` goes on, keeps the passes done and tries the other reviews that are not done. The logs are in the review's `dir`. |
+| A review `waiting` with a reason | A usage limit, sign-in or network problem (the other reviews of that program do not start either), a stop, a session that ended early, as after a refusal, or "The reviewer's answer does not fit". Only `continue` goes on with it: it keeps the passes done and tries every review that is not done. Asking for a new `review` does only the new one. The logs are in the review's `dir`. |
 | "the background process ..." from `start` | The benchmark exists: `continue <id>`. `worker.log` in its `dir` may say why. |
 | "The folder with the cases and versions was not found" | Set `BLENDER_BENCH_ROOT` to the blender-bench checkout. |
 

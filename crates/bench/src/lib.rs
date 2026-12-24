@@ -30,6 +30,7 @@ pub use providers::{MODELS, OfferedModel, Provider};
 pub use reviews::{MOST_SESSIONS, PASSES, reviewers};
 pub use store::EFFORTS;
 
+use runner::Start;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -112,7 +113,7 @@ impl Store {
     /// Does every run that is left, in a background process of its own: it goes on when the caller ends. Also how a
     /// benchmark continues after a stop or a crash. Returns once that process has the benchmark, or says why it has not.
     pub fn start(&self, id: &str) -> Result<()> {
-        worker::start(self, id)
+        worker::start(self, id, Start::Continue)
     }
 
     /// The owner's ranking and notes: the stored one, or a new one that holds only the letters of the results, drawn
@@ -143,7 +144,8 @@ impl Store {
     /// of the review. No review is ever overwritten: each call adds one. `by` is empty for the user.
     pub fn review(&self, id: &str, reviewer: &Reviewer, by: &str) -> Result<String> {
         let review = reviews::ask(self, id, reviewer, by)?;
-        worker::start(self, id).map_err(|e| {
+        worker::start(self, id, Start::Review).map_err(|e| {
+            reviews::did_not_start(&self.experiment_dir(id), &review, &e);
             format!("{review} of \"{id}\" is asked for but did not start: {e}. Continuing the benchmark tries again.")
         })?;
         Ok(review)
@@ -191,7 +193,7 @@ impl Runner {
         experiment: &str,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
-        runner::start(store, experiment, Box::new(changed))
+        runner::start(store, experiment, Box::new(changed), Start::Continue)
     }
 
     /// Ends the processes of this experiment. Runs that were building go back to `Waiting`.
