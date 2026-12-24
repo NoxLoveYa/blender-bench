@@ -71,7 +71,7 @@ fn a_stop_during_a_start_ends_with_no_session() {
 }
 
 fn a_running_benchmark_with_a_damaged_file_still_stops() {
-    let bench = Bench::new("damaged");
+    let bench = Bench::new("damaged-stop");
     bench.hold();
     let id = bench.start("a", "1");
     wait_until("build", || count(&bench.stub(), "build-") == 1);
