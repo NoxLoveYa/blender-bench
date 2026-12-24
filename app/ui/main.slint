@@ -1,6 +1,6 @@
 import { AppWindow, Bar, CardMenu, Dialog, Frame, Icons, Shell, Tokens } from "@nuk/nuk.slint";
 import {
-    Benchmark, Compare, Details, Home, Nav, New, NewVersion, Preferences, Question, RowMenu, Runs, Screen, VersionTable
+    Answer, Benchmark, Compare, Details, Home, Nav, New, NewVersion, Preferences, Question, RowMenu, Runs, Screen, VersionTable
 } from "state.slint";
 import { HomeScreen } from "home.slint";
 import { NewScreen } from "new.slint";
@@ -16,31 +16,57 @@ export {
     Shell, Tokens, VersionTable
 }
 
+// Ctrl+N from what is in it. A dialog and an open menu keep their keys.
+component WindowKeys inherits FocusScope {
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if (event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift
+            && (event.text == "n" || event.text == "N" || event.text == "\u{0e}")) {
+            if (!event.repeat) { Nav.new-window(); }
+            return accept;
+        }
+        return reject;
+    }
+}
+
 export component MainWindow inherits AppWindow {
     in property <string> name;
     in property <image> app-icon;
 
-    title: root.name;
+    property <bool> shows-one: Nav.screen == Screen.compare || Nav.screen == Screen.runs || Nav.screen == Screen.averages;
+    // In the taskbar it tells the windows apart.
+    out property <string> caption: root.shows-one ? Benchmark.title + " - " + root.name : root.name;
+
+    title: root.caption;
     icon: root.app-icon;
 
-    Bar {
-        name: root.name;
-        places: ["Benchmarks", "Settings"];
-        current: Nav.screen == Screen.settings ? 1 : 0;
-        picked(i) => { Nav.go(i == 0 ? Screen.home : Screen.settings); }
+    WindowKeys {
+        y: 0px;
+        z: 1;
+        height: Tokens.bar;
+
+        Bar {
+            name: root.name;
+            places: ["Benchmarks", "Settings"];
+            current: Nav.screen == Screen.settings ? 1 : 0;
+            picked(i) => { Nav.go(i == 0 ? Screen.home : Screen.settings); }
+        }
     }
 
-    if Nav.screen == Screen.home: HomeScreen { }
+    WindowKeys {
+        if Nav.screen == Screen.home: HomeScreen { }
 
-    if Nav.screen == Screen.new: NewScreen { }
+        if Nav.screen == Screen.new: NewScreen { }
 
-    if Nav.screen == Screen.compare: CompareScreen { }
+        if Nav.screen == Screen.compare: CompareScreen { }
 
-    if Nav.screen == Screen.runs: RunsScreen { }
+        if Nav.screen == Screen.runs: RunsScreen { }
 
-    if Nav.screen == Screen.averages: AveragesScreen { }
+        if Nav.screen == Screen.averages: AveragesScreen { }
 
-    if Nav.screen == Screen.settings: SettingsScreen { }
+        if Nav.screen == Screen.settings: SettingsScreen { }
+    }
 
     VersionDialog { }
 
@@ -51,8 +77,12 @@ export component MainWindow inherits AppWindow {
         title: Question.title;
         text: Question.text;
         main: Question.main;
+        far: Question.far;
         cancel: Question.cancel;
-        accepted => { Question.answered(true); }
-        cancelled => { Question.answered(false); }
+        // Three buttons need the room.
+        wide: Question.far != "";
+        accepted => { Question.answered(Answer.main); }
+        far-clicked => { Question.answered(Answer.far); }
+        cancelled => { Question.answered(Answer.cancel); }
     }
 }

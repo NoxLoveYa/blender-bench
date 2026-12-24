@@ -1,5 +1,5 @@
-import { Button, Head, PageBody, PageScreen, Segments, SettingGroup, SettingRow, Switch } from "@nuk/nuk.slint";
-import { New, Preferences } from "state.slint";
+import { Button, Head, KeyCap, PageBody, PageScreen, Segments, SettingGroup, SettingRow, Switch } from "@nuk/nuk.slint";
+import { Nav, New, Preferences } from "state.slint";
 
 export component SettingsScreen inherits PageScreen {
     entered => { theme.focus-chosen(); }
@@ -24,6 +24,25 @@ export component SettingsScreen inherits PageScreen {
                         choices: [{ text: "System" }, { text: "Light" }, { text: "Dark" }];
                         current: Preferences.theme;
                         picked(i) => { Preferences.theme-picked(i); }
+                    }
+                }
+
+                SettingRow {
+                    title: "New window";
+                    text: "To see several benchmarks at once.";
+
+                    HorizontalLayout {
+                        spacing: 4px;
+
+                        KeyCap { text: "Ctrl"; }
+
+                        KeyCap { text: "N"; }
+                    }
+
+                    Button {
+                        text: "Open";
+                        small: true;
+                        clicked => { Nav.new-window(); }
                     }
                 }
 

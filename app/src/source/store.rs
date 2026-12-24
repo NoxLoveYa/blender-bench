@@ -1,14 +1,15 @@
-//! The real thing: files on disk and the runner of `bench`.
+//! The real thing: the store of `bench` on disk.
 
-use std::collections::HashMap;
+use std::fs::{self, Metadata};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard};
 
-use bench::{Case, Experiment, NewExperiment, Result, Runner, SkillCommit, Store, Version};
+use bench::{Case, Experiment, NewExperiment, Result, SkillCommit, Store, Version};
 use image::{ImageReader, RgbaImage};
 
-use super::{Changed, Source};
+use super::Source;
 
 const SKILLS_REPO: &str = r"D:\Project\blender-dev-agents";
 /// How many commits the picker of a version offers.
@@ -17,17 +18,22 @@ const COMMITS: usize = 40;
 pub struct Disk {
     /// Why there is none, else.
     store: Result<Store>,
-    runners: Mutex<HashMap<String, Runner>>,
 }
 
 impl Disk {
     pub fn open() -> Self {
         let missing = "The folder with the cases and versions was not found. Set BLENDER_BENCH_ROOT to it, then start again.";
+        root().map_or_else(
+            || Self {
+                store: Err(missing.into()),
+            },
+            |root| Self::at(&root),
+        )
+    }
+
+    pub fn at(root: &Path) -> Self {
         Self {
-            store: root()
-                .ok_or_else(|| missing.into())
-                .and_then(|root| Store::open(&root)),
-            runners: Mutex::default(),
+            store: Store::open(root),
         }
     }
 
@@ -35,8 +41,9 @@ impl Disk {
         self.store.as_ref().map_err(Clone::clone)
     }
 
-    fn runners(&self) -> MutexGuard<'_, HashMap<String, Runner>> {
-        self.runners.lock().unwrap_or_else(|e| e.into_inner())
+    /// The folder of all experiments.
+    fn experiments_dir(&self) -> Result<PathBuf> {
+        Ok(self.store()?.root().join("experiments"))
     }
 }
 
@@ -77,41 +84,62 @@ impl Source for Disk {
         bench::skill_commits(Path::new(&repo), COMMITS)
     }
 
-    fn experiments(&self) -> Result<Vec<Experiment>> {
-        self.store()?.experiments()
+    fn ids(&self) -> Result<Vec<String>> {
+        let folder = self.experiments_dir()?;
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            // The first benchmark makes it.
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("{}: {e}", folder.display())),
+        };
+        // `experiment.json` is written last, so one without it is half made.
+        Ok(entries
+            .flatten()
+            .filter(|entry| entry.path().join("experiment.json").is_file())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect())
+    }
+
+    /// Each outcome is written as a new file, so its time and size tell.
+    fn mark(&self, id: &str) -> u64 {
+        let Ok(folder) = self.experiments_dir().map(|all| all.join(id)) else {
+            return 0;
+        };
+        let mut hash = DefaultHasher::new();
+        let mut add = |file: PathBuf| {
+            let of = |m: Metadata| (m.modified().ok(), m.len());
+            let file_mark = fs::metadata(&file).ok().map(of);
+            (file, file_mark).hash(&mut hash);
+        };
+        add(folder.join("experiment.json"));
+        for run in fs::read_dir(folder.join("runs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            add(run.path().join("outcome.json"));
+        }
+        hash.finish()
+    }
+
+    fn experiment(&self, id: &str) -> Result<Experiment> {
+        self.store()?.experiment(id)
     }
 
     fn create(&self, new: &NewExperiment) -> Result<String> {
         self.store()?.create(new)
     }
 
-    fn start(&self, id: &str, changed: Changed) -> Result<()> {
-        if self.runners().get(id).is_some_and(Runner::is_running) {
-            return Ok(());
-        }
-        let runner = Runner::start(self.store()?.clone(), id, move || changed())?;
-        // Kept until the lock is free: the old one ends its thread when it goes.
-        let _old = self.runners().insert(id.to_owned(), runner);
-        Ok(())
+    fn start(&self, id: &str) -> Result<()> {
+        self.store()?.start(id)
     }
 
-    fn stop(&self, id: &str) {
-        // Not under the lock: it waits for the processes, and `running` is asked from the UI thread.
-        let runner = self.runners().remove(id);
-        if let Some(runner) = runner {
-            runner.stop();
-        }
+    fn stop(&self, id: &str) -> Result<()> {
+        self.store()?.stop(id)
     }
 
-    fn stop_all(&self) {
-        let all = std::mem::take(&mut *self.runners());
-        all.values().for_each(Runner::stop);
-    }
-
-    fn running(&self) -> Vec<String> {
-        let runners = self.runners();
-        let at_work = runners.iter().filter(|(_, runner)| runner.is_running());
-        at_work.map(|(id, _)| id.clone()).collect()
+    fn is_running(&self, id: &str) -> bool {
+        self.store().is_ok_and(|store| store.is_running(id))
     }
 
     fn picture(&self, path: &Path, _side: u32) -> Result<RgbaImage> {

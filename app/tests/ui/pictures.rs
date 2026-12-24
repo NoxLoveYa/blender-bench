@@ -2,6 +2,7 @@
 
 use std::env;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use blender_bench::source::Demo;
 use blender_bench::ui::{Compare, NewVersion, Runs, Screen};
@@ -30,11 +31,19 @@ fn home() {
     save(&opened, "home-menu-dark");
     testing::press(slint::platform::Key::Escape);
     opened.settle();
-    opened.app.quit();
+    opened.app.quit(|_| ());
     save(&opened, "quit-dark");
+    testing::press(slint::platform::Key::Escape);
+    opened.settle();
+    opened.app.ask_to_stop("5-crate".into());
+    save(&opened, "stop-of-another-dark");
+    testing::press(slint::platform::Key::Escape);
+    opened.settle();
+    opened.app.kit().set_theme(nuk::Theme::Light);
+    save(&opened, "home-light");
     let empty = Demo::empty(NOW);
     drop(opened);
-    let opened = open_with(empty, 1280, 800);
+    let opened = open_with(Arc::new(empty), 1280, 800);
     save(&opened, "home-empty-dark");
 }
 
@@ -85,6 +94,22 @@ fn compare() {
     save(&opened, "compare-none-dark");
     opened.app.open("1-stool");
     save(&opened, "compare-no-reference-dark");
+}
+
+/// One that an agent started, with the title of its case.
+#[test]
+fn of_an_agent() {
+    let opened = open(1280, 800);
+    opened.app.open("4-stool");
+    save(&opened, "agent-compare-dark");
+    testing::click((1236.0, 84.0));
+    save(&opened, "agent-head-menu-dark");
+    testing::press(slint::platform::Key::Escape);
+    opened.settle();
+    opened.app.open_at("5-crate", Screen::Runs);
+    save(&opened, "agent-runs-dark");
+    resize(900, 600);
+    save(&opened, "agent-runs-900-dark");
 }
 
 #[test]

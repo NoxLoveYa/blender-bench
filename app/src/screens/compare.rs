@@ -23,6 +23,9 @@ const MOST: usize = 4;
 #[derive(Default)]
 pub struct State {
     tiles: Rc<VecModel<Tile>>,
+    /// Written in place, as the tiles: the list of results may be open.
+    picks: Rc<VecModel<Pick>>,
+    angles: Rc<VecModel<Choice>>,
     now: RefCell<Now>,
 }
 
@@ -44,6 +47,8 @@ pub fn connect(app: &App) {
     let window = app.window();
     let compare = window.global::<Compare>();
     compare.set_tiles(ModelRc::from(app.compare().tiles.clone()));
+    compare.set_results(ModelRc::from(app.compare().picks.clone()));
+    compare.set_angles(ModelRc::from(app.compare().angles.clone()));
     let this = app.clone();
     compare.on_sized(move |width, height| {
         let size = (width as u32, height as u32);
@@ -265,12 +270,12 @@ pub fn draw(app: &App) {
             .into(),
             checked: now.runs.contains(&run.id),
         });
-        compare.set_results(ModelRc::from(picks.collect::<Vec<_>>().as_slice()));
+        update(&app.compare().picks, picks.collect());
         let angles = experiment.case.views.iter().map(|v| Choice {
             text: words::angle(v).into(),
             ..Choice::default()
         });
-        compare.set_angles(ModelRc::from(angles.collect::<Vec<_>>().as_slice()));
+        update(&app.compare().angles, angles.collect());
         compare.set_angle(now.view.map_or(-1, |v| v as i32));
         compare.set_frame(now.frame);
         let is_same =

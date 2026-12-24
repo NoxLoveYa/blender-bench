@@ -1,11 +1,14 @@
 //! The window of Blender Bench. A library beside the binary, so that the tests can open it.
 
 mod app;
+mod args;
 mod art;
 mod jobs;
 mod pictures;
+pub mod preferences;
 mod screens;
 pub mod source;
+mod watch;
 mod words;
 
 /// What the `.slint` files make.
@@ -15,4 +18,5 @@ pub mod ui {
 }
 
 pub use app::App;
+pub use args::{Args, HIDDEN};
 pub use art::icon;

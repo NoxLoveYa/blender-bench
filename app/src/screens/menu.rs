@@ -13,6 +13,10 @@ use bench::figures::Counts;
 #[derive(Clone)]
 enum Act {
     Open(String, Screen),
+    /// In a window of its own.
+    Window(String),
+    /// What this window shows, in another one.
+    ThisWindow,
     Start(String),
     Stop(String),
     Folder(PathBuf),
@@ -56,10 +60,10 @@ fn rows(app: &App, group: &str, index: i32) -> ModelRc<MenuRow> {
     let window = app.window();
     let icons = window.global::<Icons>();
     let index = index.max(0) as usize;
-    let acts = if group == "home" {
-        of_experiment(app, &icons, index)
-    } else {
-        of_run(app, &icons, index)
+    let acts = match group {
+        "home" => of_experiment(app, &icons, index),
+        "head" => of_opened(app, &icons),
+        _ => of_run(app, &icons, index),
     };
     let (rows, acts): (Vec<_>, Vec<_>) = acts.into_iter().unzip();
     app.menu().0.replace(acts);
@@ -93,6 +97,10 @@ fn of_experiment(app: &App, icons: &Icons, index: usize) -> Vec<(MenuRow, Act)> 
                 row("Averages", icons.get_sliders()),
                 Act::Open(id(), Screen::Averages),
             ),
+            (
+                row("Open in a new window", icons.get_restore()),
+                Act::Window(id()),
+            ),
         ];
         if data.is_running(&experiment.id) {
             rows.push((
@@ -112,7 +120,7 @@ fn of_experiment(app: &App, icons: &Icons, index: usize) -> Vec<(MenuRow, Act)> 
             ));
         }
         if let Some(folder) = experiment.case_dir.parent() {
-            let gap = rows.len() == 3;
+            let gap = rows.len() == 4;
             let open = MenuRow {
                 gap,
                 ..row("Open its folder", icons.get_link_out())
@@ -121,6 +129,23 @@ fn of_experiment(app: &App, icons: &Icons, index: usize) -> Vec<(MenuRow, Act)> 
         }
         rows
     })
+}
+
+/// Of the benchmark this window shows. Its screens and what stops it stand beside this menu.
+fn of_opened(app: &App, icons: &Icons) -> Vec<(MenuRow, Act)> {
+    let window = MenuRow {
+        keys: "Ctrl+N".into(),
+        ..row("Open in a new window", icons.get_restore())
+    };
+    let mut rows = vec![(window, Act::ThisWindow)];
+    let folder = app.data(|d| Some(d.opened()?.case_dir.parent()?.to_path_buf()));
+    if let Some(folder) = folder {
+        rows.push((
+            row("Open its folder", icons.get_link_out()),
+            Act::Folder(folder),
+        ));
+    }
+    rows
 }
 
 fn of_run(app: &App, icons: &Icons, index: usize) -> Vec<(MenuRow, Act)> {
@@ -142,6 +167,8 @@ fn pick(app: &App, index: i32) {
     let act = app.menu().0.borrow().get(index.max(0) as usize).cloned();
     match act {
         Some(Act::Open(id, screen)) => app.open_at(&id, screen),
+        Some(Act::Window(id)) => app.open_window(Some(id), None),
+        Some(Act::ThisWindow) => app.open_this_in_a_window(),
         Some(Act::Start(id)) => app.start(id),
         Some(Act::Stop(id)) => app.ask_to_stop(id),
         Some(Act::Folder(folder)) => app.open_folder(folder),

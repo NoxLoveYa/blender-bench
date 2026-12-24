@@ -12,7 +12,7 @@ use crate::source::Source;
 
 /// Runs on the UI thread.
 pub type Done = Box<dyn FnOnce(&App) + Send>;
-/// Runs on the one thread of the store, in its order.
+/// Runs on the thread of its queue, in its order.
 pub type Task = Box<dyn FnOnce() -> Done + Send>;
 
 /// Hands `Done` over and wakes the UI thread.
@@ -30,7 +30,7 @@ impl Back {
     }
 }
 
-/// Gives the store work, from any thread.
+/// Gives a thread work, from any thread.
 #[derive(Clone)]
 pub struct Tasks {
     queue: Sender<Task>,
@@ -68,6 +68,8 @@ impl Board {
 
 pub struct Jobs {
     pub tasks: Tasks,
+    /// The looks at what changed: a stop that takes its time does not hold them up.
+    pub looks: Tasks,
     done: Receiver<Done>,
     /// Asked for and not back yet.
     open: Arc<AtomicUsize>,
@@ -79,13 +81,20 @@ impl Jobs {
         let (sender, done) = mpsc::channel();
         let open = Arc::new(AtomicUsize::new(0));
         let back = Back { done: sender };
-        let (queue, tasks) = mpsc::channel::<Task>();
-        let store = back.clone();
-        thread::spawn(move || {
-            for task in tasks {
-                store.send(task());
+        let worker = || {
+            let (queue, tasks) = mpsc::channel::<Task>();
+            let back = back.clone();
+            thread::spawn(move || {
+                for task in tasks {
+                    back.send(task());
+                }
+            });
+            Tasks {
+                queue,
+                open: open.clone(),
             }
-        });
+        };
+        let (tasks, looks) = (worker(), worker());
         let board = Arc::new(Board::default());
         let cores = thread::available_parallelism().map_or(4, |n| n.get());
         for _ in 0..cores.saturating_sub(2).clamp(1, 4) {
@@ -93,10 +102,8 @@ impl Jobs {
             thread::spawn(move || load(&board, &*source, &back));
         }
         Self {
-            tasks: Tasks {
-                queue,
-                open: open.clone(),
-            },
+            tasks,
+            looks,
             done,
             open,
             board,

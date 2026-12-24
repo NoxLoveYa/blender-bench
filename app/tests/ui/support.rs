@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use blender_bench::App;
-use blender_bench::source::Demo;
+use blender_bench::source::{Demo, Source};
 use blender_bench::ui::{Frame, MainWindow, Tokens};
 use nuk::testing;
 use slint::ComponentHandle as _;
@@ -21,14 +21,14 @@ pub struct Opened {
 }
 
 pub fn open(width: u32, height: u32) -> Opened {
-    open_with(Demo::new(NOW), width, height)
+    open_with(Arc::new(Demo::new(NOW)), width, height)
 }
 
-pub fn open_with(demo: Demo, width: u32, height: u32) -> Opened {
+pub fn open_with(source: Arc<dyn Source>, width: u32, height: u32) -> Opened {
     let window = testing::open(MainWindow::new, width, height);
     // As on Windows: the kit's own buttons of the window.
     window.global::<Frame>().set_custom(true);
-    let app = App::new(&window, Arc::new(demo), now);
+    let app = App::new(&window, source, now);
     window.set_name("Blender Bench".into());
     // Whatever this PC asks for.
     app.kit().set_theme(nuk::Theme::Dark);

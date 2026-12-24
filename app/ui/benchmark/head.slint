@@ -1,5 +1,5 @@
-import { Button, ButtonKind, Head, Segments } from "@nuk/nuk.slint";
-import { Benchmark, Nav, Screen } from "../state.slint";
+import { Button, ButtonKind, Head, Icons, MenuButton, Segments } from "@nuk/nuk.slint";
+import { Benchmark, Nav, RowMenu, Screen } from "../state.slint";
 
 // The top of the three screens of a benchmark.
 export component BenchmarkHead inherits Head {
@@ -12,12 +12,14 @@ export component BenchmarkHead inherits Head {
 
     if Benchmark.running: Button {
         text: "Stop";
+        enabled: !Benchmark.changing;
         clicked => { Benchmark.stopped(); }
     }
 
     if !Benchmark.running && Benchmark.unfinished: Button {
         text: "Continue";
         kind: ButtonKind.main;
+        enabled: !Benchmark.changing;
         clicked => { Benchmark.continued(); }
     }
 
@@ -26,5 +28,14 @@ export component BenchmarkHead inherits Head {
         choices: [{ text: "Compare" }, { text: "Runs" }, { text: "Averages" }];
         current: Nav.screen == Screen.compare ? 0 : Nav.screen == Screen.runs ? 1 : 2;
         picked(i) => { Nav.go(i == 0 ? Screen.compare : i == 1 ? Screen.runs : Screen.averages); }
+    }
+
+    MenuButton {
+        icon: Icons.dots;
+        tip: "More for this benchmark";
+        align-right: true;
+        rows: RowMenu.rows;
+        opening => { RowMenu.opening("head", 0); }
+        picked(i) => { RowMenu.picked(i); }
     }
 }

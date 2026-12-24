@@ -250,25 +250,18 @@ fn start(app: &App) {
     };
     app.form().starting.set(true);
     draw(app);
-    app.work(
-        move |source| {
-            let id = source.create(&new)?;
-            Ok((id, source.experiments()?))
-        },
-        |app, made: bench::Result<_>| {
-            app.form().starting.set(false);
-            match made {
-                Ok((id, experiments)) => {
-                    app.form().form.replace(Form::default());
-                    app.set_experiments(experiments);
-                    app.open_at(&id, Screen::Runs);
-                    app.start(id);
-                }
-                Err(trouble) => {
-                    app.kit().error(&trouble);
-                    draw(app);
-                }
+    app.create(new, |app, made| {
+        app.form().starting.set(false);
+        match made {
+            Ok(id) => {
+                app.form().form.replace(Form::default());
+                app.open_at(&id, Screen::Runs);
+                app.start(id);
             }
-        },
-    );
+            Err(trouble) => {
+                app.kit().error(&trouble);
+                draw(app);
+            }
+        }
+    });
 }
