@@ -1,0 +1,58 @@
+import { Button, Head, PageBody, PageScreen, Segments, SettingGroup, SettingRow, Switch } from "@nuk/nuk.slint";
+import { New, Preferences } from "state.slint";
+
+export component SettingsScreen inherits PageScreen {
+    entered => { theme.focus-chosen(); }
+
+    Head { page: true; title: "Settings"; sub: "Every change applies at once."; }
+
+    PageBody {
+        most: 560px;
+
+        VerticalLayout {
+            spacing: 20px;
+
+            SettingGroup {
+                title: "App";
+
+                SettingRow {
+                    title: "Theme";
+                    text: "System follows Windows.";
+
+                    theme := Segments {
+                        name: "Theme";
+                        choices: [{ text: "System" }, { text: "Light" }, { text: "Dark" }];
+                        current: Preferences.theme;
+                        picked(i) => { Preferences.theme-picked(i); }
+                    }
+                }
+
+                SettingRow {
+                    title: "Start with Windows";
+                    text: "It waits in the tray.";
+
+                    Switch {
+                        name: "Start with Windows";
+                        checked: Preferences.autostart;
+                        toggled(on) => { Preferences.autostart-toggled(on); }
+                    }
+                }
+            }
+
+            SettingGroup {
+                title: "Cases";
+
+                SettingRow {
+                    title: "Cases folder";
+                    text: "Each folder in it is one case, with its task and pictures.";
+
+                    Button {
+                        text: "Open the folder";
+                        small: true;
+                        clicked => { New.folder-asked(); }
+                    }
+                }
+            }
+        }
+    }
+}

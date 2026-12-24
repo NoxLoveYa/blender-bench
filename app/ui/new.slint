@@ -1,0 +1,291 @@
+import {
+    Button, ButtonKind, Card, Chips, Columns, Control, Curve, Field, GroupTitle, H2, Head, Icon, Icons, Label, PageBody,
+    PageScreen, SettingRow, Soft, Tokens, Words
+} from "@nuk/nuk.slint";
+import { New, NewVersion, VersionItem } from "state.slint";
+
+// A version to pick, with a check as in the kit's `PickList`.
+component VersionRow inherits Control {
+    in property <VersionItem> version;
+
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.version.checked;
+    name: root.version.title + ". " + root.version.line;
+    height: 58px;
+    border-radius: Tokens.radius-card;
+    ring-offset: -2px;
+    background: root.hover ? Tokens.page.mix(Tokens.tone, 0.45) : Tokens.page;
+    animate background { duration: Tokens.dur-fast; easing: Curve.ease-out; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 14px;
+
+        Rectangle {
+            cross-axis-self-alignment: center;
+            width: 18px;
+            height: 18px;
+            border-radius: 5px;
+            background: root.version.checked ? Tokens.ink : Tokens.soft.with-alpha(0.32);
+            animate background { duration: Tokens.dur-fast; easing: Curve.ease-out; }
+
+            if root.version.checked: Icon {
+                size: 14px;
+                weight: 2.8;
+                glyph: Icons.check;
+                tint: Tokens.on-ink;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+
+            Words {
+                min-width: 0px;
+                text: root.version.title;
+                font-weight: Tokens.weight-strong;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            Label {
+                min-width: 0px;
+                text: root.version.line;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// The title of a group with its one action at the right.
+component GroupHead inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> action;
+    in property <string> icon;
+    callback clicked();
+
+    height: 32px;
+
+    GroupTitle {
+        horizontal-stretch: 1;
+        text: root.title;
+    }
+
+    if root.action != "": Button {
+        text: root.action;
+        icon: root.icon;
+        small: true;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component NewScreen inherits PageScreen {
+    // The card an arrow calls.
+    property <int> called: -1;
+    property <length> picture: 122px;
+
+    entered => { root.called = New.case; }
+
+    Head {
+        page: true;
+        back: true;
+        back-tip: "Back to the benchmarks";
+        title: "New benchmark";
+        sub: "Every version builds the same case.";
+    }
+
+    PageBody {
+        above: 40px;
+
+        columns := Columns {
+            left-height: first.preferred-height;
+            right-height: second.preferred-height;
+
+            first := VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: columns.left-width;
+                height: self.preferred-height;
+
+                GroupHead {
+                    title: "Case";
+                    action: "Open the cases folder";
+                    icon: Icons.link-out;
+                    clicked => { New.folder-asked(); }
+                }
+
+                Rectangle { height: 14px; }
+
+                if New.cases.length == 0: Soft {
+                    height: 60px;
+                    text: "There is no case yet. Each folder in the cases folder is one.";
+                    wrap: word-wrap;
+                }
+
+                cards := Rectangle {
+                    property <int> across: max(2, floor((self.width + Tokens.gap-card) / 224px));
+                    property <length> card: (self.width - (self.across - 1) * Tokens.gap-card) / self.across;
+                    property <length> step: root.picture + 32px + 14px;
+                    height: ceil(New.cases.length / self.across) * self.step;
+                    accessible-role: radio-group;
+                    accessible-label: "Case";
+
+                    for item[i] in New.cases: Rectangle {
+                        property <int> px-width: floor(self.width / 1phx + 0.5);
+                        function tell() {
+                            if (i == 0 && self.px-width > 0) { New.sized(self.px-width, floor(root.picture / 1phx + 0.5)); }
+                        }
+
+                        x: mod(i, cards.across) * (cards.card + Tokens.gap-card);
+                        y: floor(i / cards.across) * cards.step;
+                        width: cards.card;
+                        height: root.picture + 32px;
+                        init => { self.tell(); }
+                        changed px-width => { self.tell(); }
+
+                        Card {
+                            index: i;
+                            count: New.cases.length;
+                            columns: cards.across;
+                            called <=> root.called;
+                            tab-stop: i == New.case;
+                            picture-height: root.picture;
+                            picture: item.picture;
+                            text: item.title;
+                            note: item.note;
+                            chosen: i == New.case;
+                            clicked => { New.case-picked(i); }
+                        }
+
+                        if !item.has-reference: Label {
+                            y: 0px;
+                            height: root.picture;
+                            horizontal-alignment: center;
+                            text: "No reference picture";
+                            accessible-role: none;
+                        }
+                    }
+                }
+
+                Rectangle { height: 14px; }
+
+                GroupHead {
+                    title: "Versions";
+                    action: "New version";
+                    icon: Icons.plus;
+                    clicked => { NewVersion.asked(); }
+                }
+
+                Rectangle { height: 6px; }
+
+                if New.versions.length == 0: Soft {
+                    height: 60px;
+                    text: "There is no version yet. A version is a model, its effort and the skills it reads.";
+                    wrap: word-wrap;
+                }
+
+                for version[i] in New.versions: Rectangle {
+                    height: 58px;
+
+                    // The check stands under the title; the fill reaches out.
+                    VersionRow {
+                        x: -12px;
+                        width: parent.width + 24px;
+                        version: version;
+                        clicked => { New.version-toggled(i); }
+                    }
+                }
+            }
+
+            second := VerticalLayout {
+                x: columns.right-x;
+                y: columns.right-y;
+                width: columns.right-width;
+                height: self.preferred-height;
+
+                GroupHead { title: "Builds"; }
+
+                Rectangle { height: 14px; }
+
+                Field {
+                    name: "Title";
+                    hint: "Title";
+                    text <=> New.title;
+                    edited(text) => { New.title-edited(text); }
+                }
+
+                Rectangle { height: 10px; }
+
+                SettingRow {
+                    title: "Builds of each version";
+                    text: "No two come out the same.";
+
+                    Chips {
+                        name: "Builds of each version";
+                        choices: [{ text: "1" }, { text: "2" }, { text: "3" }, { text: "4" }, { text: "5" }];
+                        current: New.repeats - 1;
+                        picked(i) => { New.repeats-picked(i + 1); }
+                    }
+                }
+
+                SettingRow {
+                    title: "Builds at the same time";
+                    text: "They slow each other down.";
+
+                    Chips {
+                        name: "Builds at the same time";
+                        choices: [{ text: "1" }, { text: "2" }, { text: "3" }, { text: "4" }];
+                        current: New.parallel - 1;
+                        picked(i) => { New.parallel-picked(i + 1); }
+                    }
+                }
+
+                Rectangle { height: 22px; }
+
+                Rectangle {
+                    border-radius: Tokens.radius-sheet;
+                    background: Tokens.sheet;
+
+                    VerticalLayout {
+                        padding: 24px;
+                        padding-top: 20px;
+
+                        H2 {
+                            text: New.builds;
+                            accessible-live-region: AccessibleLiveness.polite;
+                        }
+
+                        Rectangle { height: 2px; }
+
+                        Soft {
+                            text: New.longest;
+                            wrap: word-wrap;
+                            accessible-live-region: AccessibleLiveness.polite;
+                        }
+
+                        Rectangle { height: 14px; }
+
+                        Label {
+                            text: "They use your Claude allowance and run without asking for your approval.";
+                            wrap: word-wrap;
+                        }
+
+                        Rectangle { height: 20px; }
+
+                        Button {
+                            text: "Start the benchmark";
+                            kind: ButtonKind.main;
+                            enabled: New.ready;
+                            tip: New.why-not;
+                            clicked => { New.started(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

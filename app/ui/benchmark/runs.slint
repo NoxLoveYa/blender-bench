@@ -1,0 +1,154 @@
+import {
+    Button, Icons, Label, ListRow, ListView, MenuButton, PageScreen, Soft, Tokens, Words
+} from "@nuk/nuk.slint";
+import { RowMenu, RunItem, Runs } from "../state.slint";
+import { Shot } from "../shot.slint";
+import { BenchmarkHead } from "head.slint";
+
+global Widths {
+    out property <length> gap: 16px;
+    out property <length> time: 112px;
+    out property <length> cost: 72px;
+    out property <length> triangles: 84px;
+    out property <length> more: 32px;
+}
+
+component Row inherits HorizontalLayout {
+    in property <RunItem> run;
+    in property <int> index;
+    in property <color> fill;
+
+    property <bool> current: root.index == Runs.current;
+
+    spacing: Widths.gap;
+
+    Shot {
+        cross-axis-self-alignment: center;
+        width: 48px;
+        height: 48px;
+        picture: root.run.picture;
+        ground: root.run.ground;
+        corners: root.fill;
+        icon: root.run.icon;
+        tells: true;
+        sized(w, h) => { Runs.sized(w, h); }
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+
+        Words {
+            text: root.run.name;
+            font-weight: Tokens.weight-strong;
+            accessible-role: none;
+        }
+
+        Label {
+            min-width: 0px;
+            text: root.run.line;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
+    if root.run.outside: Button {
+        cross-axis-self-alignment: center;
+        text: Tokens.narrow ? "" : "Opened other files";
+        icon: Icons.link-out;
+        tip: Tokens.narrow ? "Opened other files" : "";
+        small: true;
+        tab-stop: root.current;
+        clicked => { Runs.outside-asked(root.index); }
+    }
+
+    Words {
+        width: Widths.time;
+        horizontal-alignment: right;
+        text: root.run.time;
+        font-weight: root.run.live ? Tokens.weight-title : Tokens.weight-text;
+        accessible-role: none;
+    }
+
+    Soft {
+        width: Widths.cost;
+        horizontal-alignment: right;
+        text: root.run.cost;
+        accessible-role: none;
+    }
+
+    Soft {
+        width: Widths.triangles;
+        horizontal-alignment: right;
+        text: root.run.triangles;
+        accessible-role: none;
+    }
+
+    MenuButton {
+        cross-axis-self-alignment: center;
+        icon: Icons.dots;
+        tip: "More for " + root.run.name;
+        small: true;
+        align-right: true;
+        tab-stop: root.current;
+        rows: RowMenu.rows;
+        opening => { RowMenu.opening("runs", root.index); }
+        picked(i) => { RowMenu.picked(i); }
+    }
+}
+
+export component RunsScreen inherits PageScreen {
+    entered => { list.focus(); }
+
+    BenchmarkHead { page: true; }
+
+    // The names of the columns, over their right edges. No layout: the bar of the list depends on the height of this.
+    Rectangle {
+        property <length> triangles: Tokens.gutter - 24px + list.visible-width - Widths.more - Widths.gap;
+        property <length> cost: self.triangles - Widths.triangles - Widths.gap;
+        property <length> time: self.cost - Widths.cost - Widths.gap;
+
+        height: 28px;
+        vertical-stretch: 0;
+
+        Label { x: parent.time - self.width; height: 100%; text: "Time"; }
+
+        Label { x: parent.cost - self.width; height: 100%; text: "Cost"; }
+
+        Label { x: parent.triangles - self.width; height: 100%; text: "Triangles"; }
+    }
+
+    HorizontalLayout {
+        vertical-stretch: 1;
+        padding-left: Tokens.gutter - 12px;
+        padding-right: Tokens.gutter - 12px;
+        padding-bottom: 16px;
+
+        list := ListView {
+            name: "Runs";
+            count: Runs.rows.length;
+            row-height: 64px;
+            current: Runs.current;
+            group: "runs";
+            content-y <=> Runs.at;
+            heading(i) => { return Runs.rows[i].heading; }
+            picked(i) => { Runs.current = i; }
+            clicked(i) => { Runs.clicked(i); }
+
+            for run[i] in Runs.rows: line := ListRow {
+                index: i;
+                look: list.look;
+                name: run.heading ? run.name : run.name + ". " + run.line + ". " + run.time;
+                heading: run.heading;
+                chosen: false;
+
+                if !run.heading: Row {
+                    horizontal-stretch: 1;
+                    run: run;
+                    index: i;
+                    fill: line.fill;
+                }
+            }
+        }
+    }
+}

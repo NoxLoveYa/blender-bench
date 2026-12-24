@@ -1,0 +1,179 @@
+import {
+    Button, ButtonKind, Empty, Head, Icon, Icons, H3, Label, ListRow, ListView, MenuButton, PageScreen, Progress, Soft, Tokens, Words
+} from "@nuk/nuk.slint";
+import { Home, HomeRow, Nav, RowMenu, Screen } from "state.slint";
+import { Shot } from "shot.slint";
+
+component Row inherits HorizontalLayout {
+    in property <HomeRow> item;
+    in property <int> index;
+    in property <color> fill;
+
+    property <length> strip: Tokens.narrow ? 220px : 292px;
+
+    spacing: 24px;
+
+    Rectangle {
+        cross-axis-self-alignment: center;
+        width: root.strip;
+        height: 96px;
+
+        for i in root.item.pictures: Shot {
+            x: i * (self.width + 6px);
+            width: (root.strip - (root.item.pictures - 1) * 6px) / root.item.pictures;
+            picture: i == 0 ? root.item.first : i == 1 ? root.item.second : root.item.third;
+            ground: root.item.ground;
+            corners: root.fill;
+            icon: Icons.clock;
+            tells: root.index == 0 && i == 0;
+            sized(w, h) => { Home.sized(w, h); }
+        }
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 3px;
+
+        H3 {
+            min-width: 0px;
+            text: root.item.title;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        Soft {
+            min-width: 0px;
+            text: root.item.case;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        Label {
+            min-width: 0px;
+            text: root.item.versions;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
+    VerticalLayout {
+        width: Tokens.narrow ? 200px : 250px;
+        alignment: center;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 7px;
+
+            Icon {
+                cross-axis-self-alignment: center;
+                size: 16px;
+                glyph: root.item.icon;
+                tint: Tokens.ink;
+            }
+
+            Words {
+                horizontal-stretch: 1;
+                text: root.item.state;
+                font-weight: Tokens.weight-strong;
+                accessible-role: none;
+            }
+
+            Label {
+                text: root.item.when;
+                accessible-role: none;
+            }
+        }
+
+        Progress { value: root.item.share; }
+
+        Label {
+            text: root.item.progress;
+            accessible-role: none;
+        }
+    }
+
+    MenuButton {
+        cross-axis-self-alignment: center;
+        icon: Icons.dots;
+        tip: "More for " + root.item.title;
+        small: true;
+        align-right: true;
+        tab-stop: root.index == max(0, Home.current);
+        rows: RowMenu.rows;
+        opening => { RowMenu.opening("home", root.index); }
+        picked(i) => { RowMenu.picked(i); }
+    }
+}
+
+export component HomeScreen inherits PageScreen {
+    property <bool> nothing: Home.loaded && Home.rows.length == 0;
+
+    entered => {
+        if (!root.nothing) { list.focus(); }
+    }
+
+    Head {
+        page: true;
+        title: "Benchmarks";
+        sub: Home.sub;
+
+        if Home.rows.length > 0: Button {
+            text: "New benchmark";
+            icon: Icons.plus;
+            kind: ButtonKind.main;
+            clicked => { Nav.go(Screen.new); }
+        }
+    }
+
+    Rectangle {
+        vertical-stretch: 1;
+
+        // The words of a row stand on the gutter; its fill reaches out.
+        HorizontalLayout {
+            padding-left: Tokens.gutter - 12px;
+            padding-right: Tokens.gutter - 12px;
+            padding-bottom: 16px;
+
+            list := ListView {
+                name: "Benchmarks";
+                count: Home.rows.length;
+                row-height: 124px;
+                current: Home.current;
+                group: "home";
+                content-y <=> Home.at;
+                picked(i) => { Home.current = i; }
+                clicked(i) => { Home.opened(i); }
+
+                for row[i] in Home.rows: line := ListRow {
+                    index: i;
+                    look: list.look;
+                    name: row.title + ". " + row.case + ". " + row.versions + ". " + row.state + ". " + row.progress;
+                    // A click opens it: none is chosen here.
+                    chosen: false;
+
+                    Row {
+                        horizontal-stretch: 1;
+                        item: row;
+                        index: i;
+                        fill: line.fill;
+                    }
+                }
+            }
+        }
+
+        if root.nothing && Home.trouble == "": Empty {
+            title: "No benchmarks yet";
+            text: "A benchmark builds one case with several versions and shows the results side by side.";
+            main: "New benchmark";
+            main-clicked => { Nav.go(Screen.new); }
+        }
+
+        if root.nothing && Home.trouble != "": Empty {
+            title: "The benchmarks could not be read";
+            text: Home.trouble;
+            main: "Try again";
+            main-clicked => { Home.retried(); }
+        }
+    }
+}

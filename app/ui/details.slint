@@ -1,0 +1,36 @@
+import { Dialog, ReadText, ScrollArea, Soft } from "@nuk/nuk.slint";
+import { Details } from "state.slint";
+
+// What there is to know about one run.
+export component DetailsDialog inherits Dialog {
+    open: Details.open;
+    title: Details.title;
+    text: Details.text;
+    main: "Close";
+    cancel: "";
+    far: "Open its folder";
+    wide: true;
+    accepted => { Details.closed(); }
+    cancelled => { Details.closed(); }
+    far-clicked => { Details.folder-asked(); }
+
+    if Details.outside != "": VerticalLayout {
+        padding-top: 16px;
+        spacing: 12px;
+
+        Soft {
+            text: "It opened files outside its own folder. They may have helped it, so compare this result with care.";
+            wrap: word-wrap;
+        }
+
+        ScrollArea {
+            height: min(180px, paths.preferred-height);
+
+            paths := VerticalLayout {
+                width: parent.width;
+
+                ReadText { text: Details.outside; }
+            }
+        }
+    }
+}

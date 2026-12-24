@@ -1,0 +1,30 @@
+import { Button, ButtonKind, Head, Segments } from "@nuk/nuk.slint";
+import { Benchmark, Nav, Screen } from "../state.slint";
+
+// The top of the three screens of a benchmark.
+export component BenchmarkHead inherits Head {
+    public function focus-tabs() { tabs.focus-chosen(); }
+
+    back: true;
+    back-tip: "Back to the benchmarks";
+    title: Benchmark.title;
+    sub: Benchmark.sub;
+
+    if Benchmark.running: Button {
+        text: "Stop";
+        clicked => { Benchmark.stopped(); }
+    }
+
+    if !Benchmark.running && Benchmark.unfinished: Button {
+        text: "Continue";
+        kind: ButtonKind.main;
+        clicked => { Benchmark.continued(); }
+    }
+
+    tabs := Segments {
+        name: "Show";
+        choices: [{ text: "Compare" }, { text: "Runs" }, { text: "Averages" }];
+        current: Nav.screen == Screen.compare ? 0 : Nav.screen == Screen.runs ? 1 : 2;
+        picked(i) => { Nav.go(i == 0 ? Screen.compare : i == 1 ? Screen.runs : Screen.averages); }
+    }
+}

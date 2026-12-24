@@ -1,73 +1,58 @@
+import { AppWindow, Bar, CardMenu, Dialog, Frame, Icons, Shell, Tokens } from "@nuk/nuk.slint";
 import {
-    AppWindow, Bar, Empty, Frame, Head, PageBody, PageScreen, Segments, SettingGroup, SettingRow, Shell, Switch, Tokens
-} from "@nuk/nuk.slint";
+    Benchmark, Compare, Details, Home, Nav, New, NewVersion, Preferences, Question, RowMenu, Runs, Screen, VersionTable
+} from "state.slint";
+import { HomeScreen } from "home.slint";
+import { NewScreen } from "new.slint";
+import { VersionDialog } from "version.slint";
+import { CompareScreen } from "benchmark/compare.slint";
+import { RunsScreen } from "benchmark/runs.slint";
+import { AveragesScreen } from "benchmark/averages.slint";
+import { DetailsDialog } from "details.slint";
+import { SettingsScreen } from "settings.slint";
 
-export { Frame, Shell, Tokens }
+export {
+    Benchmark, CardMenu, Compare, Details, Frame, Home, Icons, Nav, New, NewVersion, Preferences, Question, RowMenu, Runs, Screen,
+    Shell, Tokens, VersionTable
+}
 
 export component MainWindow inherits AppWindow {
     in property <string> name;
     in property <image> app-icon;
-    // 0 follows the system, 1 is light, 2 dark.
-    in-out property <int> theme;
-    in property <bool> autostart;
-    callback theme-picked(int);
-    callback autostart-toggled(bool);
-
-    property <int> place;
 
     title: root.name;
     icon: root.app-icon;
 
     Bar {
         name: root.name;
-        places: ["Home", "Settings"];
-        current: root.place;
-        picked(i) => { root.place = i; }
+        places: ["Benchmarks", "Settings"];
+        current: Nav.screen == Screen.settings ? 1 : 0;
+        picked(i) => { Nav.go(i == 0 ? Screen.home : Screen.settings); }
     }
 
-    if root.place == 0: PageScreen {
-        Head { page: true; title: "Home"; }
+    if Nav.screen == Screen.home: HomeScreen { }
 
-        PageBody {
-            Empty { title: "Nothing here yet"; text: "Your app starts here."; }
-        }
-    }
+    if Nav.screen == Screen.new: NewScreen { }
 
-    if root.place == 1: PageScreen {
-        Head { page: true; title: "Settings"; sub: "Every change applies at once."; }
+    if Nav.screen == Screen.compare: CompareScreen { }
 
-        PageBody {
-            most: 560px;
+    if Nav.screen == Screen.runs: RunsScreen { }
 
-            SettingGroup {
-                title: "App";
+    if Nav.screen == Screen.averages: AveragesScreen { }
 
-                SettingRow {
-                    title: "Theme";
-                    text: "System follows Windows.";
+    if Nav.screen == Screen.settings: SettingsScreen { }
 
-                    Segments {
-                        name: "Theme";
-                        choices: [{ text: "System" }, { text: "Light" }, { text: "Dark" }];
-                        current: root.theme;
-                        picked(i) => {
-                            root.theme = i;
-                            root.theme-picked(i);
-                        }
-                    }
-                }
+    VersionDialog { }
 
-                SettingRow {
-                    title: "Start with Windows";
-                    text: "It waits in the tray.";
+    DetailsDialog { }
 
-                    Switch {
-                        name: "Start with Windows";
-                        checked: root.autostart;
-                        toggled(on) => { root.autostart-toggled(on); }
-                    }
-                }
-            }
-        }
+    Dialog {
+        open: Question.open;
+        title: Question.title;
+        text: Question.text;
+        main: Question.main;
+        cancel: Question.cancel;
+        accepted => { Question.answered(true); }
+        cancelled => { Question.answered(false); }
     }
 }

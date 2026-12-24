@@ -1,0 +1,52 @@
+import { Icon, Tokens } from "@nuk/nuk.slint";
+
+// A picture of a result or a reference: whole, and its ground goes on to the edges of the place. Without one it is an
+// icon on `sheet`.
+export component Shot inherits Rectangle {
+    in property <image> picture;
+    in property <color> ground;
+    // What it lies on.
+    in property <color> corners: Tokens.page;
+    in property <string> icon;
+    // It tells its size in pixels of the screen, now and when it changes.
+    in property <bool> tells;
+    callback sized(int, int);
+
+    property <bool> there: root.picture.width > 0;
+    property <length> reach: ceil(root.border-radius / 1px * 0.42) * 1px;
+    property <int> px-width: floor(root.width / 1phx + 0.5);
+    property <int> px-height: floor(root.height / 1phx + 0.5);
+    function tell() {
+        if (root.tells && root.px-width > 0 && root.px-height > 0) { root.sized(root.px-width, root.px-height); }
+    }
+    init => { root.tell(); }
+    changed px-width => { root.tell(); }
+    changed px-height => { root.tell(); }
+
+    border-radius: Tokens.radius-control;
+    background: root.there ? root.ground : Tokens.sheet;
+
+    if root.there: Image {
+        width: 100%;
+        height: 100%;
+        source: root.picture;
+        image-fit: contain;
+    }
+
+    // A frame in the colour around it covers the corners, as in the kit's `Picture`.
+    if root.there: Rectangle {
+        x: -root.reach;
+        y: -root.reach;
+        width: root.width + 2 * root.reach;
+        height: root.height + 2 * root.reach;
+        border-width: root.reach;
+        border-color: root.corners;
+        border-radius: root.border-radius + root.reach;
+    }
+
+    if !root.there && root.icon != "": Icon {
+        size: min(26px, root.height * 0.4);
+        glyph: root.icon;
+        tint: Tokens.soft;
+    }
+}

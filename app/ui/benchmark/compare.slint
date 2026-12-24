@@ -1,0 +1,226 @@
+import {
+    Button, ButtonKind, Chips, Dock, Empty, Ground, Label, MenuButton, PickButton, Slider, StageScreen, TipCard, Tokens, Words
+} from "@nuk/nuk.slint";
+import { Compare, Nav, Screen, Tile } from "../state.slint";
+import { Shot } from "../shot.slint";
+import { BenchmarkHead } from "head.slint";
+
+// One picture with its words.
+component Result inherits Rectangle {
+    in property <Tile> tile;
+    in property <int> index;
+    in property <length> picture-height;
+    in property <bool> stacked;
+
+    Shot {
+        y: 0px;
+        height: root.picture-height;
+        border-radius: Tokens.radius-sheet;
+        picture: root.tile.picture;
+        ground: root.tile.ground;
+        tells: root.index == 0;
+        sized(w, h) => { Compare.sized(w, h); }
+    }
+
+    Rectangle {
+        x: 4px;
+        y: root.picture-height + 10px;
+        width: parent.width - 8px;
+        height: 24px;
+
+        name := Words {
+            width: 100%;
+            height: 100%;
+            text: root.tile.name;
+            font-weight: Tokens.weight-title;
+            overflow: elide;
+        }
+
+        if name.preferred-width > name.width + 0.5px: Tooltip {
+            TipCard { text: root.tile.name; }
+        }
+    }
+
+    Label {
+        x: 4px;
+        y: root.picture-height + 34px;
+        // Beside the run.
+        width: parent.width - 8px - (root.stacked || root.tile.run == "" ? 0px : 70px);
+        height: 20px;
+        text: root.tile.line;
+        overflow: elide;
+    }
+
+    // Beside the line, or under it where a tile is narrow. Its text ends or starts with the picture.
+    if root.tile.run != "": MenuButton {
+        x: root.stacked ? -5px : parent.width - self.width + 9px;
+        y: root.picture-height + (root.stacked ? 54px : 28px);
+        width: self.preferred-width;
+        text: root.tile.run;
+        align-right: !root.stacked;
+        rows: Compare.other-runs;
+        opening => { Compare.other-runs-asked(root.index); }
+        picked(i) => { Compare.run-picked(root.index, i); }
+    }
+}
+
+component DockRow inherits HorizontalLayout {
+    in property <string> name;
+
+    height: 32px;
+    spacing: 14px;
+
+    Words {
+        width: 64px;
+        text: root.name;
+        font-weight: Tokens.weight-strong;
+        accessible-role: none;
+    }
+
+    @children
+}
+
+export component CompareScreen inherits StageScreen {
+    property <int> count: Compare.tiles.length;
+    property <length> gap: Tokens.narrow ? 14px : 20px;
+    property <length> top: root.stage-top + 12px;
+    property <bool> stacked: (root.stage-width - (root.count - 1) * root.gap) / max(1, root.count) < 250px;
+    property <length> words: root.stacked ? 86px : 62px;
+    property <length> picture-height: root.stage-height - 12px - root.words - 8px;
+    property <length> wide: min(root.picture-height * 1.3, (root.stage-width - (root.count - 1) * root.gap) / max(1, root.count));
+
+    entered => { turn.focus(); }
+
+    // Dragging a picture turns all of them.
+    if root.count > 0: TouchArea {
+        property <int> from;
+        x: root.stage-left;
+        y: root.top;
+        width: root.stage-width;
+        height: root.picture-height;
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                self.from = Compare.frame;
+                turn.focus();
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                let steps = round((self.pressed-x - self.mouse-x) / 14px);
+                // On past the last frame, as a turntable goes.
+                Compare.turned(mod(self.from + steps + 3600, 36));
+            }
+        }
+    }
+
+    // In the middle when they leave room.
+    HorizontalLayout {
+        x: root.stage-left;
+        y: root.top;
+        width: root.stage-width;
+        height: root.picture-height + root.words;
+        alignment: center;
+        spacing: root.gap;
+
+        for tile[i] in Compare.tiles: Result {
+            width: root.wide;
+            tile: tile;
+            index: i;
+            picture-height: root.picture-height;
+            stacked: root.stacked;
+        }
+    }
+
+    VerticalLayout {
+        alignment: start;
+
+        BenchmarkHead { }
+
+        if root.count == 0 && Compare.results.length == 0: Empty {
+            title: "No results yet";
+            text: "The pictures are taken when no build is left, so that they slow none down.";
+            main: "Show the runs";
+            main-clicked => { Nav.go(Screen.runs); }
+        }
+
+        if root.count == 0 && Compare.results.length > 0: Empty {
+            title: "No result chosen";
+            text: "Choose up to four and see them side by side.";
+            main: "One of every version";
+            main-clicked => { Compare.one-of-each-asked(); }
+        }
+    }
+
+    Dock {
+        sheet: true;
+
+        VerticalLayout {
+            alignment: space-between;
+
+            DockRow {
+                name: "Turn";
+
+                turn := Slider {
+                    cross-axis-self-alignment: center;
+                    name: "Turn";
+                    said: degrees.text;
+                    minimum: 0;
+                    maximum: 35;
+                    step: 1;
+                    value: Compare.frame;
+                    enabled: Compare.results.length > 0;
+                    edited(value) => { Compare.turned(round(value)); }
+                }
+
+                degrees := Words {
+                    width: 44px;
+                    horizontal-alignment: right;
+                    text: Compare.degrees;
+                    font-weight: Tokens.weight-strong;
+                    accessible-role: none;
+                }
+            }
+
+            DockRow {
+                name: "Angle";
+
+                Chips {
+                    name: "Angle";
+                    on: Ground.sheet;
+                    choices: Compare.angles;
+                    current: Compare.angle;
+                    picked(i) => { Compare.angle-picked(i); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            DockRow {
+                name: "Results";
+
+                PickButton {
+                    name: "Results";
+                    width: root.count == 0 ? 170px : Tokens.narrow ? 440px : 480px;
+                    none: "Choose results";
+                    small: true;
+                    on: Ground.sheet;
+                    entries: Compare.results;
+                    enabled: Compare.results.length > 0;
+                    toggled(i) => { Compare.result-toggled(i); }
+                    cleared => { Compare.results-cleared(); }
+                }
+
+                Button {
+                    text: "One of every version";
+                    kind: ButtonKind.quiet;
+                    on: Ground.sheet;
+                    enabled: !Compare.one-of-each && Compare.results.length > 0;
+                    clicked => { Compare.one-of-each-asked(); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+}
