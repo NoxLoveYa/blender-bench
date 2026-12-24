@@ -208,7 +208,8 @@ impl Status {
                 .filter(|r| r.state != ReviewState::Done && !gave_up(r, running))
         };
         // A review that is asked for is part of the work, but not one that can do no more.
-        let finished = figures::Counts::of(experiment).is_finished() && reviews().next().is_none();
+        let built = figures::Counts::of(experiment).is_finished();
+        let finished = built && reviews().next().is_none();
         // Said until a later review takes its place.
         let spent = || {
             experiment
@@ -244,7 +245,11 @@ impl Status {
             ("stopped", "Stopped".into())
         } else {
             let reason = reason_of_one().unwrap_or_else(|| {
-                "Its background process ended early: `continue` does the rest".into()
+                if built {
+                    "Only a review is left: `continue` does it".into()
+                } else {
+                    "Its background process ended early: `continue` does the rest".into()
+                }
             });
             ("stands-still", reason)
         };

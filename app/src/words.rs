@@ -233,16 +233,24 @@ pub fn other_case(experiment: &Experiment) -> Option<&str> {
     (case.to_lowercase() != experiment.title.trim().to_lowercase()).then_some(case)
 }
 
-/// Under the title of an open benchmark: whose it is, how far it is, and why it does not go on.
+/// Under the title of an open benchmark: how far it is, why it does not go on, and whose it is. A narrow head cuts the
+/// end.
 pub fn benchmark_line(experiment: &Experiment, running: bool) -> String {
     if experiment.hides_names() {
         return hidden_line(experiment, running);
     }
-    let counts = Counts::of(experiment);
+    let how = how_far(experiment, running);
     let (case, by) = (other_case(experiment).unwrap_or_default(), by(experiment));
-    let parts = [case, &by, &progress(counts)];
-    let parts: Vec<_> = parts.into_iter().filter(|p| !p.is_empty()).collect();
-    let line = capital(&parts.join(", "));
+    let whose: Vec<_> = [case, &by].into_iter().filter(|p| !p.is_empty()).collect();
+    if whose.is_empty() {
+        return how;
+    }
+    format!("{} {}", sentence(&how), capital(&whose.join(", ")))
+}
+
+fn how_far(experiment: &Experiment, running: bool) -> String {
+    let counts = Counts::of(experiment);
+    let line = progress(counts);
     if counts.is_finished() {
         // The builds are done: what is left is a review.
         let review = reviews::pending(experiment, running).map(|review| {
@@ -1044,17 +1052,17 @@ mod tests {
     fn the_line_of_a_benchmark_says_each_thing_once() {
         assert_eq!(
             benchmark_line(&running("Do the skills help?", ""), true),
-            "Wooden crate, 0 of 1 done, waits for a free place"
+            "0 of 1 done, waits for a free place. Wooden crate"
         );
         let same = running("Wooden crate", "blender-agent");
         assert_eq!(
             benchmark_line(&same, true),
-            "By blender-agent, 0 of 1 done, waits for a free place"
+            "0 of 1 done, waits for a free place. By blender-agent"
         );
         // A stopped one waits for nothing.
         assert_eq!(
             benchmark_line(&same, false),
-            "By blender-agent, 0 of 1 done"
+            "0 of 1 done. By blender-agent"
         );
         assert_eq!(outcome(&same.runs[0].outcome), "Waits for a free place");
         let mut behind = running("Wooden crate", "");

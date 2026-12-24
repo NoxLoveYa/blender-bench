@@ -391,6 +391,7 @@ conclude. If a note names a result by a letter, `pass-<n>.json` in the review's 
 | `stands-still`, a `reason` that starts "Claude Code:" or "Codex:" (usage limit, sign-in, network, a model the plan or the program does not have) | No further build of that program started; the other's went on. Tell the owner; `continue` when it is solved. |
 | A run `lost`, "Its session was cut off and cannot be gone on with" | `continue` leaves it. Tell the owner why and ask: `again <id> --run <run id>` pays for a new build, `leave-out <id> --run <run id>` ends it unpaid, for good. |
 | "Codex cannot be told to skip ...AGENTS.md" | Tell the owner: the file must be moved away while GPT models run. Then `continue`. |
+| `stands-still`, "Only a review is left" | Every build has ended, as after `leave-out`. `continue` does the review, which spends its sessions. |
 | `stands-still`, "Its background process ended early" or "Interrupted" | A crash or a restart of the PC, or a disk that could not be written. `continue`: a build whose session had ended is finished, not built again. |
 | `continue` fails: a run "is built but cannot be finished" | Its files could not be moved, or another program holds one. Close it or remove what the error names, then `continue`. |
 | A run `waiting`, "... session.txt is damaged" | `continue` leaves it. Tell the owner and ask: `again` pays for a new build, `leave-out` ends it unpaid. |
