@@ -143,9 +143,10 @@ only reads (`notes`).
   the last write is refused, so that one window cannot drop the text of another.
 - `save_judgement` keeps `ranked`, `blind` and `skipped` as stored. After `submit_ranking` the order and the letters
   are fixed; notes stay editable. `skip_ranking` shows the names without a ranking.
-- `NewExperiment.human_first` (in `experiment.json`): `Experiment::hides_names` is true once all pictures are there,
-  until the owner ranked or skipped. The window and `bbench` then hide who is who, and the review's scores. No process
-  waits for the owner: it is only this state. With no picture at all, nothing is hidden.
+- `NewExperiment.human_first` (in `experiment.json`): `Experiment::hides_names` is true from the start, as the first
+  pictures come early, until the owner ranked or skipped; both need all pictures. The window and `bbench` then hide who
+  is who, and the review's scores. No process waits for the owner: it is only this state. When every build failed,
+  nothing is hidden.
 - `figures::human_ranking` counts the wins of each version's results over those of the others. The rules are in
   `docs/AGENT-GUIDE.md`, "notes". It is never mixed with `figures::ranking`.
 

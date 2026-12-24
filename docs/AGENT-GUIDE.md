@@ -167,12 +167,12 @@ model's `ranking` and is never mixed into it.
 Waiting is only a state on disk: no process runs and no place is taken. Builds, pictures and a review asked for go on
 as usual.
 
-`human`, in `list`, `show` and every summary: `waiting` (the owner must rank), `none`, `draft` (notes or an order, not
+`human`, in `list`, `show` and every summary: `waiting` (names are hidden: the owner has yet to rank), `none`, `draft` (notes or an order, not
 submitted), `ranked`, `skipped` (they chose to see the names without ranking).
 
-While `human` is `waiting` (all pictures are there, and the owner has neither ranked nor skipped):
+While `human` is `waiting` (from the start with `--human first`, until the owner has ranked or skipped):
 
-- `wait` returns at once with `result` `waits-for-owner` and exit code 5. Tell the owner that the results wait for
+- Once the builds, the pictures and a review asked for are done, `wait` returns at once with `result` `waits-for-owner` and exit code 5. Tell the owner that the results wait for
   their ranking in the window (`open <id>` shows it), and **end your turn**. Do not wait in a loop.
 - `ranking` and `notes` refuse. `show` gives no review scores.
 - `show` and `compare` still name runs and versions, for your own work, and say so in `note`. **Never tell the owner

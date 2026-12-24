@@ -17,17 +17,15 @@ const STALE: &str = "The notes of this benchmark were saved elsewhere, such as i
                      them. Nothing was saved: read them again and repeat your change.";
 
 impl Experiment {
-    /// Whether nobody is to be told who made which result: it waits for the owner's blind ranking, all pictures are
-    /// there, and the owner has neither ranked nor skipped. With no picture at all there is nothing to rank.
+    /// Whether nobody is to be told who made which result: it is for the owner's blind ranking, and the owner has
+    /// neither ranked nor skipped. From the start, as the first pictures come while others are still built. Once all
+    /// ended without a picture there is nothing to rank.
     pub fn hides_names(&self) -> bool {
         let decided = self
             .judgement
             .as_ref()
             .is_some_and(|j| j.ranked.is_some() || j.skipped.is_some());
-        self.human_first
-            && !decided
-            && Counts::of(self).is_finished()
-            && self.runs.iter().any(|r| r.outcome.state == State::Done)
+        self.human_first && !decided && self.runs.iter().any(|r| r.outcome.state != State::Failed)
     }
 }
 
@@ -385,10 +383,11 @@ mod tests {
 
         for (name, human_first, states) in [
             ("hides-later", false, ["done", "done"]),
-            ("hides-building", true, ["done", "building"]),
             ("hides-nothing", true, ["failed", "failed"]),
         ] {
             assert!(!Scratch::new(name, human_first, states).hides(), "{name}");
         }
+        // Not only at the end: the first pictures come earlier.
+        assert!(Scratch::new("hides-building", true, ["done", "building"]).hides());
     }
 }
