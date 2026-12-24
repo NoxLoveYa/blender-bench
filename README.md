@@ -2,11 +2,12 @@
 
 Which model, and which version of the Blender skills, makes the best model from the same prompt and pictures?
 
-It runs up to five builds of each version and shows them side by side with their time and cost. A Claude model that you
+It runs up to five builds of each version and shows them side by side with their time and cost. A model that you
 choose can then score them blind, and the versions are ranked by quality and speed. Windows only. It needs Rust 1.95,
-Blender 5.3, `ffmpeg` for video references, and Claude Code signed in.
+Blender 5.3, `ffmpeg` for video references, and the program of the models you use: Claude Code, signed in, for Claude
+models; Codex CLI (0.180.0), signed in with ChatGPT, for GPT models.
 
-Builds run on your account with full access to a shell, without asking.
+Builds run on your Claude or ChatGPT account with full access to a shell, without asking.
 
     cargo run -p blender-bench
 

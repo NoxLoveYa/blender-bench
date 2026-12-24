@@ -1,20 +1,21 @@
 ---
 name: blender-bench
-description: Benchmark or compare Blender skills, agents or models. Use when the user wants to know whether an edit of the Blender skills, another commit of them, another Claude model or another effort makes better 3D models, or faster or cheaper ones; to run a modelling case several times; or to read, compare or stop such benchmarks.
+description: Benchmark or compare Blender skills, agents or models. Use when the user wants to know whether an edit of the Blender skills, another commit of them, another Claude or GPT model or another effort makes better 3D models, or faster or cheaper ones; to run a modelling case several times; or to read, compare or stop such benchmarks.
 ---
 
 # blender-bench
 
 The tool is `C:\bs\bs-projects\blender-bench\bin\bbench.exe` (call it by this path). It prints JSON; errors go to stderr
 with exit code 1. It gives one modelling case to several versions (model, effort, state of the skills), builds each
-1 to 5 times and renders all results alike. A blind review by a Claude model can score the results, and `ranking` orders
+1 to 5 times and renders all results alike. A blind review by a model can score the results, and `ranking` orders
 the versions by quality and time.
 
 ## Spending rules
 
-- Every build is a real Claude Code session on the user's allowance, and a review is three more. Start only what the
-  user asked for.
-- Run `plan` first and tell them the number of builds, the longest time and the review sessions.
+- Every build is a real session on the user's account (`claude-` models: Claude allowance; `gpt-` models: ChatGPT
+  plan), and a review is three more. Start only what the user asked for.
+- Run `plan` first and tell them the number of builds, the longest time, the review sessions and whose account
+  (`spends`). `models` lists the models.
 - The smallest useful test first: 2 versions, 1 build each.
 - Compare versions within one benchmark and one review only. A score is one model's opinion of the pictures: where
   `close` is true, do not call one better. Without a review, say the ranking is your own judgement.

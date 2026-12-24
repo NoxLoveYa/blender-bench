@@ -1,7 +1,7 @@
 # How blender-bench works
 
-It gives the same Blender case to several versions (a Claude model, an effort and a commit of the skills), up to five
-times each, then renders every result with the same cameras. A Claude model can then score the results without knowing
+It gives the same Blender case to several versions (a model, an effort and a commit of the skills), up to five
+times each, then renders every result with the same cameras. A model can then score the results without knowing
 who made them, and the owner can rank them blind and write notes. `crates/bench` does the work and knows no UI. `app` is the
 window (native-ui-kit), `crates/cli` is `bbench`, the same for agents (`docs/AGENT-GUIDE.md`). Both share the types in
 `crates/bench/src/model.rs` and the calls in `lib.rs`.
@@ -42,7 +42,7 @@ worker answers in a `start-*` note.
   leaves it alone. A plain `CreateProcess` cannot promise that, breakaway or not.
 - Its environment is the user's own (`CreateEnvironmentBlock`), plus `BENCH_*`, `BLENDER_EXE` and
   `BLENDER_BENCH_ROOT` of the starter. So a build is the same whoever asked: nothing of an agent's shell, such as
-  `ANTHROPIC_*`, reaches it. A sign-in must be in `~/.claude` or in the user's own variables.
+  `ANTHROPIC_*`, reaches it. A sign-in must be in `~/.claude`, `~/.codex` or in the user's own variables.
 - It has no console; `stderr` goes to `worker.log`. It holds `alive` until its process ends.
 - `Store::stop` writes `stop`, which every runner watches, and waits until `lock` and `alive` are free. The next start
   removes the file. Runs go back to `waiting`.
@@ -69,38 +69,78 @@ takes a place, a review takes one for all its passes, a picture job takes one to
 `waiting` (a built one `built`) with "Waits for a free place"; `started` and its clock begin after. Places are not
 given out in the order they were asked for. `BENCH_STATE_DIR` moves the folder, for tests.
 
+## Which program
+
+The model id says it (`providers.rs`): `claude-` runs in Claude Code, `gpt-` in Codex CLI, so a version file needs no
+other field. `agent.rs` is the one `match` between them. `providers::MODELS` is what `bbench` offers.
+
 ## A build
 
-- `claude -p` in an empty folder `%LOCALAPPDATA%\blender-bench\work\<random>\<random>`, moved into the run when it ends.
-  The names and content never tell the version or that other runs exist, and `..` holds only the build's own folder.
-  The parent goes with it, also after a crash.
-- It holds the prompt's references in `refs/` and the skills in `.claude/skills/`. The prompt comes on stdin: the case's
-  `prompt.md` and a footer that depends on the case only. The agent prompt is `agent.md` without its frontmatter, given
-  with `--append-system-prompt-file`.
-- Only the frozen skills: `--setting-sources project` and `--strict-mcp-config` leave out the user's settings, skills and
-  MCP servers, and `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS`, `..._AUTO_MEMORY` and `..._CLAUDE_MDS` do the rest. Claude Code
-  2.1.355 still lists its built-ins `doctor` and `plugin-authoring` in every version.
-- No prompts for permission. Denied: the web, asking the user, and what reaches the owner's other sessions or the
-  outside (messages, agent list, schedules, notifications, publishing): `claude.rs`.
-- Inherited `CLAUDE*` and `OPENCODE*` variables are removed, except those of the sign-in.
-- Claude runs in a Windows job object: all that it starts ends with the build, a stop, or the death of its runner.
+- The program runs in an empty folder `%LOCALAPPDATA%\blender-bench\work\<random>\<random>`, moved into the run when it
+  ends. The names and content never tell the version or that other runs exist, and `..` holds only the build's own
+  folder. The parent goes with it, also after a crash.
+- It holds the prompt's references in `refs/` and the frozen skills in `.claude/skills/` or `.agents/skills/`. The
+  prompt comes on stdin: the case's `prompt.md` and a footer that depends on the case only. The agent prompt is
+  `agent.md` without its frontmatter, added to the program's own instructions.
+- The whole shell of the owner's account, and no prompts for permission.
+- Inherited `CLAUDE*`, `CODEX*` and `OPENCODE*` variables are removed, except those of the sign-in (`agent.rs`).
+- The program runs in a Windows job object: all that it starts ends with the build, a stop, or the death of its runner.
 - The model must write `out/model.blend` and `out/model.glb`: front towards -Y, standing on z = 0, textures packed.
 - Nobody answers: a question from the model ends the build.
 
+## Claude Code
+
+`claude -p` (`claude.rs`).
+
+- Only the frozen skills: `--setting-sources project` and `--strict-mcp-config` leave out the user's settings, skills and
+  MCP servers, and `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS`, `..._AUTO_MEMORY` and `..._CLAUDE_MDS` do the rest. Claude Code
+  2.1.355 still lists its built-ins `doctor` and `plugin-authoring` in every version.
+- Denied: the web, asking the user, and what reaches the owner's other sessions or the outside (messages, agent list,
+  schedules, notifications, publishing).
+
+## Codex
+
+`codex exec --json` (`codex.rs`), for Codex CLI 0.180.0.
+
+- Nothing of the owner's: `--ignore-user-config`, `--ignore-rules`, `--ephemeral`, and no project docs or folders above
+  the work folder. The owner's skills in `~/.agents/skills` and `~/.codex/skills` are switched off by path, the bundled
+  ones by a setting.
+- No web search, subagents, memories, apps, plugins, hooks, browser or computer use, or image generation (`SETTINGS`
+  and `OFF`). `--strict-config` refuses a setting that a later Codex does not know. Codex calls `-c` deprecated: if it
+  goes, `gpt-` sessions halt until `codex.rs` is changed.
+- The agent prompt is `developer_instructions`; the shell is `--dangerously-bypass-approvals-and-sandbox`.
+- To check what a session would see, without a model: `codex debug prompt-input` with the same `-c` and `--disable`.
+
+Where it cannot equal Claude Code:
+
+- `$CODEX_HOME/AGENTS.md` and `AGENTS.override.md` cannot be switched off: no `gpt-` session starts while one of them
+  has text.
+- Codex's own instructions and tools differ. A build keeps `apply_patch`, the shell, `view_image`, a clock, readers for
+  MCP resources (no server is configured) and, on Astra and Sol, a tool that sends the user a message.
+- `view_image` is not in the log, so `outside` does not see the pictures it opened.
+- Cost: Codex reports tokens. `codex/price.rs` has the list prices and the date they were read; a model that is not
+  there has cost 0, which means unknown. Requests above 272,000 input tokens are priced too low.
+- The time spent waiting for the model is not reported (0), and `turns` counts finished items other than reasoning.
+
+Not seen in a real run yet, only in the docs and the binary: the events and `usage` of `--json`, the texts of errors and
+refusals, whether `--output-schema` takes `minimum` and `maximum`, and the read-only sandbox on Windows.
+
 ## How a build ends
 
-The last `result` line of `log.jsonl` says it (`result.rs`).
+The log says it: for Claude Code its last `result` line (`result.rs`), for Codex how the last turn ended
+(`codex/log.rs`).
 
 - No error: `Built` if both files are there and start as their format does, else `Failed`.
 - Out of time: `Failed`, and the time counts.
 - The model's fault (context or turn limit, refusal, output limit): `Failed`.
-- All else, usage limit, network, sign-in, API, an unknown error or no result line: `Waiting` with the reason, and no
-  other build starts. A stop by the user also goes back to `Waiting`.
+- All else, usage limit, network, sign-in, API, a model the account or program does not have, an unknown error or no
+  result: `Waiting` with a reason that names the program, and no other build of that program starts. Those of the other
+  go on. A stop by the user also goes back to `Waiting`.
 
-`outside` lists absolute paths in the tool calls that are not in the work folder, Blender's folder, Windows, or a temp
-file of the run, after `..` is resolved. It also lists relative paths that climb two folders or more (`../..`), read as
-if from the work folder; one folder up is the private parent. It does not see what a script computes, or where a `cd`
-went.
+`outside` lists absolute paths in the tool calls (of Codex: its commands, without the shell that runs them, and its file
+changes) that are not in the work folder, Blender's folder, Windows, or a temp file of the run, after `..` is resolved.
+It also lists relative paths that climb two folders or more (`../..`), read as if from the work folder; one folder up is
+the private parent. It does not see what a script computes, or where a `cd` went.
 
 ## Pictures
 
@@ -128,9 +168,13 @@ all failed gets `Done` with no scores and no session.
   anew as JPEG, because Blender puts the path of the .blend into its PNGs, and all pictures of a pass go into one
   request. The prompt (`review/prompt.md`) holds the case's prompt and each result's size and triangles: nothing about
   versions, models, skills, times or costs.
-- The session (`claude::review_command`): as a build's, but `--restricted --tools Read --permission-prompts none` and no
-  bypass, so it can read inside its folder and nothing else. It answers through `--json-schema`. An answer that does
-  not fit (`review/answer.rs`) is asked for once again, then the review waits. 30 minutes at most per session.
+- A Claude session is as a build's, but `--restricted --tools Read --permission-prompts none` and no bypass, so it can
+  read inside its folder and nothing else. It answers through `--json-schema`.
+- A Codex session can open nothing: the pictures are attached (`--image`) in the order the prompt lists them, the shell
+  and `view_image` are off, the sandbox is `read-only`, and it answers through `--output-schema`. It still has
+  `apply_patch` (the sandbox refuses its writes) and the MCP resource readers (no server is configured).
+- An answer that does not fit (`review/answer.rs`) is asked for once again, then the review waits. 30 minutes at most
+  per session.
 - The ranking is a pure function (`figures::ranking`); its rules are in `docs/AGENT-GUIDE.md`, "What a score means".
 - One session sees all pictures. A real reviewer has seen 46; past about 40 results they may not fit, and a pass would
   have to score in groups.
@@ -156,9 +200,9 @@ only reads (`notes`).
 ## Environment
 
 `BENCH_SKILLS_REPO` (default `D:\Project\blender-dev-agents`), `BLENDER_EXE` (default Blender 5.3 in Program Files),
-`BENCH_CLAUDE` (a stand-in for `claude.exe`, to try the runner without a model), `BLENDER_BENCH_ROOT` (the folder
+`BENCH_CLAUDE` and `BENCH_CODEX` (stand-ins for `claude.exe` and `codex.exe`, to try the runner without a model), `BLENDER_BENCH_ROOT` (the folder
 with `cases` and `versions`; without it, the nearest one over the exe or the current folder: `Store::find`),
-`BENCH_STATE_DIR` (places and limit, for tests: with it, nothing starts the real Claude Code).
+`BENCH_STATE_DIR` (places and limit, for tests: with it, nothing starts the real Claude Code or Codex).
 
 `tools/build.ps1` builds `bin/bbench.exe` and `bin/blender-bench.exe`, also while they run.
 
