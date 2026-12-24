@@ -1,6 +1,48 @@
-//! What is counted: how far a benchmark is, how long one can take, and the averages of a version.
+//! What is counted: how far a benchmark is, how long one can take, the averages of a version, and the ranking.
 
-use crate::{Experiment, Run, State};
+use crate::{Experiment, Review, Reviewer, Run, State, Version};
+
+/// The share of quality in a score when none is said; the rest is speed.
+pub const QUALITY_SHARE: f32 = 0.75;
+
+/// The place of one version in a review.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rank {
+    /// The id of the version.
+    pub version: String,
+    /// 0 to 100: the mean over its runs, a failed one counting 0.
+    pub quality: f64,
+    /// The average time of its builds.
+    pub seconds: f64,
+    /// 0 to 100: the fastest version's time against this one's.
+    pub speed: f64,
+    /// 0 to 100: quality and speed by their shares.
+    pub score: f64,
+    /// From 1.
+    pub place: u32,
+    /// The gap to the one ranked just above is smaller than what the reviews can tell apart.
+    pub close: bool,
+}
+
+/// The versions of an experiment by a finished review of it, the best first; empty while the review is not done.
+/// `quality_share` is 0 to 1.
+pub fn ranking(experiment: &Experiment, review: &Review, quality_share: f32) -> Vec<Rank> {
+    todo!(
+        "{} {} {quality_share} {}",
+        experiment.id,
+        review.id,
+        QUALITY_SHARE
+    )
+}
+
+/// Whether the reviewer may favour its own work: its model is one of the compared ones, and they are not all the same.
+pub fn may_favour_own(versions: &[Version], reviewer: &Reviewer) -> bool {
+    // `claude-x[1m]` is the same model as `claude-x`.
+    let plain = |model: &str| model.split('[').next().unwrap_or_default().to_string();
+    let own = plain(&reviewer.model);
+    let models: Vec<String> = versions.iter().map(|v| plain(&v.model)).collect();
+    models.contains(&own) && models.iter().any(|m| m != &models[0])
+}
 
 /// Every version is built `repeats` times, `parallel` builds at once, and each may use its whole time.
 pub fn longest_minutes(builds: u32, parallel: u32, minutes: u32) -> u32 {
@@ -159,6 +201,7 @@ mod tests {
                 run("c", State::Waiting, 0.0, 0.0, None),
             ],
             case_dir: "".into(),
+            reviews: vec![],
         };
         let times = Times {
             average: 200.0,

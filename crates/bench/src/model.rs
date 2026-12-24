@@ -70,6 +70,82 @@ pub struct NewExperiment {
     pub parallel: u32,
     /// Who asks for it, such as the name of an agent. Empty: the user, in the window.
     pub by: String,
+    /// Reviewed by itself once all pictures are there. None: no review.
+    pub review: Option<Reviewer>,
+}
+
+/// The Claude model that reviews, chosen by the user. `default` is the first of `reviewers`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reviewer {
+    /// A full model id, such as `claude-opus-5-6`.
+    pub model: String,
+    /// One of `EFFORTS`.
+    pub effort: String,
+}
+
+/// A reviewer to offer in a picker, with its title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferedReviewer {
+    pub title: &'static str,
+    pub reviewer: Reviewer,
+}
+
+/// One blind review of a benchmark: `experiments/<id>/reviews/<review id>/review.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Review {
+    /// The folder's name; not in the file.
+    #[serde(skip)]
+    pub id: String,
+    pub reviewer: Reviewer,
+    /// Who asked for it; empty for the user.
+    #[serde(default)]
+    pub by: String,
+    #[serde(default)]
+    pub state: ReviewState,
+    /// Why it waits, in words for the user.
+    #[serde(default)]
+    pub reason: String,
+    /// Unix seconds, of the latest start of the work.
+    #[serde(default)]
+    pub started: Option<u64>,
+    /// All its sessions together, also those that gave no usable answer.
+    #[serde(default)]
+    pub seconds: f64,
+    #[serde(default)]
+    pub cost_usd: f64,
+    /// Passes done, of `PASSES`.
+    #[serde(default)]
+    pub passes: u32,
+    /// One for each run with pictures, once the state is `Done`; a failed run has none.
+    #[serde(default)]
+    pub scores: Vec<Score>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewState {
+    #[default]
+    Waiting,
+    Reviewing,
+    Done,
+}
+
+/// What the passes of a review say about one run: the means.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Score {
+    /// The id of the run.
+    pub run: String,
+    /// The four marks are 0 to 10.
+    pub shape: f64,
+    pub joins: f64,
+    pub materials: f64,
+    pub details: f64,
+    /// 0 to 100.
+    pub quality: f64,
+    /// The highest minus the lowest quality of the passes.
+    pub spread: f64,
+    /// One of each pass.
+    pub notes: Vec<String>,
 }
 
 /// A case to be added to the store.
@@ -110,6 +186,8 @@ pub struct Experiment {
     pub runs: Vec<Run>,
     /// Where the frozen case is, for the reference pictures.
     pub case_dir: PathBuf,
+    /// The reviews asked for, the newest last.
+    pub reviews: Vec<Review>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

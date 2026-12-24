@@ -345,6 +345,7 @@ mod tests {
             versions: Vec::new(),
             runs: vec![run],
             case_dir: "".into(),
+            reviews: Vec::new(),
         }
     }
 

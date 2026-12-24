@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::files::{at, entries, read_json, write_json, write_new_json};
 use crate::freeze::{check_case, commit_files, skills_repo};
 use crate::{
-    Case, Damaged, Experiment, NewCase, Outcome, Result, Run, Skills, Store, Version, View,
+    Case, Damaged, Experiment, NewCase, Outcome, Result, Run, Skills, Store, Version, View, reviews,
 };
 
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -325,6 +325,7 @@ pub fn experiment(store: &Store, id: &str) -> Result<Experiment> {
         versions,
         runs,
         case_dir,
+        reviews: reviews::read(&folder)?,
     })
 }
 

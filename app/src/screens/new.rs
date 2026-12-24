@@ -246,6 +246,7 @@ fn start(app: &App) {
             repeats: form.repeats,
             parallel: form.parallel,
             by: String::new(),
+            review: None,
         }
     };
     app.form().starting.set(true);

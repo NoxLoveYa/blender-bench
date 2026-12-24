@@ -11,6 +11,7 @@ mod places;
 mod process;
 mod prompt;
 mod result;
+mod reviews;
 mod runner;
 mod store;
 mod worker;
@@ -19,6 +20,7 @@ pub use detach::{ascii, launch};
 pub use freeze::skills_repo;
 pub use model::*;
 pub use places::{DEFAULT_LIMIT, MOST_PLACES, jobs_at_work, limit, set_limit};
+pub use reviews::{PASSES, reviewers};
 pub use store::EFFORTS;
 
 use std::path::{Path, PathBuf};
@@ -104,6 +106,12 @@ impl Store {
     /// benchmark continues after a stop or a crash. Returns once that process has the benchmark, or says why it has not.
     pub fn start(&self, id: &str) -> Result<()> {
         worker::start(self, id)
+    }
+
+    /// Asks for a blind review of a finished benchmark and starts the background process if none runs; gives the id
+    /// of the review. No review is ever overwritten: each call adds one. `by` is empty for the user.
+    pub fn review(&self, id: &str, reviewer: &Reviewer, by: &str) -> Result<String> {
+        todo!("{id} {reviewer:?} {by}")
     }
 
     /// Stops a benchmark, whoever started it, and waits until its processes are gone. None at work is no error.

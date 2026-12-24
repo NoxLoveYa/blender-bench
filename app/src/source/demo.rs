@@ -85,6 +85,7 @@ fn experiment(
         versions: versions.iter().map(|v| (*v).clone()).collect(),
         runs,
         case_dir: root.join("case"),
+        reviews: Vec::new(),
     }
 }
 
