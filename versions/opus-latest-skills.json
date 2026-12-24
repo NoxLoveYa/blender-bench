@@ -1,0 +1,6 @@
+{
+  "title": "Opus 5.6, skills of 4b14dec",
+  "model": "claude-opus-5-6",
+  "effort": "high",
+  "skills": { "commit": "4b14dec" }
+}

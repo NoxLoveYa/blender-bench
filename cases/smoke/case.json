@@ -1,0 +1,10 @@
+{
+  "title": "Smoke test: wooden crate",
+  "minutes": 10,
+  "views": [
+    { "name": "front", "yaw": 0, "pitch": 0 },
+    { "name": "left", "yaw": 90, "pitch": 0 },
+    { "name": "back", "yaw": 180, "pitch": 0 },
+    { "name": "three-quarter", "yaw": 35, "pitch": 25 }
+  ]
+}
