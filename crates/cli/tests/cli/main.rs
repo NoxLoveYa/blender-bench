@@ -3,6 +3,10 @@
 //!
 //! The stand-in's build waits while `<stub>/hold` is there, so that no test depends on timing.
 
+mod control;
+mod recovery;
+mod reviews;
+
 use std::ffi::c_void;
 use std::fs;
 use std::io::{Read, Write};
@@ -32,7 +36,7 @@ fn main() {
 }
 
 fn run_tests(filter: Option<&String>) {
-    let tests: [(&str, fn()); 9] = [
+    let here: [(&str, fn()); 9] = [
         (
             "a_mixed_benchmark_runs_each_model_in_its_own_program",
             a_mixed_benchmark_runs_each_model_in_its_own_program,
@@ -70,8 +74,11 @@ fn run_tests(filter: Option<&String>) {
             compare_and_open_get_what_was_asked,
         ),
     ];
-    let chosen: Vec<_> = tests
+    let chosen: Vec<_> = here
         .into_iter()
+        .chain(control::TESTS.iter().copied())
+        .chain(recovery::TESTS.iter().copied())
+        .chain(reviews::TESTS.iter().copied())
         .filter(|(name, _)| filter.is_none_or(|f| name.contains(f.as_str())))
         .collect();
     println!("running {} tests", chosen.len());

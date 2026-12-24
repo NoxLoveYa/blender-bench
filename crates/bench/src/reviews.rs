@@ -13,6 +13,9 @@ use crate::{MODELS, OfferedReviewer, Result, Review, ReviewState, Reviewer, Stor
 /// Sessions of one review. Each scores every result.
 pub const PASSES: u32 = 3;
 
+/// The most sessions of one review: an answer that does not fit is asked for once again.
+pub const MOST_SESSIONS: u32 = 2 * PASSES;
+
 /// The effort of a reviewer when none is said.
 const EFFORT: &str = "high";
 

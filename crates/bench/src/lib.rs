@@ -27,7 +27,7 @@ pub use letters::letter;
 pub use model::*;
 pub use places::{DEFAULT_LIMIT, MOST_PLACES, jobs_at_work, limit, set_limit};
 pub use providers::{MODELS, OfferedModel, Provider};
-pub use reviews::{PASSES, reviewers};
+pub use reviews::{MOST_SESSIONS, PASSES, reviewers};
 pub use store::EFFORTS;
 
 use std::path::{Path, PathBuf};
