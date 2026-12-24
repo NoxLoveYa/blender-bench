@@ -16,7 +16,7 @@ use crate::files::{at, entries};
 use crate::{Result, Reviewer, Version};
 
 /// Settings of every session, as `-c`. `--strict-config` refuses one that Codex does not know (any more).
-const SETTINGS: [&str; 6] = [
+const SETTINGS: [&str; 7] = [
     "project_doc_max_bytes=0",
     // Else the skills of the folders above are found too.
     "project_root_markers=[]",
@@ -26,6 +26,8 @@ const SETTINGS: [&str; 6] = [
     "agents.enabled=false",
     // A login shell would run the owner's shell profile.
     "allow_login_shell=false",
+    // Nobody is there to answer.
+    "tools.experimental_request_user_input.enabled=false",
 ];
 
 /// Features that add tools, skills, memories or context of the owner's.

@@ -1147,6 +1147,7 @@ fn a_mixed_benchmark_runs_each_model_in_its_own_program() {
         "-c\nproject_root_markers=[]",
         "-c\nskills.bundled.enabled=false",
         "-c\nagents.enabled=false",
+        "-c\ntools.experimental_request_user_input.enabled=false",
         "--disable\napps",
         "--disable\nplugins",
         "--disable\nhooks",
