@@ -4,6 +4,7 @@ mod demo;
 mod store;
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use bench::{Case, Experiment, Judgement, NewExperiment, Result, Reviewer, SkillCommit, Version};
 use image::RgbaImage;
@@ -24,11 +25,16 @@ pub trait Source: Send + Sync {
     /// Another number after each change of the experiment's files. Quick: it reads none of them.
     fn mark(&self, id: &str) -> u64;
     fn experiment(&self, id: &str) -> Result<Experiment>;
+    /// Where its files are, also when they do not read.
+    fn folder(&self, id: &str) -> PathBuf;
     fn create(&self, new: &NewExperiment) -> Result<String>;
-    /// Does every run that is left, in the background, also after this window is gone.
-    fn start(&self, id: &str) -> Result<()>;
+    /// Does every run that is left, in the background, also after this window is gone. `asked` is the moment of the
+    /// click, here and below: a stop that came later wins.
+    fn start(&self, id: &str, asked: SystemTime) -> Result<()>;
+    /// Builds a lost run anew, and does what else is left.
+    fn build_again(&self, id: &str, run: &str, asked: SystemTime) -> Result<()>;
     /// Asks the reviewer for one more review of a finished benchmark, which starts in the background. Gives its id.
-    fn review(&self, id: &str, reviewer: &Reviewer) -> Result<String>;
+    fn review(&self, id: &str, reviewer: &Reviewer, asked: SystemTime) -> Result<String>;
     /// The owner's ranking and notes, as `bench::Store` keeps them: the letters are drawn when it is asked for the first
     /// time. Each write gives what is stored now, for the next one.
     fn judge(&self, id: &str) -> Result<Judgement>;

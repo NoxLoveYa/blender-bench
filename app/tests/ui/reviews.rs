@@ -232,6 +232,15 @@ fn a_review_on_disk_shows_by_itself() {
     assert!(!now.live && now.text.contains("hit your limit"));
     assert!(opened.window.global::<Benchmark>().get_unfinished());
 
+    // It has used all its sessions: only a new one helps, and the card asks for it.
+    write(r#""waiting","sessions":6"#, "", false);
+    // One at rest is looked at less often.
+    opened.app.refresh();
+    opened.settle();
+    let now = ranking.get_now();
+    assert_eq!(now.action, "Ask for a new review");
+    assert!(!opened.window.global::<Benchmark>().get_unfinished());
+
     let score = |run: &str| {
         format!(
             r#"{{"run":"{run}","shape":8,"joins":8,"materials":8,"details":8,"quality":80,"spread":2,"notes":["The lid is flush."]}}"#

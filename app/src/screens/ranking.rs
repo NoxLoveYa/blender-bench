@@ -337,7 +337,7 @@ fn now(
     is_placed: bool,
 ) -> ReviewNow {
     let is_built = Counts::of(experiment).is_finished();
-    let Some(review) = reviews::pending(experiment) else {
+    let Some(review) = reviews::pending(experiment, running) else {
         if is_placed {
             return ReviewNow::default();
         }
@@ -351,7 +351,8 @@ fn now(
             ..ReviewNow::default()
         };
     };
-    let halted = is_built && words::is_review_halted(review, running);
+    let spent = is_built && reviews::is_spent(review, running);
+    let halted = spent || is_built && words::is_review_halted(review, running);
     let live = is_built && running && review.state == ReviewState::Reviewing;
     let (title, text) = words::pending_review(review, running, is_built);
     let seconds = app.now().saturating_sub(review.started.unwrap_or(0));
@@ -381,7 +382,9 @@ fn now(
             String::new()
         }
         .into(),
-        action: if halted && !running {
+        action: if spent && !running {
+            "Ask for a new review"
+        } else if halted && !running {
             "Ask another reviewer"
         } else {
             ""

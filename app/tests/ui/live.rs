@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use bench::{Skills, Version};
 use blender_bench::source::Source as _;
-use blender_bench::ui::{Benchmark, CardMenu, Home, NewVersion, Question, Screen};
+use blender_bench::ui::{Benchmark, CardMenu, Home, NewVersion, Question, Runs, Screen};
 use blender_bench::{App, Args};
 use nuk::testing;
 use slint::platform::Key;
@@ -106,8 +106,8 @@ fn stopping_the_benchmark_of_another_asks_and_names_them() {
     opened.window.global::<Benchmark>().invoke_stopped();
     assert!(question.get_open());
     assert!(question.get_text().contains("started by blender-agent"));
-    // Nothing is built now, so nothing is lost.
-    assert!(!question.get_text().contains("lost"));
+    // Nothing is built now, so nothing is cut off.
+    assert!(!question.get_text().contains("cut off"));
     testing::press(Key::Escape);
     opened.settle();
     assert!(!question.get_open() && bench.stopped.lock().unwrap().is_empty());
@@ -120,11 +120,114 @@ fn stopping_the_benchmark_of_another_asks_and_names_them() {
     bench.write_outcome("theirs", "opus-1", r#"{"state":"building","started":1}"#);
     a_second_later(&opened);
     opened.window.global::<Benchmark>().invoke_stopped();
-    assert!(question.get_text().contains("lost"));
+    assert!(question.get_text().contains("cut off"));
     question.invoke_answered(blender_bench::ui::Answer::Main);
     opened.settle();
     assert_eq!(*bench.stopped.lock().unwrap(), ["mine", "theirs"]);
     assert!(!opened.window.global::<Benchmark>().get_running());
+}
+
+#[test]
+fn a_damaged_benchmark_that_runs_is_listed_and_can_be_stopped() {
+    let bench = Bench::new("damaged");
+    bench.add("bad", "Broken", "", 300, true);
+    bench.add("good", "Good", "", 100, false);
+    let file = bench.root.join("experiments/bad/experiment.json");
+    let sound = fs::read_to_string(&file).unwrap();
+    let opened = open_with(bench.clone(), 1280, 800);
+    let home = opened.window.global::<Home>();
+    let row = |i| home.get_rows().row_data(i).unwrap();
+    opened.app.open("bad");
+    opened.settle();
+    assert_eq!(opened.app.screen(), Screen::Runs);
+
+    fs::write(&file, "{").unwrap();
+    // Not at the first look: another program may only hold the file for a moment.
+    a_second_later(&opened);
+    a_second_later(&opened);
+    assert_eq!(opened.app.screen(), Screen::Home);
+    assert_eq!(titles(&opened), ["bad", "Good"]);
+    assert_eq!(home.get_sub(), "2 benchmarks, 1 running, 1 damaged");
+    let damage = row(0).damage;
+    assert!(
+        damage.starts_with("experiment.json cannot be read: "),
+        "{damage}"
+    );
+    assert_eq!(
+        (row(0).state.as_str(), row(0).action.as_str()),
+        ("Running", "Stop")
+    );
+
+    // It counts for a quit too.
+    let question = opened.window.global::<Question>();
+    opened.app.quit(|_| ());
+    opened.settle();
+    assert_eq!(question.get_title(), "Quit while a benchmark runs?");
+    testing::press(Key::Escape);
+    opened.settle();
+
+    home.invoke_acted(0);
+    assert!(question.get_open() && bench.stopped.lock().unwrap().is_empty());
+    question.invoke_answered(blender_bench::ui::Answer::Main);
+    opened.settle();
+    assert_eq!(*bench.stopped.lock().unwrap(), ["bad"]);
+    // At rest it goes behind the others.
+    assert_eq!(titles(&opened), ["Good", "bad"]);
+    assert_eq!(row(1).action, "Open its folder");
+
+    fs::write(&file, sound).unwrap();
+    opened.app.refresh();
+    opened.settle();
+    assert_eq!(titles(&opened), ["Good", "Broken"]);
+    // Alone and damaged, it is still no empty list.
+    fs::write(&file, "{").unwrap();
+    fs::remove_dir_all(bench.root.join("experiments/good")).unwrap();
+    opened.app.refresh();
+    a_second_later(&opened);
+    assert_eq!(titles(&opened), ["bad"]);
+}
+
+#[test]
+fn a_lost_build_is_built_again_only_after_a_question_and_continue_is_not_offered_for_it() {
+    let bench = Bench::new("lost");
+    bench.add("a", "Cut off", "", 100, false);
+    bench.write_outcome("a", "opus-1", r#"{"state":"done","seconds":60}"#);
+    bench.write_outcome("a", "opus-2", r#"{"state":"waiting","lost":true}"#);
+    let opened = open_with(bench.clone(), 1280, 800);
+    let benchmark = opened.window.global::<Benchmark>();
+    let question = opened.window.global::<Question>();
+    let runs = opened.window.global::<Runs>();
+    let row = opened.window.global::<Home>().get_rows();
+    assert_eq!(row.row_data(0).unwrap().held, "1 to build again");
+    opened.app.open_at("a", Screen::Runs);
+    opened.settle();
+    // Nor a review: a build is missing.
+    assert!(!benchmark.get_unfinished() && !benchmark.get_built());
+    let again = || runs.get_rows().iter().map(|r| r.again).collect::<Vec<_>>();
+    assert_eq!(again(), [false, false, true]);
+
+    runs.invoke_again_asked(2);
+    let text = question.get_text();
+    assert!(
+        text.contains("one more session of Opus 5.6 on your Claude allowance"),
+        "{text}"
+    );
+    question.invoke_answered(blender_bench::ui::Answer::Cancel);
+    opened.settle();
+    assert!(bench.built_again.lock().unwrap().is_empty());
+    runs.invoke_again_asked(2);
+    question.invoke_answered(blender_bench::ui::Answer::Main);
+    opened.settle();
+    let asked = [("a".to_owned(), "opus-2".to_owned())];
+    assert_eq!(*bench.built_again.lock().unwrap(), asked);
+    // It runs now: nothing can be built again.
+    assert_eq!(again(), [false; 3]);
+
+    // With another build left, Continue is there for that one.
+    bench.write_outcome("a", "opus-1", r#"{"state":"waiting"}"#);
+    bench.set_running("a", false);
+    a_second_later(&opened);
+    assert!(benchmark.get_unfinished());
 }
 
 #[test]

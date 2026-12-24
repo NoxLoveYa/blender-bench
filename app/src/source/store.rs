@@ -112,16 +112,24 @@ impl Source for Disk {
         self.store()?.experiment(id)
     }
 
+    fn folder(&self, id: &str) -> PathBuf {
+        self.experiments_dir().unwrap_or_default().join(id)
+    }
+
     fn create(&self, new: &NewExperiment) -> Result<String> {
         self.store()?.create(new)
     }
 
-    fn start(&self, id: &str) -> Result<()> {
-        self.store()?.start(id, SystemTime::now())
+    fn start(&self, id: &str, asked: SystemTime) -> Result<()> {
+        self.store()?.start(id, asked)
     }
 
-    fn review(&self, id: &str, reviewer: &Reviewer) -> Result<String> {
-        self.store()?.review(id, reviewer, "", SystemTime::now())
+    fn build_again(&self, id: &str, run: &str, asked: SystemTime) -> Result<()> {
+        self.store()?.build_again(id, run, asked)
+    }
+
+    fn review(&self, id: &str, reviewer: &Reviewer, asked: SystemTime) -> Result<String> {
+        self.store()?.review(id, reviewer, "", asked)
     }
 
     fn judge(&self, id: &str) -> Result<Judgement> {

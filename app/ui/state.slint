@@ -26,18 +26,22 @@ export struct HomeRow {
     // "" when the title says the same.
     case: string,
     versions: string,
+    // Its files do not read, and why: its title is its id, and little else is known. "" when they do.
+    damage: string,
     // What it does now, with its icon.
     state: string,
     icon: string,
+    // A button in place of the progress: "Rank the results", or "Stop" on a damaged one; "" for none.
+    action: string,
+    // It is being stopped: the button rests.
+    changing: bool,
     progress: string,
     share: float,
     // What the review came to, in place of the bar; "" without one.
     outcome: string,
-    // "Codex halted", while the builds of others can go on; "" when none did.
-    halted: string,
+    // "Codex halted, 1 to build again"; "" when nothing is held up.
+    held: string,
     when: string,
-    // It waits for the blind ranking of the user.
-    ready: bool,
     // One result of each of the first versions.
     pictures: int,
     first: image,
@@ -55,8 +59,8 @@ export global Home {
     in-out property <int> current: -1;
     in-out property <length> at;
     callback opened(int);
-    // "Rank the results"
-    callback ranked(int);
+    // The button of the row.
+    callback acted(int);
     callback retried();
     // The place of one picture, in pixels of the screen.
     callback sized(int, int);
@@ -156,8 +160,12 @@ export global Benchmark {
     in property <string> title;
     in property <string> sub;
     in property <bool> running;
-    // Builds, pictures or a review are left.
+    // Something is left that "Continue" goes on with.
     in property <bool> unfinished;
+    // Every build ended.
+    in property <bool> built;
+    // A build was cut off and can only be built again, and nothing is at work.
+    in property <bool> again;
     // It has a finished review.
     in property <bool> reviewed;
     // It is being started or stopped.
@@ -177,6 +185,7 @@ export global Benchmark {
     in property <string> own;
     callback stopped();
     callback continued();
+    callback again-asked();
 }
 
 export struct RunItem {
@@ -191,6 +200,8 @@ export struct RunItem {
     cost: string,
     triangles: string,
     outside: bool,
+    // It was cut off and can only be built again.
+    again: bool,
     picture: image,
     ground: color,
 }
@@ -201,6 +212,7 @@ export global Runs {
     in-out property <length> at;
     callback clicked(int);
     callback outside-asked(int);
+    callback again-asked(int);
     callback sized(int, int);
 }
 

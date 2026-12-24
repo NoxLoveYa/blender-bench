@@ -1,7 +1,7 @@
 //! What the reviews of a benchmark mean for the window: which one counts, which one is under way, and who leads.
 
 use bench::figures::{Counts, QUALITY_SHARE, Rank, ranking};
-use bench::{Experiment, Review, ReviewState, Score};
+use bench::{Experiment, Outcome, Review, ReviewState, Score, State};
 
 /// The newest finished one.
 pub fn newest(experiment: &Experiment) -> Option<&Review> {
@@ -9,21 +9,42 @@ pub fn newest(experiment: &Experiment) -> Option<&Review> {
     reviews.find(|r| r.state == ReviewState::Done)
 }
 
-/// The one that is not finished: the one at work, else the one asked for last.
-pub fn pending(experiment: &Experiment) -> Option<&Review> {
+/// It may take no more sessions, and has no result. One at work may be in its last session.
+pub fn is_spent(review: &Review, running: bool) -> bool {
+    review.is_spent() && !(running && review.state == ReviewState::Reviewing)
+}
+
+/// The one that is not finished: the one at work, else the one asked for last. A spent one counts only until another is
+/// asked for.
+pub fn pending(experiment: &Experiment, running: bool) -> Option<&Review> {
     let reviews = &experiment.reviews;
-    let at_work = reviews.iter().find(|r| r.state == ReviewState::Reviewing);
-    at_work.or_else(|| {
-        let mut reviews = reviews.iter().rev();
-        reviews.find(|r| r.state == ReviewState::Waiting)
-    })
+    let is_open = |r: &&Review| r.state != ReviewState::Done && !is_spent(r, running);
+    let mut open = reviews.iter().filter(is_open);
+    open.find(|r| r.state == ReviewState::Reviewing)
+        .or_else(|| reviews.iter().rev().find(is_open))
+        .or_else(|| reviews.last().filter(|r| is_spent(r, running)))
+}
+
+/// It was cut off and cannot go on: the user has it built again, or nobody does.
+pub fn is_lost(outcome: &Outcome) -> bool {
+    outcome.state == State::Waiting && outcome.lost
+}
+
+/// How many builds are lost.
+pub fn lost(experiment: &Experiment) -> usize {
+    let outcomes = experiment.runs.iter().map(|r| &r.outcome);
+    outcomes.filter(|o| is_lost(o)).count()
 }
 
 /// Whether "Continue" has something to do.
-pub fn is_unfinished(experiment: &Experiment) -> bool {
-    !Counts::of(experiment).is_finished() || pending(experiment).is_some()
+pub fn can_continue(experiment: &Experiment) -> bool {
+    let counts = Counts::of(experiment);
+    if counts.is_finished() {
+        pending(experiment, false).is_some_and(|r| !is_spent(r, false))
+    } else {
+        counts.done + counts.failed + lost(experiment) < counts.all
+    }
 }
-
 pub fn score<'a>(review: &'a Review, run: &str) -> Option<&'a Score> {
     review.scores.iter().find(|s| s.run == run)
 }

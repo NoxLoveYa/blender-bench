@@ -9,6 +9,7 @@ use slint::{ComponentHandle as _, ModelRc, VecModel};
 
 use super::{first_shot, rank, ranking, update};
 use crate::App;
+use crate::app::Data;
 use crate::pictures::Want;
 use crate::reviews;
 use crate::ui::{Choice, Details, Icons, QualityMark, RunItem, Runs, Screen};
@@ -32,6 +33,12 @@ pub fn connect(app: &App) {
     runs.on_clicked(move |i| show_details(&this, i as usize));
     let this = app.clone();
     runs.on_outside_asked(move |i| show_details(&this, i as usize));
+    let this = app.clone();
+    runs.on_again_asked(move |i| {
+        if let Some(run) = at(&this, i as usize) {
+            this.ask_to_build_again(run.id);
+        }
+    });
     let this = app.clone();
     runs.on_sized(move |width, height| {
         if this.runs().size.replace((width as u32, height as u32)) != (width as u32, height as u32)
@@ -96,12 +103,16 @@ fn listed(experiment: &Experiment) -> impl Iterator<Item = (&bench::Version, Opt
     })
 }
 
-/// The run on this row, and whether it has a result.
-pub fn at(app: &App, index: usize) -> Option<(Run, bool)> {
-    app.data(|data| {
-        let run = listed(data.revealed()?).nth(index)?.1?;
-        Some((run.clone(), run.outcome.state == RunState::Done))
-    })
+/// The run on this row.
+pub fn at(app: &App, index: usize) -> Option<Run> {
+    app.data(|data| listed(data.revealed()?).nth(index)?.1.cloned())
+}
+
+/// It was cut off for good, and nothing else is built now.
+pub fn can_build_again(data: &Data, experiment: &Experiment, run: &Run) -> bool {
+    reviews::is_lost(&run.outcome)
+        && !data.is_running(&experiment.id)
+        && !data.is_changing(&experiment.id)
 }
 
 fn want(app: &App, experiment: &Experiment, run: &Run) -> Option<Want> {
@@ -220,6 +231,7 @@ fn row(app: &App, icons: &Icons, experiment: &Experiment, run: &Run, running: bo
         name: words::run(run.number).into(),
         line: words::run_line(experiment, run, running).into(),
         icon: match outcome.state {
+            RunState::Waiting if outcome.lost => icons.get_alert(),
             RunState::Waiting => icons.get_clock(),
             RunState::Building => icons.get_play(),
             RunState::Built | RunState::Photographing | RunState::Done => icons.get_check(),
@@ -240,13 +252,14 @@ fn row(app: &App, icons: &Icons, experiment: &Experiment, run: &Run, running: bo
             .unwrap_or_default()
             .into(),
         outside: !outcome.outside.is_empty(),
+        again: reviews::is_lost(outcome) && !running,
         picture: shown.image,
         ground: shown.ground,
     }
 }
 
 pub fn show_details(app: &App, index: usize) {
-    if let Some((run, _)) = at(app, index) {
+    if let Some(run) = at(app, index) {
         show_run(app, &run.id);
     }
 }

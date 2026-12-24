@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use blender_bench::source::Demo;
 use blender_bench::ui::{
-    Answer, Compare, Details, New, NewReview, NewVersion, Question, Ranking, Runs, Screen,
+    Answer, Benchmark, Compare, Details, New, NewReview, NewVersion, Question, Ranking, Runs,
+    Screen,
 };
 use nuk::testing::{self, resize};
 use slint::ComponentHandle as _;
@@ -15,6 +16,11 @@ use crate::support::{NOW, Opened, open, open_with};
 
 pub fn save(opened: &Opened, name: &str) {
     opened.settle();
+    save_now(name);
+}
+
+/// Without moving the clock, for a message that goes by itself.
+fn save_now(name: &str) {
     let folder = env::var_os("BENCH_PICTURES").map_or_else(
         || PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pictures"),
         PathBuf::from,
@@ -204,6 +210,86 @@ fn runs() {
     resize(1280, 800);
     opened.window.global::<Runs>().invoke_outside_asked(3);
     save(&opened, "run-details-dark");
+}
+
+/// Files that do not read, builds that were cut off, and a review that may not go on.
+#[test]
+fn what_went_wrong() {
+    let opened = open_with(Arc::new(Demo::troubled(NOW)), 1280, 800);
+    let window = &opened.window;
+    let each_size_and_theme = |name: &str| {
+        for (theme, of) in [(nuk::Theme::Dark, "dark"), (nuk::Theme::Light, "light")] {
+            opened.app.kit().set_theme(theme);
+            for (width, height) in [(1280, 800), (1100, 700), (900, 600)] {
+                resize(width, height);
+                save(&opened, &format!("{name}-{width}-{of}"));
+            }
+        }
+        opened.app.kit().set_theme(nuk::Theme::Dark);
+        resize(1280, 800);
+        opened.settle();
+    };
+    let answer_no = || {
+        window.global::<Question>().invoke_answered(Answer::Cancel);
+        opened.settle();
+    };
+    each_size_and_theme("wrong-home");
+    testing::right_click((500.0, 190.0));
+    save(&opened, "wrong-home-menu-dark");
+    testing::press(slint::platform::Key::Escape);
+    opened.settle();
+    opened.app.ask_to_stop("5-crate".into());
+    save(&opened, "wrong-stop-dark");
+    answer_no();
+    testing::wheel((500.0, 400.0), -4000.0);
+    each_size_and_theme("wrong-home-end");
+
+    opened.app.open_at("15-stool", Screen::Runs);
+    each_size_and_theme("cut-off-runs");
+    let runs = window.global::<Runs>();
+    runs.invoke_clicked(2);
+    save(&opened, "cut-off-resumed-dark");
+    window.global::<Details>().invoke_closed();
+    opened.settle();
+    runs.invoke_clicked(5);
+    save(&opened, "cut-off-details-dark");
+    window.global::<Details>().invoke_closed();
+    opened.settle();
+    runs.invoke_again_asked(5);
+    save(&opened, "cut-off-ask-dark");
+    opened.app.kit().set_theme(nuk::Theme::Light);
+    save(&opened, "cut-off-ask-light");
+    answer_no();
+    opened.app.go(Screen::Compare);
+    each_size_and_theme("cut-off-compare");
+
+    opened.app.open_at("16-crate", Screen::Ranking);
+    each_size_and_theme("spent-ranking");
+    opened.app.go(Screen::Runs);
+    save(&opened, "spent-runs-dark");
+    opened.app.open_at("10-stool", Screen::Runs);
+    each_size_and_theme("cut-off-blind");
+    window.global::<Benchmark>().invoke_again_asked();
+    save(&opened, "cut-off-blind-ask-dark");
+    answer_no();
+
+    // It goes away while it is open.
+    drop(opened);
+    let demo = Arc::new(Demo::new(NOW));
+    let opened = open_with(demo.clone(), 1280, 800);
+    opened.app.open_at("5-crate", Screen::Runs);
+    opened.settle();
+    demo.damage("5-crate");
+    while opened.app.screen() != Screen::Home {
+        testing::advance(200);
+        opened.app.wait();
+    }
+    for _ in 0..5 {
+        testing::render();
+        testing::advance(100);
+        opened.app.wait();
+    }
+    save_now("wrong-while-open-dark");
 }
 
 #[test]
