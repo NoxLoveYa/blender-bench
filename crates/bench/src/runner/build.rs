@@ -212,6 +212,8 @@ pub fn build(work: &Work, run: &Run) {
             // Before `Building` is on disk: what a run in that state holds is of this session, which recovery
             // relies on. And the note that nothing is owed comes before anything of this try: without a note, what
             // a run holds counts as paid.
+            // An `again` that was cut short leaves its work folder, which only this note leads to.
+            clear_work(&run.dir);
             if let Err(reason) =
                 session::clear(&run.dir).and_then(|()| session::note_nothing_spent(&run.dir))
             {

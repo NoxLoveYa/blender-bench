@@ -642,6 +642,17 @@ fn a_locked_file_never_costs_an_again_both_sessions() {
     let builds = calls(&bench, "-p");
     assert_eq!(builds.len(), 4);
     assert!(after(&builds[3], "--session-id").is_some());
+
+    // As a crash right after the `again` was put on disk leaves it: the next build removes the old work folder.
+    let (id, run) = cut();
+    let builds = calls(&bench, "-p");
+    let work = Path::new(builds[4]["cwd"].as_str().unwrap());
+    assert!(work.is_dir());
+    fs::write(run.join("session.txt"), "none\n0\n").unwrap();
+    fs::write(run.join("outcome.json"), r#"{"state":"waiting"}"#).unwrap();
+    bench.ok(&["continue", &id]);
+    finishes(&bench, &id);
+    assert!(!work.exists());
 }
 
 fn a_cut_run_can_be_left_out_unpaid() {
