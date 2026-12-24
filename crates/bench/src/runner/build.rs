@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use super::session::{self, Fate, How};
+use super::session::{self, Fate, Held, How};
 use super::stagger::{Lead, Turn};
 use super::{STOPPED, Work};
-use crate::agent::Session;
+use crate::agent::{Records, Session};
 use crate::files::{at, copy_dir, entries, is_link, move_dir, patiently};
 use crate::freeze::{frames_dir, is_video, now};
 use crate::process::{Ended, Tree};
@@ -20,10 +20,7 @@ use crate::result::Verdict;
 use crate::{Outcome, Provider, Result, Run, State, Version, agent, outside, places, prompt};
 
 /// The file in a run or a review that says where its work folder is: the two random names under the work root.
-const WORK_NOTE: &str = "work.txt";
-
-/// A program that ends by itself within this, without a word, never began.
-const AT_ONCE: Duration = Duration::from_secs(60);
+pub(super) const WORK_NOTE: &str = "work.txt";
 
 fn work_root() -> PathBuf {
     places::state_dir().join("work")
@@ -127,23 +124,26 @@ enum Next {
 }
 
 fn next(model: &str, run: &Run) -> Result<Next> {
-    let Some(note) = session::note(&run.dir)?.filter(|note| !note.spent_nothing()) else {
-        return Ok(Next::Fresh);
+    let note = match session::held(model, &run.dir, &run.outcome)? {
+        Held::Nothing => return Ok(Next::Fresh),
+        Held::Unknown => return Ok(Next::Lost(session::NO_NOTE)),
+        Held::Session(note) => note,
     };
-    let Some(id) = session::id(&run.dir)? else {
+    let Some(id) = session::id(model, &run.dir)? else {
         return Ok(Next::Lost("its id was not saved"));
     };
     let folder = noted_work(&run.dir)?.filter(|f| f.is_dir() && check_links(f).is_ok());
-    Ok(match folder {
-        Some(folder) if agent::not_of(model, &id, &folder)? => {
-            Next::Lost("the program's record of it is not surely of its work folder")
-        }
-        Some(folder) => Next::Resume {
+    let Some(folder) = folder else {
+        return Ok(Next::Lost("its work folder is gone"));
+    };
+    Ok(match agent::records(model, &id, &folder)? {
+        Records::Ours(_) => Next::Resume {
             id,
             folder,
             used: run.outcome.seconds.max(note.used),
         },
-        None => Next::Lost("its work folder is gone"),
+        Records::Missing => Next::Lost("the program does not know it any more"),
+        Records::Other => Next::Lost("the program's record of it is not surely of its work folder"),
     })
 }
 
@@ -210,8 +210,11 @@ pub fn build(work: &Work, run: &Run) {
                 }
             }
             // Before `Building` is on disk: what a run in that state holds is of this session, which recovery
-            // relies on.
-            if let Err(reason) = clear(&run.dir) {
+            // relies on. And the note that nothing is owed comes before anything of this try: without a note, what
+            // a run holds counts as paid.
+            if let Err(reason) =
+                clear(&run.dir).and_then(|()| session::note_nothing_spent(&run.dir))
+            {
                 work.halt(provider);
                 return waits(&reason);
             }
@@ -398,16 +401,8 @@ fn attempt(
     let new_id = agent::new_session_id();
     let session = resume.map_or(Session::New(&new_id), Session::Resume);
     let mut command = agent::build_command(version, folder, agent_prompt.as_deref(), &session)?;
-    match resume {
-        Some(_) => session::put_aside(&run.dir)?,
-        // The id is on disk before the session can spend anything; Codex says its own in its log.
-        None => {
-            let id = match provider {
-                Provider::Claude => new_id.as_str(),
-                Provider::OpenAi => "",
-            };
-            session::write_note(&run.dir, id, 0.0)?;
-        }
+    if resume.is_some() {
+        session::put_aside(&run.dir)?;
     }
     command
         .stdin(Stdio::from(
@@ -417,6 +412,15 @@ fn attempt(
         .stderr(Stdio::from(
             File::create(&error_file).map_err(at(&error_file))?,
         ));
+    // Until here the note says that nothing is owed. The id is on disk before the session can spend anything, so
+    // this comes last; Codex says its own id in its log.
+    if resume.is_none() {
+        let id = match provider {
+            Provider::Claude => new_id.as_str(),
+            Provider::OpenAi => "",
+        };
+        session::write_note(&run.dir, id, 0.0)?;
+    }
 
     // Preparing the folder can take long: a stop or a halt may have come since the place was taken.
     if work.stopped() {
@@ -434,9 +438,6 @@ fn attempt(
     let (ended, ran) = tree
         .wait(left, &work.stop)
         .map_err(|e| format!("{program}: {e}"))?;
-    if matches!(ended, Ended::Exit(_)) && ran < AT_ONCE {
-        *how = How::EndedAtOnce;
-    }
 
     outcome.seconds = used + ran.as_secs_f64();
     numbers(&version.model, &run.dir, Some(folder), outcome)?;
@@ -470,20 +471,7 @@ pub fn opened_outside(log: &str, folder: &Path) -> Vec<String> {
 
 /// Removes what an earlier try left.
 pub fn clear(run: &Path) -> Result<()> {
-    for name in ["out", "work", "shots"] {
-        let folder = run.join(name);
-        if folder.exists() {
-            fs::remove_dir_all(&folder).map_err(at(&folder))?;
-        }
-    }
-    session::clear(run)?;
-    for name in ["prompt.md", "resume.md", WORK_NOTE, "photograph.log"] {
-        let file = run.join(name);
-        if file.exists() {
-            fs::remove_file(&file).map_err(at(&file))?;
-        }
-    }
-    Ok(())
+    session::clear(run)
 }
 
 /// The references and the skills; gives the agent prompt, if the version has one.

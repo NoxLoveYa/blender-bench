@@ -3,17 +3,12 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
-use std::time::{Duration, UNIX_EPOCH};
 
 use super::build;
-use super::session::{self, Fate, How};
+use super::session::{self, Fate, Held, How};
 use crate::files::{at, write_json};
 use crate::result::Verdict;
 use crate::{Outcome, Result, Run, State, Version, agent};
-
-/// Why a cut run from before sessions were kept is lost.
-const OLDER: &str = "an older version of this program started it";
 
 /// Puts a run into a state that the work goes on from, and drops the reason it waited for. After an error, what this
 /// run left is all still there.
@@ -22,7 +17,7 @@ pub fn recover(versions: &[Version], run: &mut Run) -> Result<()> {
     // It is written when the benchmark is made: a missing one is damage, and says nothing about what was spent.
     let gone = !file.try_exists().map_err(at(&file))?;
     let mut finished = false;
-    if gone && !holds_session(&run.dir)? {
+    if gone && !session::holds(&run.dir)? {
         fs::create_dir_all(&run.dir).map_err(at(&run.dir))?;
     } else if gone || run.outcome.state == State::Building {
         let mut outcome = run.outcome.clone();
@@ -55,8 +50,18 @@ pub fn recover(versions: &[Version], run: &mut Run) -> Result<()> {
             State::Photographing => run.outcome.state = State::Built,
             // Only `Store::build_again` takes it up, and until then it says why.
             State::Waiting if run.outcome.lost => return Ok(()),
-            State::Waiting if older(versions, run)? => {
-                session::lose(&run.dir, &mut run.outcome, OLDER);
+            // What cannot be read now is for the build to say, which waits and looks again.
+            State::Waiting
+                if matches!(
+                    session::held(
+                        model(versions, run).unwrap_or_default(),
+                        &run.dir,
+                        &run.outcome
+                    ),
+                    Ok(Held::Unknown)
+                ) =>
+            {
+                session::lose(&run.dir, &mut run.outcome, session::NO_NOTE);
                 return write_json(&file, &run.outcome);
             }
             State::Waiting if !run.outcome.reason.is_empty() => {}
@@ -77,40 +82,22 @@ fn model<'a>(versions: &'a [Version], run: &Run) -> Option<&'a str> {
     version.map(|v| v.model.as_str())
 }
 
-/// A session that was cut before there was a note of it: it has a log that does not show that nothing was spent.
-fn older(versions: &[Version], run: &Run) -> Result<bool> {
-    let log = run.dir.join(session::LOG);
-    // A damaged note is one too: the build says what is wrong with it.
-    if !matches!(session::note(&run.dir), Ok(None))
-        || !log.try_exists().map_err(at(&log))?
-        || run.outcome.reason.contains(" did not start: ")
-    {
-        return Ok(false);
-    }
-    let Some(model) = model(versions, run) else {
-        return Ok(true);
-    };
-    let errors = session::read(&run.dir.join(session::ERRORS))?;
-    let part = agent::part(model, &session::read(&log)?, &errors)?;
-    Ok(!part.unpaid)
-}
-
 /// The run was `Building` and its session did not end.
 fn cut(versions: &[Version], run: &mut Run) -> Result<()> {
     let model = model(versions, run).ok_or_else(|| format!("no version {}", run.version))?;
-    let note = match session::note(&run.dir) {
-        Ok(note) => note,
-        // Only this run waits, and gets no session: what it used is not known.
+    let held = match session::held(model, &run.dir, &run.outcome) {
+        Ok(held) => held,
+        // Only this run waits, and gets no session: what it used is not known, or a file does not read now.
         Err(why) => {
             (run.outcome.state, run.outcome.reason) = (State::Waiting, why);
             return Ok(());
         }
     };
     run.outcome.cached = build::cached(model, &run.dir);
-    let fate = match &note {
-        Some(note) if !note.spent_nothing() => session::fate(model, &run.dir, How::Cut)?,
-        None if older(versions, run)? => Fate::Lost(OLDER),
-        _ => Fate::Fresh,
+    let (fate, used) = match held {
+        Held::Session(note) => (session::fate(model, &run.dir, How::Cut)?, note.used),
+        Held::Unknown => (Fate::Lost(session::NO_NOTE), 0.0),
+        Held::Nothing => (Fate::Fresh, 0.0),
     };
     match fate {
         Fate::Fresh => {
@@ -123,14 +110,14 @@ fn cut(versions: &[Version], run: &mut Run) -> Result<()> {
         Fate::Resume => {
             let log = run.dir.join(session::LOG);
             let ran = if log.try_exists().map_err(at(&log))? {
-                span(&log, run.outcome.started)?.1
+                session::span(&log, run.outcome.started)?.1
             } else {
                 0.0
             };
             run.outcome = Outcome {
                 cached: run.outcome.cached,
                 started: run.outcome.started,
-                seconds: ran.max(note.map_or(0.0, |note| note.used)),
+                seconds: ran.max(used),
                 resumed: run.outcome.resumed,
                 ..Outcome::default()
             };
@@ -138,42 +125,6 @@ fn cut(versions: &[Version], run: &mut Run) -> Result<()> {
         Fate::Lost(why) => session::lose(&run.dir, &mut run.outcome, why),
     }
     Ok(())
-}
-
-fn holds_session(run: &Path) -> Result<bool> {
-    for name in [
-        "prompt.md",
-        "session.txt",
-        "log.jsonl",
-        "stderr.log",
-        "work.txt",
-        "out",
-        "work",
-        "shots",
-    ] {
-        let path = run.join(name);
-        if path.try_exists().map_err(at(&path))? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// The start of a build, and the seconds from there to the last write of its log: the time that was not saved.
-fn span(log: &Path, started: Option<u64>) -> Result<(u64, f64)> {
-    let written = fs::metadata(log).map_err(at(log))?;
-    let start = match started {
-        Some(seconds) => UNIX_EPOCH + Duration::from_secs(seconds),
-        None => written.created().map_err(at(log))?,
-    };
-    let last = written.modified().map_err(at(log))?;
-    Ok((
-        start
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-        last.duration_since(start).unwrap_or_default().as_secs_f64(),
-    ))
 }
 
 /// How the session of this run ended, with its numbers put into `outcome`. None when it was cut in the middle, or
@@ -206,7 +157,7 @@ fn ended(versions: &[Version], run: &Run, outcome: &mut Outcome) -> Result<Optio
     }
     let folder = build::noted_work(&run.dir)?;
     build::numbers(model, &run.dir, folder.as_deref(), outcome)?;
-    let (started, seconds) = span(&log_file, outcome.started)?;
+    let (started, seconds) = session::span(&log_file, outcome.started)?;
     // A finished session is finished also with a damaged note: that only loses the time of earlier parts.
     let used = session::note(&run.dir)
         .ok()
@@ -250,6 +201,53 @@ mod tests {
             outcome,
         };
         (dir, vec![version], run)
+    }
+
+    #[test]
+    fn without_its_note_a_run_is_fresh_only_on_proof() {
+        let worked = r#"{"type":"assistant","message":{"model":"claude-a"}}"#;
+        let refused = concat!(
+            r#"{"type":"assistant","message":{"model":"<synthetic>"},"error":"rate_limit"}"#,
+            "\n",
+            r#"{"type":"result","is_error":true,"total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{}}"#,
+        );
+        // What a run holds besides its state, whether a start is saved, and whether it may be built by itself.
+        type Case<'a> = (&'a [(&'a str, &'a str)], bool, bool);
+        let cases: [Case; 7] = [
+            (&[], false, true),
+            (&[("work.txt", "x"), ("prompt.md", "x")], false, false),
+            (&[("log.2.jsonl", worked)], false, false),
+            (&[], true, false),
+            // A crash before the launch: the note that nothing is owed is there from the outset.
+            (
+                &[("session.txt", "none\n0\n"), ("prompt.md", "x")],
+                true,
+                true,
+            ),
+            (&[("log.jsonl", refused)], true, true),
+            // The refusal is of the last part only.
+            (
+                &[("log.1.jsonl", worked), ("log.jsonl", refused)],
+                true,
+                false,
+            ),
+        ];
+        for (n, (files, started, fresh)) in cases.into_iter().enumerate() {
+            let (dir, versions, mut run) = building(&format!("no-note-{n}"), 0.0);
+            fs::remove_dir(dir.join("out")).unwrap();
+            run.outcome.started = started.then_some(1);
+            for (name, text) in files {
+                fs::write(dir.join(name), text).unwrap();
+            }
+            recover(&versions, &mut run).unwrap();
+            assert_eq!(
+                (run.outcome.state, run.outcome.lost),
+                (State::Waiting, !fresh),
+                "{n}: {}",
+                run.outcome.reason
+            );
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

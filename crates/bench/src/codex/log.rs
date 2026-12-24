@@ -52,10 +52,10 @@ fn lines(log: &str) -> impl Iterator<Item = Value> {
 }
 
 /// The id of the thread, which Codex says before its first request, also when it resumes one.
-pub fn session_in(log: &str) -> Option<String> {
-    lines(log)
-        .find(|line| line["type"] == "thread.started")
-        .and_then(|line| line["thread_id"].as_str().map(str::to_string))
+pub fn id_said(line: &Value) -> Option<&str> {
+    (line["type"] == "thread.started")
+        .then(|| line["thread_id"].as_str())
+        .flatten()
 }
 
 pub fn part(log: &str, stderr: &str) -> Part {

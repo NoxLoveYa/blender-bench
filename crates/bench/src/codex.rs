@@ -11,10 +11,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub use log::{ending, folder_of, input_tokens, part, session_in};
+pub use log::{ending, folder_of, id_said, input_tokens, part};
 
 use crate::agent::{self, ReviewInput, Session};
-use crate::files::{at, entries, find_named, remove_named};
+use crate::files::{at, entries, find_named};
 use crate::places::{home, state_dir, testing};
 use crate::{Result, Reviewer, Version};
 
@@ -185,12 +185,11 @@ pub fn records(id: &str) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// Removes the rollout files of the session, and no other.
-pub fn forget(id: &str) -> Result<()> {
-    for (folder, depth) in kept() {
-        remove_named(&folder, depth, &is_rollout_of(id))?;
-    }
-    Ok(())
+/// Removes these rollout files, and no other.
+pub fn forget(records: &[PathBuf]) -> Result<()> {
+    records
+        .iter()
+        .try_for_each(|file| fs::remove_file(file).map_err(at(file)))
 }
 
 /// What every session gets. `codex exec resume` refuses two of the options, so for it one is said as a setting;

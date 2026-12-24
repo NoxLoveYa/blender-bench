@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::files::patiently;
+use crate::files::{is_link, patiently};
 use crate::places::testing;
 use crate::providers::provider_of;
 use crate::result::Verdict;
@@ -185,9 +185,16 @@ pub fn is_session_id(id: &str) -> bool {
         })
 }
 
-/// The id that Codex gave its session, as its log says.
-pub fn session_in(log: &str) -> Option<String> {
-    codex::session_in(log).filter(|id| is_session_id(id))
+/// The session's id as the logs of its parts say it; none unless every line that says one says the same.
+pub fn session_in(model: &str, logs: &[String]) -> Option<String> {
+    let said_in = match provider_of(model).ok()? {
+        Provider::Claude => claude::id_said,
+        Provider::OpenAi => codex::id_said,
+    };
+    let lines: Vec<Value> = logs.iter().flat_map(|log| lines(log).0).collect();
+    let mut said = lines.iter().filter_map(said_in);
+    let id = said.next()?;
+    (is_session_id(id) && said.all(|other| other == id)).then(|| id.into())
 }
 
 /// The lines of a log that can be read, and whether that is all of them.
@@ -281,45 +288,90 @@ pub fn share((cached, all): (u64, u64)) -> Option<f64> {
     (all > 0).then(|| cached as f64 / all as f64)
 }
 
-/// Whether the program keeps a record of the session that does not surely say it was work in `folder`: of another
-/// folder, without one, or not to be read. Then it is neither gone on with nor removed. False without a record.
-pub fn not_of(model: &str, id: &str, folder: &Path) -> Result<bool> {
+/// What the program keeps of a session, held against the work folder that it is said to be of. Only `Ours` is proof:
+/// nothing else is gone on with or removed.
+#[derive(Debug)]
+pub enum Records {
+    /// None is there; links are not followed.
+    Missing,
+    /// One says another folder, or none.
+    Other,
+    /// Every one says that folder.
+    Ours(Vec<PathBuf>),
+}
+
+/// An error is a record that cannot be read now, which says nothing either way.
+pub fn records(model: &str, id: &str, folder: &Path) -> Result<Records> {
     if !is_session_id(id) {
         return Err(format!("\"{id}\" is not a session id"));
     }
     type FolderOf = fn(&Path) -> io::Result<Option<String>>;
-    let (records, folder_of): (_, FolderOf) = match provider_of(model)? {
+    let (found, folder_of): (_, FolderOf) = match provider_of(model)? {
         Provider::Claude => (claude::records(id)?, claude::folder_of),
         Provider::OpenAi => (codex::records(id)?, codex::folder_of),
     };
-    Ok(records.iter().any(|record| {
-        let said = patiently(|| folder_of(record));
-        !matches!(said, Ok(Some(said)) if same_work(&said, folder))
-    }))
+    if found.is_empty() {
+        return Ok(Records::Missing);
+    }
+    let mut unread = None;
+    for record in &found {
+        match patiently(|| folder_of(record)) {
+            Ok(Some(said)) if same_work(&said, folder) => {}
+            Ok(_) => return Ok(Records::Other),
+            // Bytes that are no text were read, and prove nothing.
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(Records::Other),
+            Err(e) => {
+                unread = Some(format!(
+                    "The program's record of its session cannot be read now, continue to try again: {}: {e}",
+                    record.display()
+                ));
+            }
+        }
+    }
+    unread.map_or(Ok(Records::Ours(found)), Err)
 }
 
-/// Work folders are told apart by their two random names, however the way to them is written: in any case, with
-/// `\\?\`, short names or other slashes.
+/// Whether a record's folder is that one, however the way to it is written: with `\\?\`, other slashes, in another
+/// case or with short names. The work folder may be gone by now.
 fn same_work(said: &str, folder: &Path) -> bool {
-    let names = |path: &str| -> Vec<String> {
-        path.rsplit(['\\', '/'])
-            .filter(|name| !name.is_empty())
-            .take(2)
-            .map(str::to_ascii_lowercase)
-            .collect()
-    };
-    names(said) == names(&folder.to_string_lossy())
+    // A link in the place of the work folder would make another folder's record pass for one of it.
+    let linked = is_link(folder) || folder.parent().is_some_and(is_link);
+    let said = plain(said);
+    !linked
+        && Path::new(&said).is_absolute()
+        && real(&said) == real(&plain(&folder.to_string_lossy()))
+}
+
+/// With `\\` for every slash and without the extended prefix.
+fn plain(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    path.strip_prefix(r"\\?\").unwrap_or(&path).into()
+}
+
+/// The real name of what is there, with what is gone added as written, in lower case.
+fn real(path: &str) -> String {
+    let path = Path::new(path);
+    let found = path.ancestors().find_map(|there| {
+        let real = fs::canonicalize(there).ok()?;
+        Some(real.join(path.strip_prefix(there).ok()?))
+    });
+    plain(&found.as_deref().unwrap_or(path).to_string_lossy())
+        .trim_end_matches('\\')
+        .to_lowercase()
 }
 
 /// Removes the program's own record of the session of work in `folder`, and nothing else. A record that is not surely
-/// of that work stays.
+/// of that work, or cannot be read, stays.
 pub fn forget_session(model: &str, id: &str, folder: &Path) -> Result<()> {
-    if not_of(model, id, folder)? {
+    let Records::Ours(found) = records(model, id, folder)? else {
         return Ok(());
-    }
+    };
     match provider_of(model)? {
-        Provider::Claude => claude::forget(id),
-        Provider::OpenAi => codex::forget(id),
+        Provider::Claude => claude::forget(id, &found),
+        Provider::OpenAi => codex::forget(&found),
     }
 }
 
@@ -381,6 +433,49 @@ mod tests {
         let free = stand_in("BENCH_CODEX", Some("x.exe".into()), false, || None);
         assert_eq!(free, Ok(Some("x.exe".into())));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_the_very_work_folder_is_known_as_it() {
+        let base = env::temp_dir().join(format!("bench-same-{}", std::process::id()));
+        let names = r"0123456789abcdef\fedcba9876543210";
+        let (folder, other) = (
+            base.join("wörk").join(names),
+            base.join("other").join(names),
+        );
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let text = folder.to_string_lossy().into_owned();
+        let written = [
+            text.clone(),
+            format!(r"\\?\{text}"),
+            text.replace('\\', "/"),
+            text.to_uppercase(),
+        ];
+        // There, and then gone, as after the build.
+        for gone in [false, true] {
+            if gone {
+                fs::remove_dir_all(base.join("wörk").join("0123456789abcdef")).unwrap();
+            }
+            for way in &written {
+                assert!(same_work(way, &folder), "{gone} {way}");
+            }
+            assert!(!same_work(&other.to_string_lossy(), &folder), "{gone}");
+            assert!(!same_work(names, &folder), "{gone}");
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_session_id_counts_only_when_all_logs_agree() {
+        let said = |id: &str| format!(r#"{{"type":"thread.started","thread_id":"{id}"}}"#);
+        let [one, two] = [
+            "11111111-2222-4333-8444-555555555555",
+            "22222222-2222-4333-8444-555555555555",
+        ];
+        let id = |logs: &[String]| session_in("gpt-6-luna", logs);
+        assert_eq!(id(&[said(one), String::new(), said(one)]), Some(one.into()));
+        assert_eq!(id(&[said(one), said(two)]), None);
     }
 
     #[test]

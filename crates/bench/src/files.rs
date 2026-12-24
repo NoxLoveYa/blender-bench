@@ -82,7 +82,8 @@ pub fn copy_dir(from: &Path, to: &Path) -> Result<()> {
         if kind.is_dir() && entry.file_name() != "__pycache__" {
             copy_dir(&source, &target)?;
         } else if kind.is_file() {
-            fs::copy(&source, &target).map_err(at(&source))?;
+            // A scanner can hold a file for a moment.
+            patiently(|| fs::copy(&source, &target)).map_err(at(&source))?;
         }
     }
     Ok(())
@@ -152,6 +153,7 @@ pub fn move_dir(from: &Path, to: &Path) -> Result<()> {
     if is_link(from) || fs::rename(from, to).is_ok() {
         return Ok(());
     }
+    // `from` goes only once all of it is copied, so that a try that failed is made again in full.
     copy_dir(from, to)?;
-    fs::remove_dir_all(from).map_err(at(from))
+    patiently(|| fs::remove_dir_all(from)).map_err(at(from))
 }

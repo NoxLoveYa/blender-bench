@@ -224,7 +224,8 @@ that session (`runner/session.rs`):
   the note is damaged: the run stays `waiting` with that reason and gets no session, and `again` builds it anew. The
   other runs go on. Claude Code is given the id
   (`--session-id`), written there before the program starts. Codex makes its own and says it in `thread.started`,
-  before its first request, so the log holds it.
+  before its first request, so the log holds it. Before anything else of a try is on disk, the note says `none`,
+  nothing is owed; the id takes its place right before the program is launched.
 - The work folder stays where it is until the build ended. The next part is `claude -p --resume <id>` or
   `codex exec ... resume <id> -` with the same options, and a short prompt that only says that it was interrupted
   (`resume.md`). The logs of earlier parts are kept as `log.<n>.jsonl` and `stderr.<n>.log`; only the current one says
@@ -232,25 +233,31 @@ that session (`runner/session.rs`):
 - `seconds` adds up the parts, and a part gets what is left of the case's minutes; with nothing left the run is
   `Failed`, "Out of time". After a crash the cut part counts up to the last write of its log. `resumed` counts the parts
   after the first.
-- A run is built afresh only on proof that nothing was spent. What is missing, cut or garbled is none. The program did
-  not start; or it was the first part, its log shows no work of a model, and either the log shows that the request was
-  turned down (below) or the program ended by itself within 60 s and left its log empty. All else is gone on with if
-  the id is sure, and is `lost` if not.
-- A cut session that cannot be gone on with (no id, no work folder, the program knows no such session, its record is
-  not surely of the work folder, or a run from before sessions were kept) is `waiting` with `lost`. No start touches
+- A run is built afresh only on proof that nothing was spent. What is missing, cut or garbled is none, and neither is
+  a quick end. The note says `none`; or the program did not start; or it was the first part, its log shows no work of a
+  model and shows that the request was turned down (below). All else is gone on with if the id is sure, and is `lost`
+  if not.
+- Without a note, a run that holds anything of a try (files, or a saved start, time or resume) is `lost`, as one from
+  before sessions were kept. Two things spare it: proof that nothing was spent (never gone on with, and the request
+  turned down, or "did not start" with an empty log), or logs that give one id, a record of it that is of the run's
+  work folder and a known time used; then the note is written anew and the session is gone on with.
+- A cut session that cannot be gone on with (no id, no work folder, the program keeps no record of it or knows no such
+  session, or its record is not surely of the work folder) is `waiting` with `lost`. No start touches
   it: only `Store::build_again`
   (`bbench again`) removes what it left and builds it anew. It does the same for a cut run that is not `lost`, whose
   resumes may fail for ever.
 - `Store::leave_out` (`bbench leave-out`) ends such a run without paying again, for good: it is `left-out`, which
   counts as ended and is in no ranking and no average. A version with all its runs left out has no place.
-- When a build ended, is left out or is built again, the program's transcript of that one session is deleted: the files under
-  `projects/` of `CLAUDE_CONFIG_DIR` (`~/.claude`), and the rollouts under `sessions/` and `archived_sessions/` of
-  `CODEX_HOME` (`~/.codex`), that have the id in their name. Stand-ins have these folders under `BENCH_STATE_DIR`.
-- A damaged note or log could name a session of the owner's own work. So before a session is gone on with or removed,
-  each of its records (`<id>.jsonl`, a rollout) must say it is of the run's work folder: the first `cwd` in a Claude
-  Code transcript, that of the `session_meta` line of a Codex rollout; the two random names are compared. A record
-  that says another folder or none, or cannot be read, is left as it is, and a cut run of it is `lost`. Without any
-  record there is nothing to protect.
+- When a build ended, is left out or is built again, the program's transcript of that one session is deleted: the
+  records that were checked (below), and for Claude Code what else has the id's name in the same project folder. They
+  are under `projects/` of `CLAUDE_CONFIG_DIR` (`~/.claude`), and `sessions/` and `archived_sessions/` of `CODEX_HOME`
+  (`~/.codex`). Stand-ins have these folders under `BENCH_STATE_DIR`.
+- A damaged note or log could name a session of the owner's own work. So a session is gone on with or removed only on
+  proof: there is a record (`<id>.jsonl`, a rollout), and each says it is of the run's work folder, by the first `cwd`
+  in a Claude Code transcript or that of the `session_meta` line of a Codex rollout. The whole path is compared (case,
+  slashes, `\\?\` and short names aside). Links are not followed. Without a record, or with one of another folder or
+  none, a cut run is `lost` and the record stays. One that cannot be read now says nothing: the run stays `waiting`, the
+  next start looks again, and nothing is removed.
 - What else the programs note about a session stays: Claude Code's `file-history/`, `tasks/` and `session-env/`, Codex's
   databases (id, folder, first prompt) and `session_index.jsonl`.
 

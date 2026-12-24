@@ -1,19 +1,33 @@
-//! The session of a build, so that a cut one is gone on with: the note of its id, the logs of its parts and what
-//! becomes of a run whose session did not end.
+//! The session of a build, so that a cut one is gone on with: the note of its id, the logs of its parts, whether
+//! anything of a run may have been paid for and what becomes of a run whose session did not end.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 use super::build;
-use crate::files::{at, write_text};
+use crate::files::{at, entries, write_text};
 use crate::{Outcome, Result, agent};
 
 const NOTE: &str = "session.txt";
-/// In place of the id: the last try spent nothing, so the run is built afresh.
+/// In place of the id: nothing is owed, so the run is built afresh. It is on disk before anything else of a try, and
+/// is replaced right before the launch.
 const NOTHING: &str = "none";
 pub const LOG: &str = "log.jsonl";
 pub const ERRORS: &str = "stderr.log";
+/// What else a try leaves in its run, besides the logs.
+const LEFT: [&str; 7] = [
+    "prompt.md",
+    "resume.md",
+    build::WORK_NOTE,
+    "photograph.log",
+    "out",
+    "work",
+    "shots",
+];
+/// Why a run is lost whose session nothing names.
+pub const NO_NOTE: &str = "the note of its session is missing";
 /// What a session that goes on reads. It tells nothing of the benchmark.
 pub const PROMPT: &str = "Your session was interrupted, and every process that you had started is gone. Check the \
                           files in this folder and go on until the task is done.\n";
@@ -79,16 +93,65 @@ fn aside(run: &Path, n: u32) -> [PathBuf; 2] {
     ]
 }
 
-fn parts_aside(run: &Path) -> impl Iterator<Item = [PathBuf; 2]> {
-    (1..)
-        .map(|n| aside(run, n))
-        .take_while(|files| files.iter().any(|file| file.exists()))
+/// The number of the part whose log or `stderr` was put aside under this name.
+fn part_number(name: &str) -> Option<u32> {
+    let number = |start: &str, end: &str| -> Option<u32> {
+        name.strip_prefix(start)?.strip_suffix(end)?.parse().ok()
+    };
+    number("log.", ".jsonl").or_else(|| number("stderr.", ".log"))
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The numbers of the parts that were put aside, the oldest first, also after a gap.
+fn parts_aside(run: &Path) -> Result<Vec<u32>> {
+    let mut found: Vec<u32> = entries(run)?
+        .iter()
+        .filter_map(|path| part_number(&name_of(path)))
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    Ok(found)
+}
+
+/// Whether the session was never gone on with: what its newest log proves then holds for the whole of it.
+fn first_part(run: &Path) -> Result<bool> {
+    let resumed = run.join("resume.md");
+    Ok(parts_aside(run)?.is_empty() && !resumed.try_exists().map_err(at(&resumed))?)
+}
+
+/// Everything that tries at the build have left in the run, but the note.
+fn traces(run: &Path) -> Result<Vec<PathBuf>> {
+    let mut found = entries(run)?;
+    found.retain(|path| {
+        let name = name_of(path);
+        LEFT.contains(&name.as_str())
+            || name == LOG
+            || name == ERRORS
+            || part_number(&name).is_some()
+    });
+    Ok(found)
+}
+
+/// Whether the run holds anything of a try.
+pub fn holds(run: &Path) -> Result<bool> {
+    let note = run.join(NOTE);
+    Ok(note.try_exists().map_err(at(&note))? || !traces(run)?.is_empty())
 }
 
 /// The logs of all parts, the oldest first.
 pub fn logs(run: &Path) -> Result<Vec<String>> {
-    parts_aside(run)
-        .map(|[log, _]| log)
+    parts_aside(run)?
+        .into_iter()
+        .map(|n| {
+            let [log, _] = aside(run, n);
+            log
+        })
         .chain([run.join(LOG)])
         .map(|log| read(&log))
         .collect()
@@ -96,8 +159,8 @@ pub fn logs(run: &Path) -> Result<Vec<String>> {
 
 /// Keeps the log of the last part, before the next one writes its own.
 pub fn put_aside(run: &Path) -> Result<()> {
-    let free = aside(run, parts_aside(run).count() as u32 + 1);
-    for (name, to) in [LOG, ERRORS].into_iter().zip(free) {
+    let last = parts_aside(run)?.last().copied().unwrap_or(0);
+    for (name, to) in [LOG, ERRORS].into_iter().zip(aside(run, last + 1)) {
         let from = run.join(name);
         if from.exists() {
             fs::rename(&from, to).map_err(at(&from))?;
@@ -106,34 +169,54 @@ pub fn put_aside(run: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Removes the note and every log.
+/// Removes what earlier tries left, the note last: while any of the rest is there, it tells what that is.
 pub fn clear(run: &Path) -> Result<()> {
-    let current = [NOTE, LOG, ERRORS].map(|name| run.join(name));
-    let all: Vec<PathBuf> = parts_aside(run).flatten().chain(current).collect();
-    // The newest first: a gap in the numbers would hide the parts after it.
-    for file in all.iter().rev() {
-        if file.exists() {
-            fs::remove_file(file).map_err(at(file))?;
+    for path in traces(run)?.into_iter().chain([run.join(NOTE)]) {
+        let gone = if path.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        match gone {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(at(&path)(e)),
+            _ => {}
         }
     }
     Ok(())
 }
 
-/// The id of the run's session: from the note, else as Codex said it in a log.
-pub fn id(run: &Path) -> Result<Option<String>> {
+/// The start of a build, and the seconds from there to the last write of its log: the time that was not saved.
+pub fn span(log: &Path, started: Option<u64>) -> Result<(u64, f64)> {
+    let written = fs::metadata(log).map_err(at(log))?;
+    let start = match started {
+        Some(seconds) => UNIX_EPOCH + Duration::from_secs(seconds),
+        None => written.created().map_err(at(log))?,
+    };
+    let last = written.modified().map_err(at(log))?;
+    Ok((
+        start
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        last.duration_since(start).unwrap_or_default().as_secs_f64(),
+    ))
+}
+
+/// The id of the run's session: from the note, else as Codex said it in the logs.
+pub fn id(model: &str, run: &Path) -> Result<Option<String>> {
     let Some(note) = note(run)?.filter(|note| !note.spent_nothing()) else {
         return Ok(None);
     };
     if agent::is_session_id(&note.id) {
         return Ok(Some(note.id));
     }
-    Ok(logs(run)?.iter().find_map(|log| agent::session_in(log)))
+    Ok(agent::session_in(model, &logs(run)?))
 }
 
 /// Removes the transcript that the program keeps of the run's session, if it is surely of the run's work folder. A
 /// failure costs only disk space.
 pub fn forget(model: &str, run: &Path) {
-    let forgotten = id(run).and_then(|id| match (id, build::noted_work(run)?) {
+    let forgotten = id(model, run).and_then(|id| match (id, build::noted_work(run)?) {
         (Some(id), Some(folder)) => agent::forget_session(model, &id, &folder),
         _ => Ok(()),
     });
@@ -142,13 +225,94 @@ pub fn forget(model: &str, run: &Path) {
     }
 }
 
+/// What a run holds of a session, for recovery and the build alike.
+pub enum Held {
+    /// Nothing was spent, on proof: it is built as if it had not been tried.
+    Nothing,
+    /// The session of this note.
+    Session(Note),
+    /// It may have been paid for, and nothing says surely which session it was.
+    Unknown,
+}
+
+/// Once a program may have been launched, that nothing of it is to be seen never means that nothing is owed. So
+/// without a note a run that holds anything, on disk or in its outcome, is only free on proof.
+pub fn held(model: &str, run: &Path, outcome: &Outcome) -> Result<Held> {
+    if let Some(note) = note(run)? {
+        return Ok(if note.spent_nothing() {
+            Held::Nothing
+        } else {
+            Held::Session(note)
+        });
+    }
+    let saved = outcome.started.is_some() || outcome.seconds > 0.0 || outcome.resumed > 0;
+    if !saved && traces(run)?.is_empty() {
+        return Ok(Held::Nothing);
+    }
+    if never_paid(model, run, outcome)? {
+        // Kept, as the saved reason that proves it may not be there the next time.
+        note_nothing_spent(run)?;
+        return Ok(Held::Nothing);
+    }
+    Ok(match restore(model, run, outcome)? {
+        Some(note) => Held::Session(note),
+        None => Held::Unknown,
+    })
+}
+
+/// Proof without a note, of a session that was never gone on with: its log shows a request turned down, or the saved
+/// reason says that the program did not start and the log is empty.
+fn never_paid(model: &str, run: &Path, outcome: &Outcome) -> Result<bool> {
+    let log = run.join(LOG);
+    if outcome.resumed > 0
+        || outcome.seconds > 0.0
+        || !first_part(run)?
+        || !log.try_exists().map_err(at(&log))?
+    {
+        return Ok(false);
+    }
+    let text = read(&log)?;
+    let unpaid = agent::part(model, &text, &read(&run.join(ERRORS))?).is_ok_and(|part| part.unpaid);
+    Ok(unpaid || text.is_empty() && outcome.reason.contains(" did not start: "))
+}
+
+/// The note anew from what the logs say, when that is sure: they give one id, the program's record of it is of the
+/// run's work folder and the time used is known.
+fn restore(model: &str, run: &Path, outcome: &Outcome) -> Result<Option<Note>> {
+    let Some(id) = agent::session_in(model, &logs(run)?) else {
+        return Ok(None);
+    };
+    let Some(folder) = build::noted_work(run)? else {
+        return Ok(None);
+    };
+    if !matches!(
+        agent::records(model, &id, &folder)?,
+        agent::Records::Ours(_)
+    ) {
+        return Ok(None);
+    }
+    // From the saved outcome and the newest log. A guess could give the session its time again.
+    let log = run.join(LOG);
+    let until_last_write = match outcome.started {
+        Some(_) if log.try_exists().map_err(at(&log))? => span(&log, outcome.started)?.1,
+        _ => 0.0,
+    };
+    let used = [outcome.seconds, until_last_write]
+        .into_iter()
+        .filter(|seconds| *seconds > 0.0 && *seconds <= 1e9)
+        .reduce(f64::max);
+    let Some(used) = used else {
+        return Ok(None);
+    };
+    write_note(run, &id, used)?;
+    Ok(Some(Note { id, used }))
+}
+
 /// How the last part of a session that did not end was left.
 #[derive(Clone, Copy, PartialEq)]
 pub enum How {
     NotStarted,
-    /// By itself, so soon that it cannot have got anywhere without a word of it.
-    EndedAtOnce,
-    /// Later, or stopped, or the process that watched it is gone.
+    /// By itself, or stopped, or the process that watched it is gone.
     Cut,
 }
 
@@ -162,24 +326,21 @@ pub enum Fate {
 /// What becomes of a run whose session did not end. Once the program may have been started, it is built afresh only
 /// on proof that nothing was spent; what is missing or damaged is none.
 pub fn fate(model: &str, run: &Path, how: How) -> Result<Fate> {
-    let first = note(run)?.is_none_or(|note| note.used == 0.0) && parts_aside(run).next().is_none();
+    let first = note(run)?.is_none_or(|note| note.used == 0.0) && first_part(run)?;
     if first && how == How::NotStarted {
         return Ok(Fate::Fresh);
     }
-    let file = run.join(LOG);
-    let log = read(&file)?;
+    let log = read(&run.join(LOG))?;
     let errors = read(&run.join(ERRORS))?;
     let part = agent::part(model, &log, &errors)?;
     if !part.worked && agent::knows_no_session(model, &log, &errors)? {
         return Ok(Fate::Lost("the program does not know it any more"));
     }
-    // A usage limit or a sign-in error at the very first request, or a program that never began.
-    let never_began =
-        how == How::EndedAtOnce && log.trim().is_empty() && file.try_exists().map_err(at(&file))?;
-    if first && !part.worked && (part.unpaid || never_began) {
+    // A usage limit or a sign-in error at the very first request.
+    if first && !part.worked && part.unpaid {
         return Ok(Fate::Fresh);
     }
-    Ok(match id(run)? {
+    Ok(match id(model, run)? {
         Some(_) => Fate::Resume,
         None => Fate::Lost("its id was not saved"),
     })
@@ -234,19 +395,15 @@ mod tests {
                 Fate::Lost(_) => "lost",
             }
         };
+        // Also a program that ended by itself at once: without a word, or half of one, it may have been paid.
         let garbled = r#"{"type":"assist"#;
         for log in [None, Some(""), Some(garbled)] {
             assert_eq!(fate_of("claude-a", ID, log, How::Cut), "resume", "{log:?}");
             assert_eq!(fate_of("gpt-6-luna", "", log, How::Cut), "lost", "{log:?}");
         }
-        // At once and without a word, it never began. Without the log, or with half a line, that is not sure.
-        let at_once = |log| fate_of("gpt-6-luna", "", log, How::EndedAtOnce);
-        assert_eq!(at_once(Some("")), "fresh");
-        assert_eq!(at_once(Some(garbled)), "lost");
-        assert_eq!(at_once(None), "lost");
         // Work counts, also without a word of a session.
         let worked = r#"{"type":"item.completed","item":{"type":"reasoning"}}"#;
-        assert_eq!(at_once(Some(worked)), "lost");
+        assert_eq!(fate_of("gpt-6-luna", "", Some(worked), How::Cut), "lost");
         assert_eq!(fate_of("claude-a", ID, None, How::NotStarted), "fresh");
         fs::remove_dir_all(&run).unwrap();
     }

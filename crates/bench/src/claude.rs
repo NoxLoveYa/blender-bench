@@ -106,6 +106,13 @@ pub fn part(log: &str) -> Part {
     }
 }
 
+/// The session's id, as the first line of a log says it.
+pub fn id_said(line: &Value) -> Option<&str> {
+    (line["type"] == "system" && line["subtype"] == "init")
+        .then(|| line["session_id"].as_str())
+        .flatten()
+}
+
 /// The errors of a message (`SDKAssistantMessageError` of the Agent SDK) that turn a request down before a model does
 /// anything. Not `server_error`, `overloaded` or `unknown`: those can come in the middle of an answer.
 const REFUSALS: [&str; 6] = [
@@ -220,16 +227,20 @@ pub fn folder_of(transcript: &Path) -> io::Result<Option<String>> {
     Ok(None)
 }
 
-/// Removes `projects/<project>/<id>.jsonl`, what is beside it under the same name, and the folder `<id>`.
-pub fn forget(id: &str) -> Result<()> {
+/// Removes these transcripts of the session `id`, and in the project folder of each what else has its name and the
+/// folder `<id>`. Nothing in any other project.
+pub fn forget(id: &str, records: &[PathBuf]) -> Result<()> {
     let prefix = format!("{id}.");
-    remove_named(&config_dir().join("projects"), 1, &|name, is_dir| {
-        if is_dir {
-            name == id
-        } else {
-            name.starts_with(&prefix)
-        }
-    })
+    for project in records.iter().filter_map(|record| record.parent()) {
+        remove_named(project, 0, &|name, is_dir| {
+            if is_dir {
+                name == id
+            } else {
+                name.starts_with(&prefix)
+            }
+        })?;
+    }
+    Ok(())
 }
 
 pub fn ending(log: &str, stderr: &str) -> Ending {

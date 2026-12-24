@@ -1,5 +1,7 @@
 //! A build whose session is cut off goes on in that session, and is never paid for again without a word.
 
+use std::os::windows::fs::OpenOptionsExt;
+
 use super::*;
 
 /// Run by `main.rs`.
@@ -24,6 +26,18 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "a_try_that_spent_nothing_starts_afresh",
         a_try_that_spent_nothing_starts_afresh,
+    ),
+    (
+        "a_quick_silent_end_is_not_paid_for_again",
+        a_quick_silent_end_is_not_paid_for_again,
+    ),
+    (
+        "a_codex_session_without_its_note_is_found_in_its_log",
+        a_codex_session_without_its_note_is_found_in_its_log,
+    ),
+    (
+        "an_unreadable_record_leaves_the_run_waiting",
+        an_unreadable_record_leaves_the_run_waiting,
     ),
     (
         "a_cut_run_is_built_anew_when_asked",
@@ -140,8 +154,12 @@ fn a_stopped_build_goes_on_in_the_same_session() {
         project.join(format!("{other}.jsonl")),
         day.join(format!("rollout-2026-01-01T00-00-00-{other}.jsonl")),
         elsewhere.join(format!("{claude}.jsonl")),
+        // Of the session's name, in a project without a record of it.
+        state.join(format!("claude/projects/other/{claude}.bak")),
+        state.join(format!("claude/projects/other/{claude}/tool.txt")),
     ];
     for file in &kept {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, "").unwrap();
     }
     let linked = Command::new("cmd")
@@ -346,11 +364,12 @@ fn a_session_that_cannot_be_gone_on_with_is_not_paid_again_until_asked() {
     );
     let reason = run["reason"].as_str().unwrap();
     assert!(reason.contains("spends one more session"), "{reason}");
-    // The one that the program refused spent nothing.
-    assert_eq!(calls(&bench, "-p").len(), 2);
+    // Without its record nothing is gone on with, and no program is started to find out.
+    assert!(reason.contains("does not know it"), "{reason}");
+    assert_eq!(calls(&bench, "-p").len(), 1);
     bench.ok(&["continue", &id]);
     waits(&bench, &id);
-    assert_eq!(calls(&bench, "-p").len(), 2);
+    assert_eq!(calls(&bench, "-p").len(), 1);
     assert_eq!(runs(&bench, &id)[0]["lost"], true);
 
     let said = bench.ok(&again);
@@ -363,8 +382,8 @@ fn a_session_that_cannot_be_gone_on_with_is_not_paid_again_until_asked() {
         (&"done".into(), &false.into(), &0.into())
     );
     let builds = calls(&bench, "-p");
-    assert_eq!(builds.len(), 3);
-    let new = after(&builds[2], "--session-id").unwrap();
+    assert_eq!(builds.len(), 2);
+    let new = after(&builds[1], "--session-id").unwrap();
     assert_ne!(Some(new), after(&builds[0], "--session-id"));
 
     // Cut before there was a note of the session: its log shows work, and nothing says which session it was.
@@ -376,7 +395,7 @@ fn a_session_that_cannot_be_gone_on_with_is_not_paid_again_until_asked() {
     bench.ok(&["continue", &id]);
     waits(&bench, &id);
     assert_eq!(runs(&bench, &id)[0]["lost"], true);
-    assert_eq!(calls(&bench, "-p").len(), 3);
+    assert_eq!(calls(&bench, "-p").len(), 2);
 }
 
 fn a_session_of_another_folder_is_neither_gone_on_with_nor_removed() {
@@ -438,6 +457,114 @@ fn a_try_that_spent_nothing_starts_afresh() {
     // Also the session that was given up leaves no transcript.
     let left = count(&bench.root.join("state/claude/projects/work"), "");
     assert_eq!(left, 0);
+}
+
+/// However fast it was and without a word: nothing of that proves that nothing was spent.
+fn a_quick_silent_end_is_not_paid_for_again() {
+    let bench = Bench::new("silent");
+    fs::write(bench.stub().join("die-silent"), "").unwrap();
+    let id = bench.start("a", "1");
+    waits(&bench, &id);
+    bench.ok(&["continue", &id]);
+    waits(&bench, &id);
+    let run = &runs(&bench, &id)[0];
+    assert_eq!(run["lost"], true, "{run}");
+    assert_eq!(calls(&bench, "-p").len(), 1);
+}
+
+/// As a worker that was killed leaves it, and the note gone too.
+fn a_codex_session_without_its_note_is_found_in_its_log() {
+    let bench = Bench::new("no-note");
+    bench.ok(&[
+        "version",
+        "add",
+        "gpt",
+        "--title",
+        "t",
+        "--model",
+        "gpt-6.3-astra",
+        "--effort",
+        "low",
+        "--skills",
+        "none",
+    ]);
+    bench.hold();
+    let cut = |state: Value| {
+        let id = bench.start("gpt", "1");
+        building(&bench, count(&bench.stub(), "build-") + 1);
+        bench.ok(&["stop", &id]);
+        let run = bench.root.join("experiments").join(&id).join("runs/gpt-1");
+        fs::remove_file(run.join("session.txt")).unwrap();
+        let file = run.join("outcome.json");
+        let mut outcome: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        // With a start of 100 seconds ago, the log tells that they were used.
+        outcome = match state["started"].as_bool() {
+            Some(true) => serde_json::json!(
+                { "state": "building", "started": outcome["started"].as_u64().unwrap() - 100 }
+            ),
+            _ => state,
+        };
+        fs::write(file, outcome.to_string()).unwrap();
+        (id, run)
+    };
+
+    let (id, run) = cut(serde_json::json!({ "started": true }));
+    // Without any time that is known, it gets none anew.
+    let (timeless, _) = cut(serde_json::json!({ "state": "building" }));
+    bench.release();
+    bench.ok(&["continue", &timeless]);
+    waits(&bench, &timeless);
+    assert_eq!(runs(&bench, &timeless)[0]["lost"], true);
+    assert_eq!(calls(&bench, "exec").len(), 2);
+
+    bench.ok(&["continue", &id]);
+    finishes(&bench, &id);
+    let done = &runs(&bench, &id)[0];
+    assert_eq!(done["resumed"], 1, "{done}");
+    assert!(done["seconds"].as_f64().unwrap() >= 100.0, "{done}");
+    let builds = calls(&bench, "exec");
+    assert_eq!(builds.len(), 3);
+    let resumed = args(&builds[2]);
+    let thread = after(&builds[2], "resume").unwrap();
+    assert_eq!(resumed[resumed.len() - 3..], ["resume", thread, "-"]);
+    let first = fs::read_to_string(run.join("log.1.jsonl")).unwrap();
+    assert!(first.contains(thread), "{first}");
+}
+
+/// Another program holds the transcript: that says nothing of whose it is.
+fn an_unreadable_record_leaves_the_run_waiting() {
+    let bench = Bench::new("unreadable");
+    bench.hold();
+    let id = bench.start("a", "1");
+    building(&bench, 1);
+    bench.ok(&["stop", &id]);
+    bench.release();
+    let session = after(&calls(&bench, "-p")[0], "--session-id")
+        .unwrap()
+        .to_string();
+    let transcript = bench
+        .root
+        .join(format!("state/claude/projects/work/{session}.jsonl"));
+    let held = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&transcript)
+        .unwrap();
+    bench.ok(&["continue", &id]);
+    waits(&bench, &id);
+    let run = &runs(&bench, &id)[0];
+    assert_eq!(
+        (&run["state"], &run["lost"]),
+        (&"waiting".into(), &false.into()),
+        "{run}"
+    );
+    let reason = run["reason"].as_str().unwrap();
+    assert!(reason.contains("cannot be read"), "{reason}");
+    assert_eq!(calls(&bench, "-p").len(), 1);
+    drop(held);
+    bench.ok(&["continue", &id]);
+    finishes(&bench, &id);
+    assert_eq!(runs(&bench, &id)[0]["resumed"], 1);
 }
 
 fn a_cut_run_is_built_anew_when_asked() {

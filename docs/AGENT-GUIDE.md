@@ -282,8 +282,8 @@ goes on in the same session, so what it spent is not paid twice. `resumed` count
 one whose session cannot be gone on with: **ask the owner before `again`**, since it pays for a whole new build.
 `again` also takes a cut run that is not `lost`, for one that `continue` fails on every time. When the owner does not
 want to pay for either again, `leave-out` ends it. A build is started afresh by `continue` only when it is certain that
-its session spent nothing. A session without a sure id, or whose record is not surely of this run's work folder, is
-`lost`.
+its session spent nothing. A session without a sure id, without a record kept by its program, or whose record is not
+surely of this run's work folder, is `lost`.
 
 `cost_usd` of `averages` is over the builds with a known cost only: `cost_known_of` {`known`, `ended`} says how many of
 the ended builds those are.
@@ -394,6 +394,7 @@ conclude. If a note names a result by a letter, `pass-<n>.json` in the review's 
 | `stands-still`, "Only a review is left" | Every build has ended, as after `leave-out`. `continue` does the review, which spends its sessions. |
 | `stands-still`, "Its background process ended early" or "Interrupted" | A crash or a restart of the PC, or a disk that could not be written. `continue`: a build whose session had ended is finished, not built again. |
 | `continue` fails: a run "is built but cannot be finished" | Its files could not be moved, or another program holds one. Close it or remove what the error names, then `continue`. |
+| A run `waiting`, "The program's record of its session cannot be read now" | Another program holds that transcript. Close it, then `continue`. |
 | A run `waiting`, "... session.txt is damaged" | `continue` leaves it. Tell the owner and ask: `again` pays for a new build, `leave-out` ends it unpaid. |
 | `continue` fails: "outcome.json is missing" | The run's state was lost and its log shows no finished session. Tell the owner: only moving the run's folder away builds it again. |
 | `continue` fails and names a case, a version or two runs | The benchmark's frozen files are damaged. Tell the owner. |

@@ -179,8 +179,9 @@ fn work_folder() -> String {
 }
 
 /// The model `claude-limit` hits its usage limit, `claude-kaput` fails; all others deliver. With `limit-first` in the
-/// stub folder the next build hits the limit at its first request, with `limit-mid` after some work, and with
-/// `die-first` it fails with no answer. No build answers while `hold-answer` is there.
+/// stub folder the next build hits the limit at its first request, with `limit-mid` after some work, with
+/// `die-first` it fails with no answer, and with `die-silent` it ends at once without a word. No build answers while
+/// `hold-answer` is there.
 fn stand_in_claude(args: &[String]) {
     let stub = PathBuf::from(std::env::var_os("BENCH_STUB_DIR").unwrap());
     if let Some(schema) = args.iter().position(|a| a == "--json-schema") {
@@ -197,6 +198,9 @@ fn stand_in_claude(args: &[String]) {
         return;
     }
     keep_call(&stub, args);
+    if fs::remove_file(stub.join("die-silent")).is_ok() {
+        return;
+    }
     let value = |name: &str| args.iter().position(|a| a == name).map(|i| &args[i + 1]);
     let resumed = value("--resume");
     let id = resumed.or_else(|| value("--session-id"));
