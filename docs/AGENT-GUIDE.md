@@ -396,7 +396,6 @@ conclude. If a note names a result by a letter, `pass-<n>.json` in the review's 
 | `stands-still`, "Its background process ended early" or "Interrupted" | A crash or a restart of the PC, or a disk that could not be written. `continue`: a build whose session had ended is finished, not built again. |
 | `continue` fails: a run "is built but cannot be finished" | Its files could not be moved, or another program holds one. Close it or remove what the error names, then `continue`. |
 | A run `waiting`, "The program's record of its session cannot be read now" | Another program holds that transcript. Close it, then `continue`. |
-| A run `waiting`, "... session.txt is damaged" | `continue` leaves it. Tell the owner and ask: `again` pays for a new build, `leave-out` ends it unpaid. |
 | `continue` fails: "outcome.json is missing" | The run's state was lost and its log shows no finished session. Tell the owner: only moving the run's folder away builds it again. |
 | `continue` fails and names a case, a version or two runs | The benchmark's frozen files are damaged. Tell the owner. |
 | "Waits for a free place" for a long time | Others build. `limit` shows `in_use`; wait. |

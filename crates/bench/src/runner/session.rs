@@ -27,7 +27,7 @@ const LEFT: [&str; 7] = [
     "shots",
 ];
 /// Why a run is lost whose session nothing names.
-pub const NO_NOTE: &str = "the note of its session is missing";
+pub const NO_NOTE: &str = "the note of its session is missing or damaged";
 /// What a session that goes on reads. It tells nothing of the benchmark.
 pub const PROMPT: &str = "Your session was interrupted, and every process that you had started is gone. Check the \
                           files in this folder and go on until the task is done.\n";
@@ -45,27 +45,34 @@ impl Note {
     }
 }
 
-pub fn note(run: &Path) -> Result<Option<Note>> {
+/// The text of the note, also of a damaged one.
+fn note_text(run: &Path) -> Result<Option<String>> {
     let file = run.join(NOTE);
-    let text = match fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(at(&file)(e)),
-    };
+    match fs::read(&file) {
+        Ok(text) => Ok(Some(String::from_utf8_lossy(&text).into_owned())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(at(&file)(e)),
+    }
+}
+
+/// None for a damaged one. A damaged time must not pass for none, which would give the session its whole time again.
+fn parse(text: &str) -> Option<Note> {
     let mut lines = text.lines();
-    let id = lines.next().unwrap_or_default().into();
-    // A damaged time must not pass for none, which would give the session its whole time again.
-    let used = lines
-        .next()
-        .and_then(|used| used.parse::<f64>().ok())
-        .filter(|used| (0.0..=1e9).contains(used));
-    let Some(used) = used else {
-        return Err(format!(
-            "{} is damaged: it does not say how long the session has run, so it is not gone on with",
-            file.display()
-        ));
+    let id = lines.next()?.into();
+    let used = lines.next()?.parse::<f64>().ok()?;
+    (0.0..=1e9).contains(&used).then_some(Note { id, used })
+}
+
+pub fn note(run: &Path) -> Result<Option<Note>> {
+    let Some(text) = note_text(run)? else {
+        return Ok(None);
     };
-    Ok(Some(Note { id, used }))
+    parse(&text).map(Some).ok_or_else(|| {
+        format!(
+            "{} is damaged: it does not say how long the session has run, so it is not gone on with",
+            run.join(NOTE).display()
+        )
+    })
 }
 
 pub fn write_note(run: &Path, id: &str, used: f64) -> Result<()> {
@@ -236,16 +243,18 @@ pub enum Held {
 }
 
 /// Once a program may have been launched, that nothing of it is to be seen never means that nothing is owed. So
-/// without a note a run that holds anything, on disk or in its outcome, is only free on proof.
+/// without a note, or with a damaged one, a run that holds anything, on disk or in its outcome, is only free on proof.
 pub fn held(model: &str, run: &Path, outcome: &Outcome) -> Result<Held> {
-    if let Some(note) = note(run)? {
+    let text = note_text(run)?;
+    if let Some(note) = text.as_deref().and_then(parse) {
         return Ok(if note.spent_nothing() {
             Held::Nothing
         } else {
             Held::Session(note)
         });
     }
-    let saved = outcome.started.is_some() || outcome.seconds > 0.0 || outcome.resumed > 0;
+    let saved =
+        text.is_some() || outcome.started.is_some() || outcome.seconds > 0.0 || outcome.resumed > 0;
     if !saved && traces(run)?.is_empty() {
         return Ok(Held::Nothing);
     }

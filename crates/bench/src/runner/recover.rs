@@ -213,10 +213,11 @@ mod tests {
         );
         // What a run holds besides its state, whether a start is saved, and whether it may be built by itself.
         type Case<'a> = (&'a [(&'a str, &'a str)], bool, bool);
-        let cases: [Case; 7] = [
+        let cases: [Case; 8] = [
             (&[], false, true),
             (&[("work.txt", "x"), ("prompt.md", "x")], false, false),
             (&[("log.2.jsonl", worked)], false, false),
+            (&[("session.txt", "")], false, false),
             (&[], true, false),
             // A crash before the launch: the note that nothing is owed is there from the outset.
             (
@@ -271,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_note_stops_only_its_own_run() {
+    fn a_run_with_a_damaged_note_is_lost_alone() {
         let (dir, versions, mut run) = building("damaged-note", 0.0);
         let note = "11111111-2222-4333-8444-555555555555\ninf\n";
         fs::write(dir.join("session.txt"), note).unwrap();
@@ -279,7 +280,7 @@ mod tests {
         recover(&versions, &mut run).unwrap();
         assert_eq!(
             (run.outcome.state, run.outcome.lost),
-            (State::Waiting, false)
+            (State::Waiting, true)
         );
         assert!(
             run.outcome.reason.contains("damaged"),

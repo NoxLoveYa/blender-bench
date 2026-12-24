@@ -227,8 +227,7 @@ A build whose session did not end (a stop, a crash, power loss, a usage limit, a
 that session (`runner/session.rs`):
 
 - `session.txt` holds the session's id and the seconds used before the last part. If these are not a number from 0 on,
-  the note is damaged: the run stays `waiting` with that reason and gets no session, and `again` builds it anew. The
-  other runs go on. Claude Code is given the id
+  the note is damaged, which is treated as a missing one (below). Claude Code is given the id
   (`--session-id`), written there before the program starts. Codex makes its own and says it in `thread.started`,
   before its first request, so the log holds it. Before anything else of a try is on disk, the note says `none`,
   nothing is owed; the id takes its place right before the program is launched.
@@ -243,7 +242,7 @@ that session (`runner/session.rs`):
   a quick end. The note says `none`; or the program did not start; or it was the first part, its log shows no work of a
   model and shows that the request was turned down (below). All else is gone on with if the id is sure, and is `lost`
   if not.
-- Without a note, a run that holds anything of a try (files, or a saved start, time or resume) is `lost`, as one from
+- Without a note, a run that holds anything of a try (files, a damaged note, a saved start, time or resume) is `lost`, as one from
   before sessions were kept. Two things spare it: proof that nothing was spent (never gone on with, and the request
   turned down, or "did not start" with an empty log), or logs that give one id, a record of it that is of the run's
   work folder and a known time used; then the note is written anew and the session is gone on with.
