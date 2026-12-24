@@ -90,6 +90,13 @@ fn codex_home() -> PathBuf {
     env::var_os("CODEX_HOME").map_or_else(|| home().join(".codex"), PathBuf::from)
 }
 
+/// What Codex reads for every user of the PC.
+fn machine_home() -> PathBuf {
+    env::var_os("ProgramData")
+        .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
+        .join(r"OpenAI\Codex")
+}
+
 /// The file of the owner's instructions that Codex would read, if there is one with something in it.
 fn own_instructions(codex_home: &Path) -> Option<PathBuf> {
     OWN_INSTRUCTIONS
@@ -134,6 +141,7 @@ fn skill_files(root: &Path) -> Result<Vec<PathBuf>> {
     }
     Ok(found)
 }
+
 /// A text as a TOML string; a JSON string is one.
 fn quoted(text: &str) -> String {
     serde_json::Value::from(text).to_string()
@@ -187,6 +195,7 @@ fn session(model: &str, effort: &str, work: &Path) -> Result<Command> {
     let folders = [
         home().join(".agents").join("skills"),
         codex_home().join("skills"),
+        machine_home().join("skills"),
     ];
     if let Some(setting) = without_skills(&folders)? {
         command.args(["-c", &setting]);

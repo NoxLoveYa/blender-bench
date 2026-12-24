@@ -490,7 +490,7 @@ pub fn review_costs(id: &str, off: bool, later: bool) -> String {
     }
     let when = if later { ", after the pictures" } else { "" };
     format!(
-        "{PASSES} sessions of {}, up to {MOST_SESSIONS} if answers do not fit, on your {}{when}. It sees neither which version made a result nor its time.",
+        "{PASSES} sessions of {} (up to {MOST_SESSIONS} if answers are unusable) on your {}{when}. It sees neither which version made a result nor its time.",
         model(id),
         account(Provider::of(id))
     )

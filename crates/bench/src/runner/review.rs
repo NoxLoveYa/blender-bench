@@ -226,6 +226,7 @@ fn write_marks(file: &Path, marks: &[answer::Mark]) -> Result<()> {
         }
     }
 }
+
 /// One fresh session over all results, in a blind folder of its own.
 fn session(
     work: &Work,
