@@ -253,20 +253,29 @@ pub fn add_version(store: &Store, version: &Version) -> Result<()> {
     write_new_json(&store.version_file(&version.id), version)
 }
 
+/// The ids of all experiments, also of those that do not read.
+pub fn ids(store: &Store) -> Result<Vec<String>> {
+    let folders = entries(&store.root().join("experiments"))?.into_iter();
+    // `experiment.json` is written last, so one without it is half made.
+    Ok(folders
+        .filter(|folder| folder.join("experiment.json").is_file())
+        .map(|folder| {
+            folder
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect())
+}
+
 /// All experiments, newest first, and apart the folders that do not read, with why.
 pub fn scan(store: &Store) -> Result<(Vec<Experiment>, Vec<Damaged>)> {
     let (mut all, mut damaged) = (Vec::new(), Vec::new());
-    for folder in entries(&store.root().join("experiments"))? {
-        if !folder.join("experiment.json").is_file() {
-            continue;
-        }
-        let id = folder.file_name().unwrap_or_default().to_string_lossy();
+    for id in ids(store)? {
         match experiment(store, &id) {
             Ok(found) => all.push(found),
-            Err(error) => damaged.push(Damaged {
-                id: id.into_owned(),
-                error,
-            }),
+            Err(error) => damaged.push(Damaged { id, error }),
         }
     }
     all.sort_by(|a, b| (b.created, &b.id).cmp(&(a.created, &a.id)));

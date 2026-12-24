@@ -25,7 +25,12 @@ impl Experiment {
             .judgement
             .as_ref()
             .is_some_and(|j| j.ranked.is_some() || j.skipped.is_some());
-        self.human_first && !decided && self.runs.iter().any(|r| r.outcome.state != State::Failed)
+        self.human_first
+            && !decided
+            && self
+                .runs
+                .iter()
+                .any(|r| !matches!(r.outcome.state, State::Failed | State::LeftOut))
     }
 }
 

@@ -87,6 +87,11 @@ impl Store {
         store::add_case(self, new)
     }
 
+    /// The ids of all experiments, also of those that do not read.
+    pub fn experiment_ids(&self) -> Result<Vec<String>> {
+        store::ids(self)
+    }
+
     /// As `experiments`, and apart the folders that do not read.
     pub fn scan_experiments(&self) -> Result<(Vec<Experiment>, Vec<Damaged>)> {
         store::scan(self)
@@ -124,6 +129,12 @@ impl Store {
         self.start(id, asked).map_err(|e| {
             format!("run \"{run}\" is ready to be built again, but \"{id}\" did not start: {e}. Continuing it tries again.")
         })
+    }
+
+    /// Ends a `lost` or cut run without paying for it again: it becomes `State::LeftOut`, for good. Only while nothing
+    /// works on the benchmark. It starts nothing.
+    pub fn leave_out(&self, _id: &str, _run: &str) -> Result<()> {
+        Err("not made yet".into())
     }
 
     /// The owner's ranking and notes: the stored one, or a new one that holds only the letters of the results, drawn

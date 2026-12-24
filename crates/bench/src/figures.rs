@@ -218,6 +218,7 @@ pub fn longest_minutes(builds: u32, parallel: u32, minutes: u32) -> u32 {
 pub struct Counts {
     pub done: usize,
     pub failed: usize,
+    pub left_out: usize,
     pub building: usize,
     pub all: usize,
 }
@@ -234,18 +235,19 @@ impl Counts {
         Self {
             done: count(State::Done),
             failed: count(State::Failed),
+            left_out: count(State::LeftOut),
             building: count(State::Building),
             all: experiment.runs.len(),
         }
     }
 
     pub fn is_finished(self) -> bool {
-        self.done + self.failed == self.all
+        self.done + self.failed + self.left_out == self.all
     }
 
     /// 0 to 1.
     pub fn share(self) -> f32 {
-        (self.done + self.failed) as f32 / self.all.max(1) as f32
+        (self.done + self.failed + self.left_out) as f32 / self.all.max(1) as f32
     }
 }
 
@@ -286,7 +288,7 @@ pub fn averages(experiment: &Experiment, version: &str) -> Averages {
     let ended: Vec<_> = runs
         .iter()
         .map(|r| &r.outcome)
-        .filter(|o| !matches!(o.state, State::Waiting | State::Building))
+        .filter(|o| !matches!(o.state, State::Waiting | State::Building | State::LeftOut))
         .collect();
     let seconds: Vec<_> = ended.iter().map(|o| o.seconds).collect();
     // 0 is unknown: it would make a version look cheaper.

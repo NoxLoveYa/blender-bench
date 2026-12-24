@@ -102,6 +102,7 @@ pub fn state(state: State) -> &'static str {
         State::Photographing => "Taking its pictures",
         State::Done => "Done",
         State::Failed => "Failed",
+        State::LeftOut => "Left out",
     }
 }
 

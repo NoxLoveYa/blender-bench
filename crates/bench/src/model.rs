@@ -325,6 +325,8 @@ pub enum State {
     Done,
     /// The model's fault: no file, a broken file, out of time. It counts in the averages.
     Failed,
+    /// Cut off for good, and the owner did not want to pay for it again: it ended, but counts for nothing.
+    LeftOut,
 }
 
 /// Measured by `blender/photograph.py`.

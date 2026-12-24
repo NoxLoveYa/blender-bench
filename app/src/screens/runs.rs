@@ -235,7 +235,7 @@ fn row(app: &App, icons: &Icons, experiment: &Experiment, run: &Run, running: bo
             RunState::Waiting => icons.get_clock(),
             RunState::Building => icons.get_play(),
             RunState::Built | RunState::Photographing | RunState::Done => icons.get_check(),
-            RunState::Failed => icons.get_alert(),
+            RunState::Failed | RunState::LeftOut => icons.get_alert(),
         },
         live,
         time: time.into(),

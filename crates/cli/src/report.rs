@@ -60,6 +60,7 @@ pub fn state_name(state: State) -> &'static str {
         State::Photographing => "photographing",
         State::Done => "done",
         State::Failed => "failed",
+        State::LeftOut => "left-out",
     }
 }
 
@@ -356,6 +357,7 @@ fn counts(experiment: &Experiment, running: bool) -> Value {
         State::Photographing,
         State::Done,
         State::Failed,
+        State::LeftOut,
     ] {
         map.insert(state_name(state).into(), json!(count(state)));
     }
