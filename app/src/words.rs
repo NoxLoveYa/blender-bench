@@ -844,7 +844,7 @@ pub fn pending_review(review: &Review, running: bool, is_built: bool) -> (String
                 format!("The review by {model} has not started"),
                 if review.reason == reviews::ASKED {
                     // It goes away when it is refused: Continue is not for it.
-                    "It was asked for just now, and starts by itself."
+                    "It was asked for just now. If it does not start by itself, ask for it again."
                 } else {
                     "Every build has ended. Continue starts it."
                 }
