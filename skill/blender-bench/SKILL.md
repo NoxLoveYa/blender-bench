@@ -5,7 +5,7 @@ description: Benchmark or compare Blender skills, agents or models. Use when the
 
 # blender-bench
 
-The tool is `C:\bs\bs-projects\blender-bench\bin\bbench.exe` (call it by this path). It prints JSON; errors go to stderr
+The tool is `E:\tools\blender-bench\bbench.exe` (call it by this path). It prints JSON; errors go to stderr
 with exit code 1. It gives one modelling case to several versions (model, effort, state of the skills), builds each
 1 to 5 times and renders all results alike. A blind review by a model can score the results, and `ranking` orders
 the versions by quality and time.
@@ -36,7 +36,7 @@ The owner can rank the results blind and write notes, in the window.
 `cases` and `versions` list what can be chosen. Then, in PowerShell:
 
 ```powershell
-$bb = 'C:\bs\bs-projects\blender-bench\bin\bbench.exe'
+$bb = 'E:\tools\blender-bench\bbench.exe'
 & $bb plan --case <case> --versions "<a>,<b>" --builds 1
 & $bb start --case <case> --versions "<a>,<b>" --builds 1 --by <your name>   # prints the id, returns at once
 & $bb wait <id>                                                             # exit 4: call it again

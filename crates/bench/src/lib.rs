@@ -50,8 +50,8 @@ impl Store {
         Ok(Self { root })
     }
 
-    /// The store of this PC: `BLENDER_BENCH_ROOT`, else the folder over the exe or the current one that holds
-    /// `cases` and `versions`.
+    /// The store of this PC: `BLENDER_BENCH_ROOT`, else the folder with `cases` and `versions` over the exe, the
+    /// source it was built from or the current folder.
     pub fn find() -> Result<Self> {
         let root = store::find_root().ok_or(
             "The folder with the cases and versions was not found. Set BLENDER_BENCH_ROOT to it.",

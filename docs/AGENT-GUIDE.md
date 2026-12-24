@@ -8,10 +8,10 @@ themselves and write notes ("The owner's ranking"). `bbench` does all that the w
 writing that ranking and those notes.
 
 ```powershell
-$bb = 'C:\bs\bs-projects\blender-bench\bin\bbench.exe'     # PowerShell: & $bb list
+$bb = 'E:\tools\blender-bench\bbench.exe'     # PowerShell: & $bb list
 ```
 
-In bash: `/c/bs/bs-projects/blender-bench/bin/bbench.exe list`. Always the full path; never cargo. If it is missing,
+In bash: `/e/tools/blender-bench/bbench.exe list`. Always the full path; never cargo. If it is missing,
 ask the owner to run `tools\build.ps1`.
 
 ## Spending: read this first

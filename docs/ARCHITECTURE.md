@@ -208,8 +208,10 @@ only reads (`notes`).
 
 `BENCH_SKILLS_REPO` (default `D:\Project\blender-dev-agents`), `BLENDER_EXE` (default Blender 5.3 in Program Files),
 `BENCH_CLAUDE` and `BENCH_CODEX` (stand-ins for `claude.exe` and `codex.exe`, to try the runner without a model), `BLENDER_BENCH_ROOT` (the folder
-with `cases` and `versions`; without it, the nearest one over the exe or the current folder: `Store::find`),
+with `cases` and `versions`; without it, the nearest one over the exe, the source it was built from or the current
+folder: `Store::find`),
 `BENCH_STATE_DIR` (places and limit, for tests: with it, nothing starts the real Claude Code or Codex).
 
-`tools/build.ps1` builds `bin/bbench.exe` and `bin/blender-bench.exe`, also while they run.
+`tools/build.ps1` puts `bbench.exe` and `blender-bench.exe` into `E:\tools\blender-bench` (or `-To <folder>`), also while
+they run. They stay together: `bbench open` starts the window beside it.
 

@@ -1,5 +1,7 @@
-# Builds the workspace in release and puts bbench.exe and blender-bench.exe into bin/, so that agents have one path
-# that stays and never need cargo. Works while a window or a benchmark runs from bin/.
+# Builds the workspace in release and puts bbench.exe and blender-bench.exe into one folder, so that agents have one
+# path that stays and never need cargo. Works while a window or a benchmark runs from there. They keep using the cases
+# and results of this checkout.
+param([string]$To = 'E:\tools\blender-bench')
 $root = Split-Path $PSScriptRoot
 cargo build --release --workspace --manifest-path "$root\Cargo.toml"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -8,8 +10,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $built = Join-Path ($metadata | ConvertFrom-Json).target_directory 'release'
 
 $ErrorActionPreference = 'Stop'
-$bin = Join-Path $root 'bin'
-New-Item -ItemType Directory -Force $bin | Out-Null
+$bin = (New-Item -ItemType Directory -Force $To).FullName
 foreach ($name in 'bbench.exe', 'blender-bench.exe') {
     $exe = Join-Path $bin $name
     Copy-Item (Join-Path $built $name) "$exe.new" -Force

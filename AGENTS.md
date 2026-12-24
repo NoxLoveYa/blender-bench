@@ -8,7 +8,7 @@ To *run* benchmarks, read `docs/AGENT-GUIDE.md` instead. How it works: `docs/ARC
 - `crates/cli`: `bbench`, the command line for agents.
 - `app`: the window.
 - `blender/photograph.py`: checks and renders one result. `cases/`, `versions/`: data, tracked.
-- `tools/build.ps1`: release build into `bin/` (not tracked), which agents use.
+- `tools/build.ps1`: release build into `E:\tools\blender-bench` (or `-To <folder>`), which agents use.
 
 ## Checks
 

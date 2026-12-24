@@ -137,12 +137,18 @@ pub fn save_version(store: &Store, version: &Version) -> Result<()> {
     write_json(&store.version_file(&version.id), version)
 }
 
-/// `BLENDER_BENCH_ROOT`, else the nearest folder over the exe or the current one that holds the cases and versions.
+/// `BLENDER_BENCH_ROOT`, else the nearest folder with the cases and versions over the exe, over the source it was built
+/// from (the exe can be anywhere), or over the current folder.
 pub fn find_root() -> Option<PathBuf> {
     if let Some(root) = std::env::var_os("BLENDER_BENCH_ROOT") {
         return Some(root.into());
     }
-    let starts = [std::env::current_exe(), std::env::current_dir()];
+    let built_from = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let starts = [
+        std::env::current_exe(),
+        Ok(built_from),
+        std::env::current_dir(),
+    ];
     starts.iter().flatten().find_map(|start| {
         let holds =
             |folder: &&Path| folder.join("cases").is_dir() && folder.join("versions").is_dir();

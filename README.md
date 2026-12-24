@@ -21,7 +21,7 @@ Each benchmark runs in a background process of its own, so it goes on when the w
 ends. At most 4 jobs run on the PC at once.
 
 AI agents use `bbench`, which does the same without a window. `powershell -ExecutionPolicy Bypass -File
-tools\build.ps1` puts it in `bin\`. Guide: `docs/AGENT-GUIDE.md`; a skill to give agents: `skill/blender-bench/`.
+tools\build.ps1 -To <folder>` puts both programs there (default `E:\tools\blender-bench`). Guide: `docs/AGENT-GUIDE.md`; a skill to give agents: `skill/blender-bench/`.
 
 How it works: `docs/ARCHITECTURE.md`.
 
