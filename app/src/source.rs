@@ -5,7 +5,7 @@ mod store;
 
 use std::path::{Path, PathBuf};
 
-use bench::{Case, Experiment, NewExperiment, Result, Reviewer, SkillCommit, Version};
+use bench::{Case, Experiment, Judgement, NewExperiment, Result, Reviewer, SkillCommit, Version};
 use image::RgbaImage;
 
 pub use demo::Demo;
@@ -28,6 +28,14 @@ pub trait Source: Send + Sync {
     fn start(&self, id: &str) -> Result<()>;
     /// Asks the reviewer for one more review of a finished benchmark, which starts in the background. Gives its id.
     fn review(&self, id: &str, reviewer: &Reviewer) -> Result<String>;
+    /// The owner's ranking and notes, as `bench::Store` keeps them: the letters are drawn when it is asked for the first
+    /// time. Each write gives what is stored now, for the next one.
+    fn judge(&self, id: &str) -> Result<Judgement>;
+    fn save_judgement(&self, id: &str, judgement: &Judgement) -> Result<Judgement>;
+    /// Fixes the order, and saves the notes with it.
+    fn submit_ranking(&self, id: &str, judgement: &Judgement) -> Result<Judgement>;
+    /// The names may show without a ranking.
+    fn skip_ranking(&self, id: &str) -> Result<Judgement>;
     /// Whoever started it.
     fn stop(&self, id: &str) -> Result<()>;
     /// Quick.

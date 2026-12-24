@@ -124,6 +124,40 @@ pub fn of_stools() -> (Reviewer, Vec<Findings>) {
     )
 }
 
+/// For the one that waits for the owner: nobody may see it before.
+pub fn of_the_blind_one() -> (Reviewer, Vec<Findings>) {
+    let haiku = Findings {
+        version: "haiku-skills",
+        qualities: [Some(44.0), Some(49.0), None],
+        lean: [4.0, -2.0, -4.0, 2.0],
+        notes: [
+            "Two boards on each side where the reference has five.",
+            "It is too low, and the frame has no posts.",
+            "One colour for all parts, with no grain.",
+            "The metal corners and the brace are missing.",
+            "A closed box with clean joins, and little else.",
+        ],
+    };
+    (
+        by("claude-fable-5-2"),
+        vec![CRATE_SKILLS, CRATE_SONNET, haiku],
+    )
+}
+
+/// One for the bare Opus, which the owner sees another way.
+pub fn of_the_ranked_one() -> (Reviewer, Vec<Findings>) {
+    let [(reviewer, own), _] = of_crates().try_into().unwrap_or_else(|_| unreachable!());
+    let own = own.into_iter().map(|of| Findings {
+        qualities: match of.version {
+            "opus-alone" => [Some(84.0), Some(87.0), None],
+            "opus-skills" => [Some(74.0), Some(71.0), None],
+            _ => of.qualities,
+        },
+        ..of
+    });
+    (reviewer, own.collect())
+}
+
 fn by(model: &str) -> Reviewer {
     Reviewer {
         model: model.into(),
@@ -169,6 +203,8 @@ pub fn finished(
         let runs = of.qualities.iter().enumerate();
         runs.filter_map(|(i, quality)| Some(score(of, i, (*quality)?)))
     });
+    // Some benchmarks have fewer builds of each version.
+    let scores = scores.filter(|s| experiment.runs.iter().any(|r| r.id == s.run));
     Review {
         state: ReviewState::Done,
         started: Some(started),

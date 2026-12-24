@@ -6,7 +6,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use bench::{Case, Experiment, NewExperiment, Result, Reviewer, SkillCommit, Store, Version};
+use bench::{
+    Case, Experiment, Judgement, NewExperiment, Result, Reviewer, SkillCommit, Store, Version,
+};
 use image::{ImageReader, RgbaImage};
 
 use super::Source;
@@ -83,7 +85,7 @@ impl Source for Disk {
             .collect())
     }
 
-    /// Each outcome and review is written as a new file, so its time and size tell.
+    /// Each outcome, review and judgement is written as a new file, so its time and size tell.
     fn mark(&self, id: &str) -> u64 {
         let Ok(folder) = self.experiments_dir().map(|all| all.join(id)) else {
             return 0;
@@ -95,6 +97,7 @@ impl Source for Disk {
             (file, file_mark).hash(&mut hash);
         };
         add(folder.join("experiment.json"));
+        add(folder.join("judgement.json"));
         for (all, file) in [("runs", "outcome.json"), ("reviews", "review.json")] {
             let entries = fs::read_dir(folder.join(all)).into_iter().flatten();
             for entry in entries.flatten() {
@@ -118,6 +121,22 @@ impl Source for Disk {
 
     fn review(&self, id: &str, reviewer: &Reviewer) -> Result<String> {
         self.store()?.review(id, reviewer, "")
+    }
+
+    fn judge(&self, id: &str) -> Result<Judgement> {
+        self.store()?.judge(id)
+    }
+
+    fn save_judgement(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
+        self.store()?.save_judgement(id, judgement)
+    }
+
+    fn submit_ranking(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
+        self.store()?.submit_ranking(id, judgement)
+    }
+
+    fn skip_ranking(&self, id: &str) -> Result<Judgement> {
+        self.store()?.skip_ranking(id)
     }
 
     fn stop(&self, id: &str) -> Result<()> {

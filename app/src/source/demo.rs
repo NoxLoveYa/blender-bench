@@ -5,14 +5,15 @@ use std::sync::{Mutex, MutexGuard};
 
 use bench::figures::Counts;
 use bench::{
-    Case, Checks, Experiment, NewExperiment, Outcome, Result, ReviewState, Reviewer, Run,
-    SkillCommit, Skills, State, Version, View,
+    Case, Checks, Experiment, Judgement, NewExperiment, Outcome, Result, ReviewState, Reviewer,
+    Run, SkillCommit, Skills, State, Version, View,
 };
 use image::RgbaImage;
 
 use super::Source;
 use crate::art::{self, Look, Thing};
 
+mod judgements;
 mod reviews;
 
 /// The grey behind the real pictures, and the paper of a reference.
@@ -390,14 +391,82 @@ impl Demo {
         let review = reviews::finished(&tie, reviews::of_stools(), now - 3 * 86_400 + 5400);
         tie.reviews.push(review);
 
+        let mut blind = experiment(
+            "9-crate",
+            "A blind look at three crates",
+            now - 5400,
+            &crate_case,
+            &[opus, sonnet, haiku],
+            vec![
+                vec![done(884.0, 1.97, 3310), done(912.0, 2.04, 3522)],
+                vec![done(604.0, 0.71, 2048), done(655.0, 0.78, 2416)],
+                vec![done(402.0, 0.12, 1388), done(436.0, 0.13, 1467)],
+            ],
+        );
+        blind.human_first = true;
+        let review = reviews::finished(&blind, reviews::of_the_blind_one(), now - 1900);
+        blind.reviews.push(review);
+        let mut blind_at_work = experiment(
+            "10-stool",
+            "A blind look at three stools",
+            now - 1500,
+            &stool,
+            &[opus, sonnet, haiku],
+            vec![
+                vec![done(664.0, 1.44, 1820), building(now - 236)],
+                vec![done(571.0, 0.66, 1688), waiting("")],
+                vec![building(now - 180), waiting("")],
+            ],
+        );
+        blind_at_work.human_first = true;
+        let mut ranked = experiment(
+            "11-crate",
+            "Skills or a larger model?",
+            now - 86_400 - 7200,
+            &crate_case,
+            &[opus, sonnet, alone],
+            vec![
+                vec![done(872.0, 1.94, 3264), done(941.0, 2.12, 3890)],
+                vec![done(604.0, 0.71, 2048), done(655.0, 0.78, 2416)],
+                vec![done(1010.0, 2.38, 11_840), done(987.0, 2.24, 9612)],
+            ],
+        );
+        ranked.human_first = true;
+        let review = reviews::finished(&ranked, reviews::of_the_ranked_one(), now - 86_400);
+        ranked.reviews.push(review);
+        ranked.judgement = Some(judgements::of_crates(&ranked, now - 82_000));
+        let mut later = experiment(
+            "12-stool",
+            "Is the small model enough?",
+            now - 86_400 - 30_000,
+            &stool,
+            &[opus, haiku],
+            vec![
+                vec![done(702.0, 1.52, 1880), done(688.0, 1.49, 1764)],
+                vec![done(312.0, 0.09, 940), done(355.0, 0.10, 1012)],
+            ],
+        );
+        later.judgement = Some(judgements::draft_of_stools(&later));
+
         Self {
             state: Mutex::new(Data {
                 cases: vec![crate_case, stool],
                 versions,
                 experiments: vec![
-                    of_agent, of_tuner, running, reviewing, stopped, reviewed, tie, finished,
+                    of_agent,
+                    blind_at_work,
+                    of_tuner,
+                    running,
+                    blind,
+                    reviewing,
+                    stopped,
+                    ranked,
+                    later,
+                    reviewed,
+                    tie,
+                    finished,
                 ],
-                running: ["5-crate", "4-stool", "3-crate", "8-crate"]
+                running: ["5-crate", "10-stool", "4-stool", "3-crate", "8-crate"]
                     .map(String::from)
                     .to_vec(),
                 changes: 0,
@@ -427,6 +496,30 @@ impl Demo {
         }
         drop(state);
         demo
+    }
+
+    /// Of a finished benchmark, as the engine does it: `change` gives what is stored next.
+    fn judged(
+        &self,
+        id: &str,
+        change: impl FnOnce(&Experiment, Judgement, u64) -> Result<Judgement>,
+    ) -> Result<Judgement> {
+        let mut state = self.state();
+        let now = state.now;
+        let mut experiments = state.experiments.iter_mut();
+        let experiment = experiments.find(|e| e.id == id).ok_or("It is not there.")?;
+        if !Counts::of(experiment).is_finished() {
+            return Err("It is not finished: a ranking needs all its pictures.".into());
+        }
+        let stored = experiment
+            .judgement
+            .clone()
+            .unwrap_or_else(|| judgements::drawn(experiment));
+        let mut next = change(experiment, stored, now)?;
+        next.changed += 1;
+        experiment.judgement = Some(next.clone());
+        state.changes += 1;
+        Ok(next)
     }
 
     fn state(&self) -> MutexGuard<'_, Data> {
@@ -482,7 +575,7 @@ impl Source for Demo {
         Ok(state.experiments.iter().map(|e| e.id.clone()).collect())
     }
 
-    /// They change only by `start`, `stop` and `review`, which count.
+    /// They change only by `start`, `stop`, `review` and the judgements, which count.
     fn mark(&self, _id: &str) -> u64 {
         self.state().changes
     }
@@ -509,6 +602,7 @@ impl Source for Demo {
         let outcomes = vec![vec![waiting(""); new.repeats as usize]; versions.len()];
         let mut made = experiment(&id, &new.title, state.now, case, &versions, outcomes);
         made.parallel = new.parallel;
+        made.human_first = new.human_first;
         if let Some(reviewer) = &new.review {
             made.reviews.push(reviews::asked(&made, reviewer.clone()));
         }
@@ -559,6 +653,37 @@ impl Source for Demo {
         drop(state);
         self.start(id)?;
         Ok(made)
+    }
+
+    fn judge(&self, id: &str) -> Result<Judgement> {
+        let there = self.experiment(id)?.judgement;
+        there.map_or_else(|| self.judged(id, |_, stored, _| Ok(stored)), Ok)
+    }
+
+    fn save_judgement(&self, id: &str, given: &Judgement) -> Result<Judgement> {
+        self.judged(id, |_, stored, _| judgements::saved(stored, given))
+    }
+
+    fn submit_ranking(&self, id: &str, given: &Judgement) -> Result<Judgement> {
+        self.judged(id, |experiment, stored, now| {
+            if stored.ranked.is_some() || given.order.is_empty() {
+                return Err("It is ranked already, or has no favourite.".into());
+            }
+            Ok(Judgement {
+                ranked: Some(now),
+                blind: experiment.hides_names(),
+                ..judgements::saved(stored, given)?
+            })
+        })
+    }
+
+    fn skip_ranking(&self, id: &str) -> Result<Judgement> {
+        self.judged(id, |_, stored, now| {
+            Ok(Judgement {
+                skipped: Some(now),
+                ..stored
+            })
+        })
     }
 
     fn stop(&self, id: &str) -> Result<()> {

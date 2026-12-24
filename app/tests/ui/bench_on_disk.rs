@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bench::{Case, Experiment, NewExperiment, Result, Reviewer, SkillCommit, Version};
+use bench::{Case, Experiment, Judgement, NewExperiment, Result, Reviewer, SkillCommit, Version};
 use blender_bench::source::{Disk, Source};
 use image::RgbaImage;
 use nuk::testing;
@@ -130,6 +130,18 @@ impl Source for Bench {
     fn review(&self, id: &str, _reviewer: &Reviewer) -> Result<String> {
         self.start(id)?;
         Ok("review-1".into())
+    }
+    fn judge(&self, id: &str) -> Result<Judgement> {
+        self.disk.judge(id)
+    }
+    fn save_judgement(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
+        self.disk.save_judgement(id, judgement)
+    }
+    fn submit_ranking(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
+        self.disk.submit_ranking(id, judgement)
+    }
+    fn skip_ranking(&self, id: &str) -> Result<Judgement> {
+        self.disk.skip_ranking(id)
     }
     fn stop(&self, id: &str) -> Result<()> {
         self.running.lock().unwrap().retain(|r| r != id);
