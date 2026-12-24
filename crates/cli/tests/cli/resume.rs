@@ -21,10 +21,14 @@ pub const TESTS: &[(&str, fn())] = &[
         "a_try_that_spent_nothing_starts_afresh",
         a_try_that_spent_nothing_starts_afresh,
     ),
+    (
+        "a_cut_run_is_built_anew_when_asked",
+        a_cut_run_is_built_anew_when_asked,
+    ),
 ];
 
 /// What the builds were started with, in their order: of one program, told by its first argument.
-fn calls(bench: &Bench, first: &str) -> Vec<Value> {
+pub fn calls(bench: &Bench, first: &str) -> Vec<Value> {
     let mut files: Vec<PathBuf> = fs::read_dir(bench.stub())
         .unwrap()
         .flatten()
@@ -42,7 +46,7 @@ fn calls(bench: &Bench, first: &str) -> Vec<Value> {
         .collect()
 }
 
-fn args(call: &Value) -> Vec<&str> {
+pub fn args(call: &Value) -> Vec<&str> {
     call["args"]
         .as_array()
         .unwrap()
@@ -58,7 +62,7 @@ fn after<'a>(call: &'a Value, name: &str) -> Option<&'a str> {
     args.get(at + 1).copied()
 }
 
-fn runs(bench: &Bench, id: &str) -> Vec<Value> {
+pub fn runs(bench: &Bench, id: &str) -> Vec<Value> {
     bench.ok(&["show", id])["runs"].as_array().unwrap().clone()
 }
 
@@ -71,7 +75,7 @@ fn waits(bench: &Bench, id: &str) {
     );
 }
 
-fn finishes(bench: &Bench, id: &str) {
+pub fn finishes(bench: &Bench, id: &str) {
     let (code, said) = bench.run(&["wait", id]);
     assert_eq!((code, &said["result"]), (0, &"finished".into()), "{said}");
 }
@@ -109,6 +113,10 @@ fn a_stopped_build_goes_on_in_the_same_session() {
         );
         assert!(run["seconds"].as_f64().unwrap() > 0.0, "{run}");
     }
+    assert_eq!(
+        (&first[0]["cached"], &first[1]["cached"]),
+        (&0.8.into(), &Value::Null)
+    );
 
     // What the cleaning must leave: another session's files, and what is behind a junction.
     let claude = after(&calls(&bench, "-p")[0], "--session-id")
@@ -170,6 +178,10 @@ fn a_stopped_build_goes_on_in_the_same_session() {
     let cost = done[1]["cost_usd"].as_f64().unwrap();
     assert!((cost - 1.2).abs() < 1e-9, "{cost}");
     assert_eq!(done[1]["turns"], 3);
+    assert_eq!(
+        (&done[0]["cached"], &done[1]["cached"]),
+        (&0.8.into(), &0.0.into())
+    );
 
     let builds = calls(&bench, "-p");
     assert_eq!(builds.len(), 3);
@@ -314,7 +326,6 @@ fn a_session_that_cannot_be_gone_on_with_is_not_paid_again_until_asked() {
     };
     refused("while it runs");
     bench.ok(&["stop", &id]);
-    refused("is not lost");
 
     fs::remove_dir_all(bench.root.join("state/claude/projects")).unwrap();
     bench.release();
@@ -370,6 +381,13 @@ fn a_try_that_spent_nothing_starts_afresh() {
         (&run["state"], &run["lost"]),
         (&"waiting".into(), &false.into())
     );
+    // There is no session to give up.
+    let (code, said) = bench.run(&["again", &id, "--run", "a-1"]);
+    assert_eq!(code, 1, "{said}");
+    assert!(
+        said["error"].as_str().unwrap().contains("holds no session"),
+        "{said}"
+    );
     bench.ok(&["continue", &id]);
     finishes(&bench, &id);
     assert_eq!(runs(&bench, &id)[0]["resumed"], 0);
@@ -380,4 +398,27 @@ fn a_try_that_spent_nothing_starts_afresh() {
     // Also the session that was given up leaves no transcript.
     let left = count(&bench.root.join("state/claude/projects/work"), "");
     assert_eq!(left, 0);
+}
+
+fn a_cut_run_is_built_anew_when_asked() {
+    let bench = Bench::new("cut-again");
+    bench.hold();
+    let id = bench.start("a", "1");
+    building(&bench, 1);
+    bench.ok(&["stop", &id]);
+    // As a worker that was killed leaves it.
+    let outcome = bench
+        .root
+        .join("experiments")
+        .join(&id)
+        .join("runs/a-1/outcome.json");
+    fs::write(outcome, r#"{"state":"building"}"#).unwrap();
+    bench.release();
+    bench.ok(&["again", &id, "--run", "a-1"]);
+    finishes(&bench, &id);
+    assert_eq!(runs(&bench, &id)[0]["resumed"], 0);
+    let builds = calls(&bench, "-p");
+    assert_eq!(builds.len(), 2);
+    let new = after(&builds[1], "--session-id").unwrap();
+    assert_ne!(Some(new), after(&builds[0], "--session-id"));
 }

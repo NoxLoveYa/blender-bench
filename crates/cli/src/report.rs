@@ -156,6 +156,10 @@ fn review(review: &Review, experiment: &Experiment, running: bool) -> Value {
         ("seconds", json!(review.seconds)),
         ("cost_usd", json!(known(review.cost_usd))),
         (
+            "cached",
+            json!(bench::review_cached(folder(experiment), review)),
+        ),
+        (
             "scores",
             // Kept from the owner until their blind ranking, so that it does not sway them.
             review
@@ -322,6 +326,7 @@ fn run(run: &Run, case: &Case, running: bool) -> Value {
         ("turns", json!(outcome.turns)),
         ("resumed", json!(outcome.resumed)),
         ("lost", json!(outcome.lost)),
+        ("cached", json!(outcome.cached)),
         ("checks", json!(checks)),
         ("outside", json!(outcome.outside)),
         ("dir", json!(path(&run.dir))),
@@ -435,6 +440,7 @@ pub fn whole(experiment: &Experiment, status: &Status) -> Value {
                 "cost_usd": averages.cost,
                 "cost_known_of": { "known": averages.cost_known, "ended": averages.ended },
                 "triangles": averages.triangles,
+                "cached": averages.cached,
             });
             value
         })

@@ -56,6 +56,13 @@ fn a_build_that_ended_is_finished_not_built_again() {
         (&shown["cost_usd"], &shown["turns"]),
         (&0.5.into(), &3.into())
     );
+    // Asked to build it again, it is looked at first: a finished session is not given up.
+    let building = serde_json::json!({ "state": "building", "started": started });
+    fs::write(run.join("outcome.json"), building.to_string()).unwrap();
+    let (code, said) = bench.run(&["again", &id, "--run", "a-1"]);
+    assert_eq!(code, 1, "{said}");
+    bench.ok(&["continue", &id]);
+    finished(&bench, &id);
     // With them, and a log that says nothing.
     fs::write(run.join("log.jsonl"), "").unwrap();
     let shown = lose_the_end(serde_json::json!(

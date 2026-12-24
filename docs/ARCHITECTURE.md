@@ -157,6 +157,21 @@ Where it cannot equal Claude Code:
 Not seen in a real run yet, only in the docs and the binary: the events and `usage` of `--json`, the texts of errors and
 refusals, whether `--output-schema` takes `minimum` and `maximum`, and the read-only sandbox on Windows.
 
+## The prompt cache
+
+A session reads its own earlier tokens from the provider's cache, at a fraction of their price. Builds of one version
+also begin alike, but a request's tokens can be read from there only once it is answered:
+
+- So a fresh build waits while another of its version has started and not yet answered (`runner/stagger.rs`): until
+  that log shows work of the model, its build is over, or 60 s have passed. It waits before its run gets to disk: it
+  stays `waiting`, keeps its place, spends nothing and its clock does not run. Other versions and resumed sessions do not
+  wait. This holds within one runner: two benchmarks do not see each other.
+- A session gets no `DISABLE_PROMPT_CACHING*` or `FORCE_PROMPT_CACHING_5M` of whoever started the runner.
+- A resumed part begins as the first did, so it reads it from the cache: Claude Code records the system prompt with the
+  session, and the Codex options that are left out on resume say what the settings already say.
+- `cached` of a run or a review is read from its logs: each request of Claude Code once, and the running total of a
+  Codex thread.
+
 ## How a build ends
 
 The log says it: for Claude Code its last `result` line (`result.rs`), for Codex how the last turn ended
@@ -193,10 +208,11 @@ that session (`runner/session.rs`):
   `Failed`, "Out of time". After a crash the cut part counts up to the last write of its log. `resumed` counts the parts
   after the first.
 - A run is built afresh only when its log shows that nothing was spent: the program did not start, or it ended with an
-  error at its first request.
+  error at its first request. Builds and reviews judge that by the same rule (`Part::unpaid`): in doubt it was spent.
 - A cut session that cannot be gone on with (no id, no work folder, the program knows no such session, or a run from
   before sessions were kept) is `waiting` with `lost`. No start touches it: only `Store::build_again`
-  (`bbench again`) removes what it left and builds it anew.
+  (`bbench again`) removes what it left and builds it anew. It does the same for a cut run that is not `lost`, whose
+  resumes may fail for ever.
 - When a build ended, or is built again, the program's transcript of that one session is deleted: the files under
   `projects/` of `CLAUDE_CONFIG_DIR` (`~/.claude`), and the rollouts under `sessions/` and `archived_sessions/` of
   `CODEX_HOME` (`~/.codex`), that have the id in their name. Stand-ins have these folders under `BENCH_STATE_DIR`. What
@@ -252,7 +268,7 @@ scores and no session.
 - An answer that does not fit (`review/answer.rs`) is asked for once again, then the review waits.
 - **`MOST_SESSIONS`, 6, over the whole life of a review.** `review.json` counts a session in `sessions` before it starts,
   and none starts when that cannot be written. One that halted and whose log shows no work of a model at all is given
-  back (`review/unpaid.rs`); in doubt it counts. At 6 the review is spent: nothing starts it again, and no worker is
+  back (`Part::unpaid`); in doubt it counts. At 6 the review is spent: nothing starts it again, and no worker is
   started for it alone. A `review.json` without the count takes its passes or session logs, which can be too few, as a
   pass done again wrote over its log.
 - A session that did not finish, as after a refusal or a full context, is not tried again. 30 minutes

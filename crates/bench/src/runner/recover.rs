@@ -89,13 +89,14 @@ fn older(versions: &[Version], run: &Run) -> Result<bool> {
         return Ok(true);
     };
     let part = agent::part(model, &session::read(&log)?)?;
-    Ok(part.worked || !part.refused)
+    Ok(!part.unpaid)
 }
 
 /// The run was `Building` and its session did not end.
 fn cut(versions: &[Version], run: &mut Run) -> Result<()> {
     let model = model(versions, run).ok_or_else(|| format!("no version {}", run.version))?;
     let note = session::note(&run.dir)?;
+    run.outcome.cached = build::cached(model, &run.dir);
     let fate = match &note {
         Some(note) if !note.spent_nothing() => session::fate(model, &run.dir, How::Crashed)?,
         None if older(versions, run)? => Fate::Lost(OLDER),
@@ -117,6 +118,7 @@ fn cut(versions: &[Version], run: &mut Run) -> Result<()> {
                 0.0
             };
             run.outcome = Outcome {
+                cached: run.outcome.cached,
                 started: run.outcome.started,
                 seconds: ran.max(note.map_or(0.0, |note| note.used)),
                 resumed: run.outcome.resumed,

@@ -2,7 +2,6 @@
 
 mod answer;
 mod blind;
-mod unpaid;
 
 use std::fs::{self, File};
 use std::io;
@@ -334,7 +333,7 @@ fn ask(
         Verdict::Failed(reason) => return Err(halt(reason)),
         Verdict::Halt(reason) => {
             // So that halts which spend nothing cannot use a review up.
-            if unpaid::unpaid(provider, &log) {
+            if agent::part(&review.reviewer.model, &log).is_ok_and(|part| part.unpaid) {
                 review.sessions -= 1;
             }
             // Nor would another review of this provider get further now.

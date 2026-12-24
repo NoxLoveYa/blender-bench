@@ -268,6 +268,8 @@ pub struct Averages {
     pub ended: usize,
     /// Of the results.
     pub triangles: Option<f64>,
+    /// Of the ended builds that say it.
+    pub cached: Option<f64>,
 }
 
 fn mean(values: &[f64]) -> Option<f64> {
@@ -310,6 +312,7 @@ pub fn averages(experiment: &Experiment, version: &str) -> Averages {
         cost_known: costs.len(),
         ended: ended.len(),
         triangles: mean(&triangles),
+        cached: mean(&ended.iter().filter_map(|o| o.cached).collect::<Vec<_>>()),
     }
 }
 
@@ -397,6 +400,7 @@ mod tests {
             cost_known: 2,
             ended: 2,
             triangles: Some(1000.0),
+            cached: None,
         };
         assert_eq!(averages(&experiment, "a"), a);
         assert_eq!(averages(&experiment, "c"), Averages::default());

@@ -11,7 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub use log::{ending, part, session_in};
+pub use log::{ending, input_tokens, part, session_in};
 
 use crate::agent::{self, ReviewInput, Session};
 use crate::files::{at, entries, remove_named};
