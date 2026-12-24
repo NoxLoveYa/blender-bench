@@ -109,6 +109,11 @@ pub fn ranking(args: Args) -> Result<Output> {
     }
     let store = Store::find()?;
     let experiment = experiment(&store, id)?;
+    if experiment.hides_names() {
+        return Err(format!(
+            "\"{id}\" waits for the owner's blind ranking: no scores until they have ranked or skipped, in the window"
+        ));
+    }
     let review = chosen(&experiment, args.get("review")?)?;
     let ranking: Vec<Value> = figures::ranking(&experiment, review, percent / 100.0)
         .into_iter()

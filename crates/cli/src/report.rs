@@ -117,7 +117,16 @@ fn review(review: &Review, experiment: &Experiment, running: bool) -> Value {
         ("started", json!(review.started)),
         ("seconds", json!(review.seconds)),
         ("cost_usd", json!(review.cost_usd)),
-        ("scores", review.scores.iter().map(score).collect::<Value>()),
+        (
+            "scores",
+            // Kept from the owner until their blind ranking, so that it does not sway them.
+            review
+                .scores
+                .iter()
+                .filter(|_| !experiment.hides_names())
+                .map(score)
+                .collect(),
+        ),
         (
             "warning",
             json!(warning(&experiment.versions, &review.reviewer)),
@@ -134,7 +143,7 @@ fn review(review: &Review, experiment: &Experiment, running: bool) -> Value {
 
 /// How a benchmark stands.
 pub struct Status {
-    /// `running`, `finished`, `stopped` or `stands-still`.
+    /// `running`, `finished`, `waits-for-owner`, `stopped` or `stands-still`.
     pub name: &'static str,
     pub reason: String,
     pub running: bool,
@@ -167,6 +176,11 @@ impl Status {
             (
                 "running",
                 reason_of_one().filter(|_| !busy).unwrap_or_default(),
+            )
+        } else if finished && experiment.hides_names() {
+            (
+                "waits-for-owner",
+                "The owner has not ranked the results yet".into(),
             )
         } else if finished {
             ("finished", String::new())
@@ -295,6 +309,26 @@ fn folder(experiment: &Experiment) -> &Path {
     experiment.case_dir.parent().unwrap_or(&experiment.case_dir)
 }
 
+/// Said with all that could tell the owner who is who, while they rank blind.
+pub const HIDDEN: &str = "The owner ranks these results blind and has not yet: do not tell them which result or \
+                          version is whose, or which scores better.";
+
+/// How far the owner is with their ranking and notes.
+pub fn human(experiment: &Experiment) -> &'static str {
+    let judgement = experiment.judgement.as_ref();
+    if experiment.hides_names() {
+        "waiting"
+    } else if judgement.is_some_and(|j| j.ranked.is_some()) {
+        "ranked"
+    } else if judgement.is_some_and(|j| j.skipped.is_some()) {
+        "skipped"
+    } else if judgement.is_some_and(|j| !j.order.is_empty() || j.has_notes()) {
+        "draft"
+    } else {
+        "none"
+    }
+}
+
 /// One benchmark in a few fields, as in `list`.
 pub fn summary(experiment: &Experiment, status: &Status) -> Value {
     json!({
@@ -307,6 +341,7 @@ pub fn summary(experiment: &Experiment, status: &Status) -> Value {
         "status": status.name,
         "reason": status.reason,
         "running": status.running,
+        "human": human(experiment),
         "counts": counts(experiment, status.running),
         "dir": path(folder(experiment)),
     })
@@ -352,6 +387,11 @@ pub fn whole(experiment: &Experiment, status: &Status) -> Value {
         .collect();
     let mut value = summary(experiment, status);
     value["parallel"] = json!(experiment.parallel);
+    value["human_first"] = json!(experiment.human_first);
+    value["has_notes"] = json!(experiment.judgement.as_ref().is_some_and(|j| j.has_notes()));
+    if experiment.hides_names() {
+        value["note"] = json!(HIDDEN);
+    }
     value["case"] = case(&experiment.case, &experiment.case_dir);
     value["versions"] = json!(versions);
     value["runs"] = experiment

@@ -1,6 +1,7 @@
 //! One function for each command.
 
 pub mod compare;
+pub mod notes;
 pub mod open;
 pub mod review;
 pub mod runs;

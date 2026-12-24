@@ -194,6 +194,9 @@ pub fn compare(args: Args) -> Result<Output> {
         "pictures": columns,
         "skipped": skipped,
     });
+    if experiment.hides_names() {
+        value["note"] = json!(report::HIDDEN);
+    }
     match angle {
         Angle::View(view) => value["view"] = json!(view.name),
         Angle::Turn(frame) => value["turn"] = json!(frame * 360 / FRAMES),
