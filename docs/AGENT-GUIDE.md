@@ -242,7 +242,7 @@ Read the notes only when the owner asks you to.
 | `list` | all benchmarks, newest first | `root`, `experiments[]` (summary), `damaged[]`: `id`, `error` |
 | `show <id>` | everything of one | see below |
 | `wait <id> [--minutes n]` | waits until finished (reviews too), only the owner is awaited, standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]`, `reviews[]` |
-| `stop <id>` | stops it, returns when its processes are gone | summary |
+| `stop <id>` | stops it, returns when its processes are gone; works on a damaged one too | summary; of a damaged one only `id`, `status` (`stopped`), `running` (false), `damaged` (what is wrong) |
 | `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash | summary |
 | `reviewers` | the reviewers to offer | `reviewers[]`: `model`, `title`, `account`, `effort`, `default`; `review_sessions`, `review_sessions_most` |
 | `review <id> [--reviewer <model>[:<effort>]] --by <name>` | asks for a review of a finished benchmark, returns at once (default: Fable 5.2, effort `high`; any full `claude-` or `gpt-` model id works) | `id`, `review`, `reviewer`, `review_sessions`, `review_sessions_most`, `warning` |

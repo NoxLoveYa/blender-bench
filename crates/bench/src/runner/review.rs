@@ -285,12 +285,11 @@ fn ask(
             "Not started: an earlier session of {program} halted"
         )));
     }
-    let start = Instant::now();
-    let ended = Tree::spawn(&mut command)
+    let (ended, ran) = Tree::spawn(&mut command)
         .map_err(|e| halt(format!("{program} did not start: {e}")))?
         .wait(LIMIT, &work.stop)
         .map_err(|e| halt(format!("{program}: {e}")))?;
-    review.seconds += start.elapsed().as_secs_f64();
+    review.seconds += ran.as_secs_f64();
     let ending = agent::ending(
         &review.reviewer.model,
         &build::read_lossy(&log_file),

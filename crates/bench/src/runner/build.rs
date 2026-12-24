@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::Work;
 use crate::files::{at, copy_dir, entries, move_dir};
@@ -21,10 +21,7 @@ use crate::{Outcome, Provider, Result, Run, State, Version, agent, outside, plac
 pub const WORK_NOTE: &str = "work.txt";
 
 fn work_root() -> PathBuf {
-    env::var_os("LOCALAPPDATA")
-        .map_or_else(env::temp_dir, PathBuf::from)
-        .join("blender-bench")
-        .join("work")
+    places::state_dir().join("work")
 }
 
 /// Random names: they tell nothing of the version or of other runs.
@@ -135,15 +132,14 @@ fn attempt(work: &Work, run: &Run, folder: &Path, outcome: &mut Outcome) -> Resu
             File::create(&error_file).map_err(at(&error_file))?,
         ));
 
-    let start = Instant::now();
     let limit = Duration::from_secs(u64::from(experiment.case.minutes) * 60);
     let program = provider.program();
     let tree = Tree::spawn(&mut command).map_err(|e| format!("{program} did not start: {e}"))?;
-    let ended = tree
+    let (ended, ran) = tree
         .wait(limit, &work.stop)
         .map_err(|e| format!("{program}: {e}"))?;
 
-    outcome.seconds = start.elapsed().as_secs_f64();
+    outcome.seconds = ran.as_secs_f64();
     let log = read_lossy(&log_file);
     let ending = agent::ending(&version.model, &log, &read_lossy(&error_file))?;
     outcome.model_seconds = ending.model_seconds;

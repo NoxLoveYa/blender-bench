@@ -15,7 +15,7 @@ blender/photograph.py                      checks and renders one result
 experiments/<id>/                          not tracked
   experiment.json                          title, created, parallel, order of the runs; written last
   lock                                     held by the runner at work, so there is only one
-  alive, stop, worker.log                  the background process: see below
+  alive, starting, stop, worker.log        the background process: see below
   case/                                    frozen copy of the case
   versions/<id>/version.json, skills/, agent.md     frozen; no skills or agent.md for `none`
   runs/<version>-<n>/outcome.json, prompt.md, log.jsonl, stderr.log, photograph.log, work.txt,
@@ -35,8 +35,14 @@ fewer), in `refs/<file>-frames/` when the experiment is made. A build gets the f
 ## The background process
 
 `Store::start` starts the calling program again (`is_worker` in its `main` sees the hidden argument) as the worker of
-one experiment, which runs a `Runner` to its end. It returns when the worker holds `lock`, or with its error: the
-worker answers in a `start-*` note.
+one experiment, which runs a `Runner` to its end. It returns when the worker has answered, or with its error.
+
+- The starter holds `starting` until it has the answer, so that two starts follow each other and a `stop` sees a start
+  whose worker holds nothing yet. Under it, it removes an old `stop`; the worker never does.
+- The answer is a `start-*` note that the starter makes empty and the worker fills and renames to `*.answer`. After
+  60 s the starter deletes the note instead: the one who comes first wins. A worker works only once its answer is
+  there (`ready` of `runner::start`, after its checks and the recovery), so "did not start" means that nothing is spent.
+  It also ends without work when its starter is gone, or a `stop` came meanwhile.
 
 - Windows makes the worker through WMI (`Win32_Process.Create`, run by PowerShell: `detach.rs`). So it is in no job
   object and no process tree of its starter and holds none of its pipes: an agent's shell that ends all it started
@@ -44,9 +50,11 @@ worker answers in a `start-*` note.
 - Its environment is the user's own (`CreateEnvironmentBlock`), plus `BENCH_*`, `BLENDER_EXE` and
   `BLENDER_BENCH_ROOT` of the starter. So a build is the same whoever asked: nothing of an agent's shell, such as
   `ANTHROPIC_*`, reaches it. A sign-in must be in `~/.claude`, `~/.codex` or in the user's own variables.
-- It has no console; `stderr` goes to `worker.log`. It holds `alive` until its process ends.
-- `Store::stop` writes `stop`, which every runner watches, and waits until `lock` and `alive` are free. The next start
-  removes the file. Runs go back to `waiting`.
+- It has no console; `stderr` goes to `worker.log`. It holds `alive` until its process ends, and keeps the PC from
+  going to sleep by itself (the screen may go dark).
+- `Store::stop` needs only the experiment's folder, no file in it, so a damaged one stops too. It writes `stop`, which
+  every runner watches, and waits until `starting`, `lock` and `alive` are free. The next start removes the file. Runs
+  go back to `waiting`.
 - A worker that dies frees its locks and takes its builds with it (job objects). The next start recovers its runs.
 
 ## Windows
@@ -88,6 +96,8 @@ other field. `agent.rs` is the one `match` between them. `providers::MODELS` is 
 - The whole shell of the owner's account, and no prompts for permission.
 - Inherited `CLAUDE*`, `CODEX*` and `OPENCODE*` variables are removed, except those of the sign-in (`agent.rs`).
 - The program runs in a Windows job object: all that it starts ends with the build, a stop, or the death of its runner.
+  It is created suspended, so it can start nothing before it is in the job.
+- Its time limit and the `seconds` of builds and reviews leave out the time the PC slept (`process.rs`).
 - The model must write `out/model.blend` and `out/model.glb`: front towards -Y, standing on z = 0, textures packed.
 - Nobody answers: a question from the model ends the build.
 
@@ -219,7 +229,9 @@ only reads (`notes`).
 `BENCH_CLAUDE` and `BENCH_CODEX` (stand-ins for `claude.exe` and `codex.exe`, to try the runner without a model), `BLENDER_BENCH_ROOT` (the folder
 with `cases` and `versions`; without it, the nearest one over the exe, the source it was built from or the current
 folder: `Store::find`),
-`BENCH_STATE_DIR` (places and limit, for tests: with it, nothing starts the real Claude Code or Codex).
+`BENCH_STATE_DIR` (for tests: it takes the place of `%LOCALAPPDATA%\blender-bench`, so places, limit, work folders and
+the window's choices are its own, as is the window's single instance; autostart is left alone. `BENCH_CLAUDE` and
+`BENCH_CODEX` must then be full paths of files that are neither the real program nor called `claude.*` or `codex.*`).
 
 `tools/build.ps1` puts `bbench.exe` and `blender-bench.exe` into `E:\tools\blender-bench` (or `-To <folder>`), also while
 they run. They stay together: `bbench open` starts the window beside it.

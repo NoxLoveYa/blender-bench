@@ -3,6 +3,7 @@
 // No console window behind the app in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -67,7 +68,7 @@ fn open(
     };
     let app = App::new(window, source, now);
     window.set_name(NAME.into());
-    preferences::connect(&app, window, shared_folder(args.demo));
+    preferences::connect(&app, window, Some(shared_folder(args.demo)));
     connect_autostart(&app, window, args)?;
     let demo = args.demo;
     app.on_new_window(move |args| {
@@ -95,8 +96,8 @@ fn run_main_app(
     trouble: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let weak = window.as_weak();
-    let id = if args.demo { DEMO_ID } else { ID };
-    let Instance::First(instance) = single_instance::acquire_with_signal(id, move || {
+    let id = instance_id(args.demo);
+    let Instance::First(instance) = single_instance::acquire_with_signal(&id, move || {
         let _ = weak.upgrade_in_event_loop(|window| show(&window));
     })?
     else {
@@ -146,10 +147,25 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// What the one instance is known by. A test has its own, so that it does not wake the owner's app.
+fn instance_id(demo: bool) -> String {
+    let id = if demo { DEMO_ID } else { ID };
+    if !bench::testing() {
+        return id.into();
+    }
+    let mut state = DefaultHasher::new();
+    bench::state_dir().hash(&mut state);
+    format!("{id}-test-{:016x}", state.finish())
+}
+
 /// Where all windows keep what they share. The demo has one of its own.
-fn shared_folder(demo: bool) -> Option<PathBuf> {
-    let folder = if demo { DEMO_ID } else { ID };
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(folder))
+fn shared_folder(demo: bool) -> PathBuf {
+    let folder = bench::state_dir();
+    match demo {
+        false => folder,
+        true if bench::testing() => folder.join(DEMO_ID),
+        true => folder.with_file_name(DEMO_ID),
+    }
 }
 
 /// Windows keeps it.
@@ -158,6 +174,10 @@ fn connect_autostart(
     window: &MainWindow,
     args: &Args,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // A test neither reads nor changes what the owner's Windows starts.
+    if bench::testing() {
+        return Ok(());
+    }
     let preferences = window.global::<Preferences>();
     let autostart = Autostart::new(ID, &std::env::current_exe()?, &[HIDDEN])?;
     preferences.set_autostart(

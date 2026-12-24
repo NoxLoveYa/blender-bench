@@ -13,11 +13,13 @@ $ErrorActionPreference = 'Stop'
 $bin = (New-Item -ItemType Directory -Force $To).FullName
 foreach ($name in 'bbench.exe', 'blender-bench.exe') {
     $exe = Join-Path $bin $name
-    Copy-Item (Join-Path $built $name) "$exe.new" -Force
+    Copy-Item -LiteralPath (Join-Path $built $name) "$exe.new" -Force
     # A program that runs cannot be overwritten or removed, but it can be renamed.
-    if (Test-Path $exe) { Move-Item $exe "$exe.old-$([DateTime]::Now.Ticks)" }
-    Move-Item "$exe.new" $exe
+    if (Test-Path -LiteralPath $exe) { Move-Item -LiteralPath $exe "$exe.old-$([DateTime]::Now.Ticks)" }
+    Move-Item -LiteralPath "$exe.new" $exe
 }
-# Those that still run stay until a later build.
-Get-ChildItem $bin -Filter '*.old-*' | Remove-Item -ErrorAction SilentlyContinue
+# Only what this script renamed, never another file in the folder. Those that still run stay until a later build.
+Get-ChildItem -LiteralPath $bin -File |
+    Where-Object Name -match '^(bbench|blender-bench)\.exe\.old-\d+$' |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -ErrorAction SilentlyContinue }
 Write-Host "Built $bin\bbench.exe and $bin\blender-bench.exe"
