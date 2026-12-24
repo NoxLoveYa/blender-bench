@@ -3,6 +3,7 @@
 mod answer;
 mod blind;
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -15,14 +16,14 @@ use std::time::{Duration, Instant};
 use super::{STOPPED, Start, Work, build};
 use crate::agent::{self, ReviewInput};
 use crate::figures::Counts;
-use crate::files::{at, patiently, write_json};
+use crate::files::{at, entries, patiently, write_json};
 use crate::freeze::now;
 use crate::process::Ended;
 use crate::providers::provider_of;
 use crate::result::{self, Verdict};
 use crate::{
-    Experiment, MOST_SESSIONS, PASSES, Provider, Result, Review, ReviewState, Run, Score, State,
-    places, reviews,
+    Experiment, MOST_SESSIONS, PASSES, Provider, Result, Review, ReviewState, Run, Score, places,
+    reviews,
 };
 
 /// The longest one session may take.
@@ -120,12 +121,7 @@ fn save(work: &Work, review: &Review) -> Result<()> {
 }
 
 fn one(work: &Work, experiment: &Experiment, review: &mut Review) {
-    // A failed run has no pictures: it counts 0 and is not shown.
-    let runs: Vec<&Run> = experiment
-        .runs
-        .iter()
-        .filter(|r| r.outcome.state == State::Done)
-        .collect();
+    let runs: Vec<&Run> = reviews::scored(&experiment.runs).collect();
     match scores(work, experiment, &runs, review) {
         Ok(Some(scores)) => {
             (review.state, review.scores) = (ReviewState::Done, scores);
@@ -156,7 +152,7 @@ fn scores(
     // Before a session is bought: one that ended and whose marks never got to their file.
     for (n, done) in (1..).zip(&mut passes) {
         if done.is_none()
-            && let Some(marks) = unused(&folder, &review.reviewer.model, n)?
+            && let Some(marks) = unused(&folder, &review.reviewer.model, n, Some(&ids))?
         {
             write_marks(&folder.join(format!("pass-{n}.json")), &marks)?;
             *done = Some(marks);
@@ -227,7 +223,7 @@ fn pass(
 ) -> Result<Vec<answer::Mark>> {
     let mut why = String::new();
     for _ in 0..2 {
-        let name = session_name(folder, n);
+        let name = session_name(folder, n)?;
         match session(work, experiment, runs, folder, &name, review) {
             Ok(marks) => {
                 write_marks(&folder.join(format!("pass-{n}.json")), &marks)?;
@@ -248,35 +244,57 @@ fn name_of(n: u32, count: u32) -> String {
     }
 }
 
-/// That of the next session of pass `n`: each session has its own, also over a continue.
-fn session_name(folder: &Path, n: u32) -> String {
-    let mut count = 1;
-    while folder
-        .join(format!("{}.log.jsonl", name_of(n, count)))
-        .exists()
-    {
-        count += 1;
-    }
-    name_of(n, count)
+/// The sessions of pass `n` that any file here tells of: one whose files are gone does not hide those after it.
+fn sessions_of(folder: &Path, n: u32) -> Result<BTreeSet<u32>> {
+    const ENDS: [&str; 4] = ["letters.json", "log.jsonl", "prompt.md", "stderr.log"];
+    let count_of = |file: &Path| {
+        let (name, end) = file.file_name()?.to_str()?.split_once('.')?;
+        let count = match name.strip_prefix(&name_of(n, 1))? {
+            "" => 1,
+            more => more.strip_prefix('-')?.parse().ok()?,
+        };
+        // Only as it is written here: `pass-1-02` is no name of ours.
+        (ENDS.contains(&end) && count > 0 && name == name_of(n, count)).then_some(count)
+    };
+    Ok(entries(folder)?
+        .iter()
+        .filter_map(|f| count_of(f))
+        .collect())
+}
+
+/// That of the next session of pass `n`: above every one there is, so that nothing is written over.
+fn session_name(folder: &Path, n: u32) -> Result<String> {
+    let last = sessions_of(folder, n)?.last().copied().unwrap_or(0);
+    Ok(name_of(n, last + 1))
 }
 
 /// The marks of a session of pass `n` that ended with an answer which is not in `pass-<n>.json`, as after a crash or a
-/// failed write: it is paid for. None: no such session, or only ones from before the letters were kept. An error: a
-/// file of a session cannot be read now, so nothing says that the pass must be paid for again.
-fn unused(folder: &Path, model: &str, n: u32) -> Result<Option<Vec<answer::Mark>>> {
-    for count in 1.. {
+/// failed write: it is paid for. `runs`: those that are scored, if known. None: no such session, or only ones from
+/// before the letters were kept. An error: the files of a session cannot be read now, so nothing says that the pass
+/// must be paid for again.
+fn unused(
+    folder: &Path,
+    model: &str,
+    n: u32,
+    runs: Option<&[String]>,
+) -> Result<Option<Vec<answer::Mark>>> {
+    for count in sessions_of(folder, n)? {
         let name = name_of(n, count);
         let [letters, log, errors] = ["letters.json", "log.jsonl", "stderr.log"]
             .map(|end| folder.join(format!("{name}.{end}")));
-        if !log.exists() {
-            break;
-        }
         let Some(labels) = kept(&letters)? else {
             continue;
         };
         let Ok(labels) = serde_json::from_slice::<Vec<(String, String)>>(&labels) else {
             continue;
         };
+        // Marks of other runs would be put aside from `pass-<n>.json` and written there again, for ever.
+        if runs.is_some_and(|runs| {
+            labels.len() != runs.len()
+                || !runs.iter().all(|run| labels.iter().any(|(_, r)| r == run))
+        }) {
+            continue;
+        }
         let log = kept(&log)?.unwrap_or_default();
         let errors = build::read_lossy(&errors);
         let ending = agent::ending(model, &String::from_utf8_lossy(&log), &errors)?;
@@ -290,8 +308,8 @@ fn unused(folder: &Path, model: &str, n: u32) -> Result<Option<Vec<answer::Mark>
 }
 
 /// Whether pass `n` may have such an answer, so that its review is not given up: what cannot be read now counts.
-pub fn may_have_answer(folder: &Path, model: &str, n: u32) -> bool {
-    !matches!(unused(folder, model, n), Ok(None))
+pub fn may_have_answer(folder: &Path, model: &str, n: u32, runs: Option<&[String]>) -> bool {
+    !matches!(unused(folder, model, n, runs), Ok(None))
 }
 
 /// The bytes of a file of a session, tried for a moment as a virus scanner can hold it. None: it is not there.

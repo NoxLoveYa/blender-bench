@@ -264,6 +264,16 @@ fn a_worker_that_cannot_answer_starts_no_session() {
 
 /// Stops the benchmark while the command starts it: once the worker has the lock and has not answered.
 pub fn stopped_on_the_way(bench: &Bench, id: &str, args: &[&str]) {
+    stopped_on_the_way_after(bench, id, args, || ());
+}
+
+/// The same, with `first` done before the stop; gives the error and what `first` gave.
+pub fn stopped_on_the_way_after<T>(
+    bench: &Bench,
+    id: &str,
+    args: &[&str],
+    first: impl FnOnce() -> T,
+) -> (String, T) {
     let folder = bench.root.join("experiments").join(id);
     // As after a start that took the stop away: an older one that is there would make this one wait for `alive`.
     let _ = fs::remove_file(folder.join("stop"));
@@ -273,17 +283,17 @@ pub fn stopped_on_the_way(bench: &Bench, id: &str, args: &[&str]) {
     thread::scope(|scope| {
         let started = scope.spawn(|| bench.run(args));
         wait_until("worker under way", || is_held(&folder.join("lock")));
+        let kept = first();
         let stopped = scope.spawn(|| bench.ok(&["stop", id]));
         wait_until("stop", || folder.join("stop").exists());
         alive.unlock().unwrap();
         let (code, said) = started.join().unwrap();
         stopped.join().unwrap();
         assert_eq!(code, 1, "{said}");
-        assert!(
-            said["error"].as_str().unwrap().contains("stopped"),
-            "{said}"
-        );
-    });
+        let error = said["error"].as_str().unwrap();
+        assert!(error.contains("stopped"), "{said}");
+        (error.to_string(), kept)
+    })
 }
 
 fn a_start_from_before_a_stop_stays_refused_after_a_newer_one() {

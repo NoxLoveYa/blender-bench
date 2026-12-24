@@ -207,12 +207,14 @@ pub fn review(
     check_stop(&folder, asked, false).map_err(refused)?;
     let review = reviews::ask(store, id, reviewer, by)?;
     if let Err(e) = begin(store, id, Start::Review(&review), asked) {
-        return Err(if reviews::withdraw(&folder, &review) {
-            refused(e)
-        } else {
-            format!(
+        return Err(match reviews::withdraw(&folder, &review) {
+            Ok(true) => refused(e),
+            Ok(false) => format!(
                 "{review} of \"{id}\" is asked for, but its start gave an error: {e}. Continuing the benchmark tries again."
-            )
+            ),
+            Err(why) => format!(
+                "It is unknown whether {review} of \"{id}\" is asked for: its start gave an error: {e}. Its state cannot be read: {why}. Look at the benchmark before you ask again."
+            ),
         });
     }
     Ok(review)
