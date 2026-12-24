@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::build;
-use crate::files::{at, entries, write_text};
+use crate::files::{at, entries, patiently, write_text};
 use crate::{Outcome, Result, agent};
 
 const NOTE: &str = "session.txt";
@@ -48,19 +48,26 @@ impl Note {
 /// The text of the note, also of a damaged one.
 fn note_text(run: &Path) -> Result<Option<String>> {
     let file = run.join(NOTE);
-    match fs::read(&file) {
+    match patiently(|| fs::read(&file)) {
         Ok(text) => Ok(Some(String::from_utf8_lossy(&text).into_owned())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(at(&file)(e)),
     }
 }
 
-/// None for a damaged one. A damaged time must not pass for none, which would give the session its whole time again.
+/// None for a damaged one. A damaged time must not pass for none, which would give the session its whole time again,
+/// nor anything but what `write_note` writes for the word that nothing is owed.
 fn parse(text: &str) -> Option<Note> {
-    let mut lines = text.lines();
-    let id = lines.next()?.into();
-    let used = lines.next()?.parse::<f64>().ok()?;
-    (0.0..=1e9).contains(&used).then_some(Note { id, used })
+    let text = text.replace("\r\n", "\n");
+    let (id, used) = text.strip_suffix('\n')?.split_once('\n')?;
+    if id.contains(NOTHING) && (id, used) != (NOTHING, "0") {
+        return None;
+    }
+    let used = used.parse::<f64>().ok()?;
+    (0.0..=1e9).contains(&used).then(|| Note {
+        id: id.into(),
+        used,
+    })
 }
 
 pub fn note(run: &Path) -> Result<Option<Note>> {
@@ -220,15 +227,27 @@ pub fn id(model: &str, run: &Path) -> Result<Option<String>> {
     Ok(agent::session_in(model, &logs(run)?))
 }
 
-/// Removes the transcript that the program keeps of the run's session, if it is surely of the run's work folder. A
-/// failure costs only disk space.
-pub fn forget(model: &str, run: &Path) {
-    let forgotten = id(model, run).and_then(|id| match (id, build::noted_work(run)?) {
-        (Some(id), Some(folder)) => agent::forget_session(model, &id, &folder),
-        _ => Ok(()),
-    });
-    if let Err(e) = forgotten {
+/// What names the transcript of the run's session: its id, from the note, and its work folder. A failure to remove it
+/// costs only disk space, so here and in `forget_transcript` it is only said.
+pub fn transcript(model: &str, run: &Path) -> Option<(String, PathBuf)> {
+    let found = id(model, run).and_then(|id| Ok(id.zip(build::noted_work(run)?)));
+    found.unwrap_or_else(|e| {
         eprintln!("the transcript of {}: {e}", run.display());
+        None
+    })
+}
+
+/// Removes it, if it is surely of that work folder.
+pub fn forget_transcript(model: &str, (id, folder): &(String, PathBuf)) {
+    if let Err(e) = agent::forget_session(model, id, folder) {
+        eprintln!("the transcript of {}: {e}", folder.display());
+    }
+}
+
+/// The transcript that the program keeps of the run's session.
+pub fn forget(model: &str, run: &Path) {
+    if let Some(found) = transcript(model, run) {
+        forget_transcript(model, &found);
     }
 }
 
@@ -414,6 +433,30 @@ mod tests {
         let worked = r#"{"type":"item.completed","item":{"type":"reasoning"}}"#;
         assert_eq!(fate_of("gpt-6-luna", "", Some(worked), How::Cut), "lost");
         assert_eq!(fate_of("claude-a", ID, None, How::NotStarted), "fresh");
+        fs::remove_dir_all(&run).unwrap();
+    }
+
+    #[test]
+    fn only_the_written_marker_says_that_nothing_is_owed() {
+        let run = run_folder("marker");
+        let paid = r#"{"type":"assistant","message":{"model":"claude-a"}}"#;
+        fs::write(run.join(LOG), paid).unwrap();
+        let free = |note: &str| {
+            fs::write(run.join(NOTE), note).unwrap();
+            let held = held("claude-a", &run, &Outcome::default()).unwrap();
+            matches!(held, Held::Nothing)
+        };
+        for note in ["none\n0\n", "none\r\n0\r\n"] {
+            assert!(free(note), "{note:?}");
+        }
+        for note in ["none\n120\n", "none\n0\nextra\n", "none\n0", "none \n0\n"] {
+            assert!(!free(note), "{note:?}");
+        }
+        // Nor is a time that was cut short taken for the whole one.
+        for text in [format!("{ID}\n12"), format!("{ID}\n12\nextra\n")] {
+            fs::write(run.join(NOTE), &text).unwrap();
+            assert!(note(&run).is_err(), "{text:?}");
+        }
         fs::remove_dir_all(&run).unwrap();
     }
 

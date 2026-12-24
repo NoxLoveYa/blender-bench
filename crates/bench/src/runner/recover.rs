@@ -77,7 +77,7 @@ pub fn recover(versions: &[Version], run: &mut Run) -> Result<()> {
     Ok(())
 }
 
-fn model<'a>(versions: &'a [Version], run: &Run) -> Option<&'a str> {
+pub(super) fn model<'a>(versions: &'a [Version], run: &Run) -> Option<&'a str> {
     let version = versions.iter().find(|v| v.id == run.version);
     version.map(|v| v.model.as_str())
 }
@@ -87,8 +87,9 @@ fn cut(versions: &[Version], run: &mut Run) -> Result<()> {
     let model = model(versions, run).ok_or_else(|| format!("no version {}", run.version))?;
     let held = match session::held(model, &run.dir, &run.outcome) {
         Ok(held) => held,
-        // Only this run waits, and gets no session: what it used is not known, or a file does not read now.
+        // Only this run waits, and gets no session: a file does not read now.
         Err(why) => {
+            run.outcome.seconds = ran(run)?;
             (run.outcome.state, run.outcome.reason) = (State::Waiting, why);
             return Ok(());
         }
@@ -108,23 +109,30 @@ fn cut(versions: &[Version], run: &mut Run) -> Result<()> {
             run.outcome = Outcome::default();
         }
         Fate::Resume => {
-            let log = run.dir.join(session::LOG);
-            let ran = if log.try_exists().map_err(at(&log))? {
-                session::span(&log, run.outcome.started)?.1
-            } else {
-                0.0
-            };
             run.outcome = Outcome {
                 cached: run.outcome.cached,
                 started: run.outcome.started,
-                seconds: ran.max(used),
+                seconds: ran(run)?.max(used),
                 resumed: run.outcome.resumed,
                 ..Outcome::default()
             };
         }
-        Fate::Lost(why) => session::lose(&run.dir, &mut run.outcome, why),
+        Fate::Lost(why) => {
+            run.outcome.seconds = ran(run)?.max(used);
+            session::lose(&run.dir, &mut run.outcome, why);
+        }
     }
     Ok(())
+}
+
+/// The seconds from the run's start to the last write of its newest log: the time of the cut part that was not saved.
+fn ran(run: &Run) -> Result<f64> {
+    let log = run.dir.join(session::LOG);
+    Ok(if log.try_exists().map_err(at(&log))? {
+        session::span(&log, run.outcome.started)?.1
+    } else {
+        0.0
+    })
 }
 
 /// How the session of this run ended, with its numbers put into `outcome`. None when it was cut in the middle, or
@@ -268,6 +276,30 @@ mod tests {
         drop(held);
         recover(&versions, &mut run).unwrap();
         assert_eq!(run.outcome.state, State::Built, "{}", run.outcome.reason);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_locked_note_costs_a_cut_run_no_used_time() {
+        let (dir, versions, mut run) = building("locked-note", 0.0);
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        run.outcome.started = Some(now - 100);
+        fs::write(dir.join("log.jsonl"), "").unwrap();
+        session::write_note(&dir, "11111111-2222-4333-8444-555555555555", 0.0).unwrap();
+        let held = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(dir.join("session.txt"))
+            .unwrap();
+        recover(&versions, &mut run).unwrap();
+        drop(held);
+        assert_eq!(
+            (run.outcome.state, run.outcome.lost, run.outcome.started),
+            (State::Waiting, false, Some(now - 100))
+        );
+        // The next part gets what is left after these.
+        let saved: Outcome = crate::files::read_json(&dir.join("outcome.json")).unwrap();
+        assert!(saved.seconds >= 90.0, "{}", saved.seconds);
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -230,8 +230,9 @@ A session is paid for once:
 A build whose session did not end (a stop, a crash, power loss, a usage limit, a sign-in or network halt) goes on in
 that session (`runner/session.rs`):
 
-- `session.txt` holds the session's id and the seconds used before the last part. If these are not a number from 0 on,
-  the note is damaged, which is treated as a missing one (below). Claude Code is given the id
+- `session.txt` holds the session's id and the seconds used before the last part, each on its own line. A note that is
+  anything else, a time that is not a number from 0 on, or `none` (below) with another time than 0 is damaged, which is
+  treated as a missing one (below). Claude Code is given the id
   (`--session-id`), written there before the program starts. Codex makes its own and says it in `thread.started`,
   before its first request, so the log holds it. Before anything else of a try is on disk, the note says `none`,
   nothing is owed; the id takes its place right before the program is launched.
@@ -240,8 +241,9 @@ that session (`runner/session.rs`):
   (`resume.md`). The logs of earlier parts are kept as `log.<n>.jsonl` and `stderr.<n>.log`; only the current one says
   how the build ended.
 - `seconds` adds up the parts, and a part gets what is left of the case's minutes; with nothing left the run is
-  `Failed`, "Out of time". After a crash the cut part counts up to the last write of its log. `resumed` counts the parts
-  after the first.
+  `Failed`, "Out of time". After a crash the cut part counts up to the last write of its log, also while the run only
+  waits because a file cannot be read; if the log cannot be looked at, the run stays `building`. `resumed` counts the
+  parts after the first.
 - A run is built afresh only on proof that nothing was spent. What is missing, cut or garbled is none, and neither is
   a quick end. The note says `none`; or the program did not start; or it was the first part, its log shows no work of a
   model and shows that the request was turned down (below). All else is gone on with if the id is sure, and is `lost`
@@ -254,7 +256,8 @@ that session (`runner/session.rs`):
   session, or its record is not surely of the work folder) is `waiting` with `lost`. No start touches
   it: only `Store::build_again`
   (`bbench again`) removes what it left and builds it anew. It does the same for a cut run that is not `lost`, whose
-  resumes may fail for ever.
+  resumes may fail for ever. It first writes `none`, which gives the old session up, and removes only after that: what
+  cannot be removed then is only said, and the new build removes the old files before it launches, or waits.
 - `Store::leave_out` (`bbench leave-out`) ends such a run without paying again, for good: it is `left-out`, which
   counts as ended and is in no ranking and no average. A version with all its runs left out has no place.
 - When a build ended, is left out or is built again, the program's transcript of that one session is deleted: the

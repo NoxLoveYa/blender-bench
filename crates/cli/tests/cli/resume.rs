@@ -47,6 +47,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "a_cut_run_can_be_left_out_unpaid",
         a_cut_run_can_be_left_out_unpaid,
     ),
+    (
+        "a_locked_file_never_costs_an_again_both_sessions",
+        a_locked_file_never_costs_an_again_both_sessions,
+    ),
 ];
 
 /// What the builds were started with, in their order: of one program, told by its first argument.
@@ -490,8 +494,10 @@ fn a_codex_session_without_its_note_is_found_in_its_log() {
     ]);
     bench.hold();
     let cut = |state: Value| {
+        // Before the start: its build can be there when that returns.
+        let n = count(&bench.stub(), "build-") + 1;
         let id = bench.start("gpt", "1");
-        building(&bench, count(&bench.stub(), "build-") + 1);
+        building(&bench, n);
         bench.ok(&["stop", &id]);
         let run = bench.root.join("experiments").join(&id).join("runs/gpt-1");
         fs::remove_file(run.join("session.txt")).unwrap();
@@ -588,6 +594,54 @@ fn a_cut_run_is_built_anew_when_asked() {
     assert_eq!(builds.len(), 2);
     let new = after(&builds[1], "--session-id").unwrap();
     assert_ne!(Some(new), after(&builds[0], "--session-id"));
+}
+
+fn a_locked_file_never_costs_an_again_both_sessions() {
+    let bench = Bench::new("again-locked");
+    let cut = || {
+        bench.hold();
+        let n = count(&bench.stub(), "build-") + 1;
+        let id = bench.start("a", "1");
+        building(&bench, n);
+        bench.ok(&["stop", &id]);
+        bench.release();
+        let run = bench.root.join("experiments").join(&id).join("runs/a-1");
+        (id, run)
+    };
+    let held = |file: PathBuf, share: u32| {
+        let options = fs::File::options().read(true).share_mode(share).open(file);
+        options.unwrap()
+    };
+
+    // The note can be read but not replaced, so the `again` cannot be put on disk: the old session stays whole.
+    let (id, run) = cut();
+    let note = held(run.join("session.txt"), 1);
+    let (code, said) = bench.run(&["again", &id, "--run", "a-1"]);
+    assert_eq!(code, 1, "{said}");
+    drop(note);
+    bench.ok(&["continue", &id]);
+    finishes(&bench, &id);
+    assert_eq!(runs(&bench, &id)[0]["resumed"], 1);
+    assert_eq!(calls(&bench, "-p").len(), 2);
+
+    // The log cannot be removed: nothing is launched beside it, and the replacement waits for it.
+    let (id, run) = cut();
+    let log = held(run.join("log.jsonl"), 0);
+    bench.ok(&["again", &id, "--run", "a-1"]);
+    waits(&bench, &id);
+    let waiting = &runs(&bench, &id)[0];
+    assert!(
+        waiting["reason"].as_str().unwrap().contains("log.jsonl"),
+        "{waiting}"
+    );
+    assert_eq!(calls(&bench, "-p").len(), 3);
+    drop(log);
+    bench.ok(&["continue", &id]);
+    finishes(&bench, &id);
+    assert_eq!(runs(&bench, &id)[0]["resumed"], 0);
+    let builds = calls(&bench, "-p");
+    assert_eq!(builds.len(), 4);
+    assert!(after(&builds[3], "--session-id").is_some());
 }
 
 fn a_cut_run_can_be_left_out_unpaid() {

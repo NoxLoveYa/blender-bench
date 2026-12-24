@@ -213,7 +213,7 @@ pub fn build(work: &Work, run: &Run) {
             // relies on. And the note that nothing is owed comes before anything of this try: without a note, what
             // a run holds counts as paid.
             if let Err(reason) =
-                clear(&run.dir).and_then(|()| session::note_nothing_spent(&run.dir))
+                session::clear(&run.dir).and_then(|()| session::note_nothing_spent(&run.dir))
             {
                 work.halt(provider);
                 return waits(&reason);
@@ -464,11 +464,6 @@ pub fn opened_outside(log: &str, folder: &Path) -> Vec<String> {
         |p| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\")),
     );
     outside::scan(log, folder, &[&short, &long], &allowed)
-}
-
-/// Removes what an earlier try left.
-pub fn clear(run: &Path) -> Result<()> {
-    session::clear(run)
 }
 
 /// The references and the skills; gives the agent prompt, if the version has one.

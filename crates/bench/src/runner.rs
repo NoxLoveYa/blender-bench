@@ -342,21 +342,35 @@ fn with_session(experiment: &Experiment, run: &str) -> Result<usize> {
 
 /// The transcript of the run's session, and its work folder.
 fn forget_work(experiment: &Experiment, run: &Run) {
-    if let Some(version) = experiment.versions.iter().find(|v| v.id == run.version) {
-        session::forget(&version.model, &run.dir);
+    if let Some(model) = recover::model(&experiment.versions, run) {
+        session::forget(model, &run.dir);
     }
     build::clear_work(&run.dir);
 }
 
 /// Removes what the session of a lost or cut run left, so that this runner builds it anew: the caller says that it
-/// may pay again.
+/// may pay again. An error leaves the session as it was.
 fn forget_session(experiment: &mut Experiment, run: &str) -> Result<()> {
     let at = with_session(experiment, run)?;
-    forget_work(experiment, &experiment.runs[at]);
     let run = &mut experiment.runs[at];
-    build::clear(&run.dir)?;
+    let model = recover::model(&experiment.versions, run);
+    // Read while the note still names it.
+    let transcript = model.and_then(|model| session::transcript(model, &run.dir));
+    // This gives the old session up: nothing of it is removed before, and nothing after is an error.
+    session::note_nothing_spent(&run.dir)?;
     run.outcome = Outcome::default();
-    write_json(&run.dir.join("outcome.json"), &run.outcome)
+    if let Err(e) = write_json(&run.dir.join("outcome.json"), &run.outcome) {
+        eprintln!("{e}");
+    }
+    if let (Some(model), Some(transcript)) = (model, &transcript) {
+        session::forget_transcript(model, transcript);
+    }
+    build::clear_work(&run.dir);
+    // What stays, the build removes before it launches anything.
+    if let Err(e) = session::clear(&run.dir) {
+        eprintln!("{e}");
+    }
+    Ok(())
 }
 
 /// `Store::leave_out`: the logs stay, as after a build that ended.
