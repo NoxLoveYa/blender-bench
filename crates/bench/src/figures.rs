@@ -369,6 +369,10 @@ mod tests {
                 run("a", State::Building, 0.0, 0.0, None),
                 run("b", State::Done, 900.0, 9.0, Some(9000)),
                 run("c", State::Waiting, 0.0, 0.0, None),
+                // 0 is an unknown cost, not a free build.
+                run("d", State::Done, 100.0, 4.0, None),
+                run("d", State::Done, 100.0, 0.0, None),
+                run("e", State::Done, 100.0, 0.0, None),
             ],
             case_dir: "".into(),
             reviews: vec![],
@@ -389,6 +393,8 @@ mod tests {
         };
         assert_eq!(averages(&experiment, "a"), a);
         assert_eq!(averages(&experiment, "c"), Averages::default());
+        assert_eq!(averages(&experiment, "d").cost, Some(4.0));
+        assert_eq!(averages(&experiment, "e").cost, None);
     }
 
     /// Version, seconds, and quality and spread; None: it failed.
