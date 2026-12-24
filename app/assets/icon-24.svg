@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- icon.svg, drawn for 24 px: fewer facets, and a cut that fills whole pixels. -->
+  <defs>
+    <radialGradient id="smooth" gradientUnits="userSpaceOnUse" cx="15.84" cy="6" r="18.72">
+      <stop offset="0" stop-color="#ffe88c"/>
+      <stop offset=".3" stop-color="#ffd23d"/>
+      <stop offset=".64" stop-color="#f0ac12"/>
+      <stop offset="1" stop-color="#a86a00"/>
+    </radialGradient>
+  </defs>
+  <path fill="#8a8379" d="M11,0 L3,4 L0,12 L3,20 L11,24 Z"/>
+  <path fill="#b4ada2" d="M11,0 L3,4 L3,10 Z"/>
+  <path fill="#dad5cc" d="M11,0 L3,10 L11,9 Z"/>
+  <path fill="#9a9388" d="M3,10 L11,9 L11,18 Z"/>
+  <path fill="#7b746a" d="M3,10 L11,18 L3,20 Z"/>
+  <path fill="#5c564e" d="M3,20 L11,18 L11,24 Z"/>
+  <path fill="#8a8379" d="M3,4 L3,10 L0,12 Z"/>
+  <path fill="#6b645b" d="M0,12 L3,10 L3,20 Z"/>
+  <path fill="url(#smooth)" d="M13,0.04 A12,12 0 0 1 13,23.96 Z"/>
+</svg>

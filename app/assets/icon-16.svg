@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- icon.svg, drawn for 16 px: fewer facets, and a cut that fills whole pixels. -->
+  <defs>
+    <linearGradient id="smooth" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="16">
+      <stop offset=".1" stop-color="#ffdc55"/>
+      <stop offset=".5" stop-color="#fcc32a"/>
+      <stop offset="1" stop-color="#cf8a08"/>
+    </linearGradient>
+  </defs>
+  <path fill="#8f887d" d="M8,0 L2,3 L0,8 L2,13 L8,16 Z"/>
+  <path fill="#d6d0c6" d="M8,0 L2,3 L8,6 Z"/>
+  <path fill="#aaa398" d="M2,3 L8,6 L8,11 L2,13 Z"/>
+  <path fill="#857e74" d="M2,3 L0,8 L2,13 Z"/>
+  <path fill="#5f5850" d="M2,13 L8,11 L8,16 Z"/>
+  <path fill="url(#smooth)" d="M9,0.06 A8,8 0 0 1 9,15.94 Z"/>
+</svg>

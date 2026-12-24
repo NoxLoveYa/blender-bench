@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- One object, made twice: a rough half and a smooth one. For 64 px and more; the small sizes have their own files. -->
+  <defs>
+    <radialGradient id="smooth" gradientUnits="userSpaceOnUse" cx="170" cy="70" r="198">
+      <stop offset="0" stop-color="#ffec9c"/>
+      <stop offset=".3" stop-color="#ffd43f"/>
+      <stop offset=".64" stop-color="#f0ac12"/>
+      <stop offset="1" stop-color="#a86a00"/>
+    </radialGradient>
+  </defs>
+  <path fill="#817a70" d="M8,128 L42,46 L124,12.1 L124,243.9 L42,210 Z"/>
+  <path fill="#5c564e" d="M42,210 L124,188 L124,243.9 Z"/>
+  <path fill="#69635a" d="M8,128 L42,106 L42,210 Z"/>
+  <path fill="#767066" d="M42,106 L124,188 L42,210 Z"/>
+  <path fill="#857e74" d="M8,128 L42,106 L42,46 Z"/>
+  <path fill="#999288" d="M42,106 L124,96.9 L124,188 Z"/>
+  <path fill="#ada69b" d="M42,106 L124,24.1 L42,46 Z"/>
+  <path fill="#c4beb4" d="M42,46 L124,24.1 L124,12.1 Z"/>
+  <path fill="#dad5cc" d="M42,106 L124,96.9 L124,24.1 Z"/>
+  <path fill="url(#smooth)" d="M132,8 A120,120 0 0 1 132,248 Z"/>
+</svg>
