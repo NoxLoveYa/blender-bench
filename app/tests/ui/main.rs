@@ -3,6 +3,8 @@
 mod bench_on_disk;
 mod live;
 mod pictures;
+mod rank;
+mod rank_pictures;
 mod reviews;
 mod screens;
 mod support;

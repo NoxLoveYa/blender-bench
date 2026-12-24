@@ -19,6 +19,8 @@ pub struct Bench {
     pub stopped: Mutex<Vec<String>>,
     /// The experiments that were read.
     pub read: Mutex<Vec<String>>,
+    /// Why nothing can be saved now; "" when it can.
+    pub refuses: Mutex<&'static str>,
 }
 
 impl Bench {
@@ -32,6 +34,7 @@ impl Bench {
             running: Mutex::default(),
             stopped: Mutex::default(),
             read: Mutex::default(),
+            refuses: Mutex::default(),
         })
     }
 
@@ -63,6 +66,22 @@ impl Bench {
         .unwrap();
         if running {
             self.running.lock().unwrap().push(id.into());
+        }
+    }
+
+    /// Two finished builds that wait for the blind ranking of the user.
+    pub fn add_blind(&self, id: &str) {
+        self.add(id, "Which one?", "", 100, false);
+        let file = self
+            .root
+            .join("experiments")
+            .join(id)
+            .join("experiment.json");
+        let json = fs::read_to_string(&file).unwrap();
+        let json = json.replacen('{', r#"{"human_first":true,"#, 1);
+        fs::write(&file, json).unwrap();
+        for run in ["opus-1", "opus-2"] {
+            self.write_outcome(id, run, r#"{"state":"done","seconds":60}"#);
         }
     }
 
@@ -135,7 +154,10 @@ impl Source for Bench {
         self.disk.judge(id)
     }
     fn save_judgement(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
-        self.disk.save_judgement(id, judgement)
+        match *self.refuses.lock().unwrap() {
+            "" => self.disk.save_judgement(id, judgement),
+            why => Err(why.into()),
+        }
     }
     fn submit_ranking(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
         self.disk.submit_ranking(id, judgement)

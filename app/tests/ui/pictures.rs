@@ -11,7 +11,7 @@ use slint::ComponentHandle as _;
 
 use crate::support::{NOW, Opened, open, open_with};
 
-fn save(opened: &Opened, name: &str) {
+pub fn save(opened: &Opened, name: &str) {
     opened.settle();
     let folder = env::var_os("BENCH_PICTURES").map_or_else(
         || PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pictures"),
