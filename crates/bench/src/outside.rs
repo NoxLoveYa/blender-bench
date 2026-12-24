@@ -7,7 +7,7 @@ use serde_json::Value;
 
 const MOST: usize = 20;
 
-/// Lower case, forward slashes, and Git Bash's `/c/` as `c:/`.
+/// Lower case, forward slashes, Git Bash's `/c/` as `c:/`, and `.` and `..` resolved.
 fn plain(path: &str) -> String {
     let mut plain = path.replace('\\', "/").to_lowercase();
     while plain.contains("//") {
@@ -17,7 +17,42 @@ fn plain(path: &str) -> String {
     if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_lowercase() && bytes[2] == b'/' {
         plain = format!("{}:{}", bytes[1] as char, &plain[2..]);
     }
-    plain.trim_end_matches(['/', '.', ':']).to_string()
+    let mut parts: Vec<&str> = Vec::new();
+    for part in plain.split('/') {
+        match part {
+            "." => {}
+            // The drive or the `~` stays.
+            ".." if parts.len() > 1 => drop(parts.pop()),
+            _ => parts.push(part),
+        }
+    }
+    parts
+        .join("/")
+        .trim_end_matches(['/', '.', ':'])
+        .to_string()
+}
+
+/// The relative paths in a text that climb two folders or more above the work folder, where other builds are. One
+/// folder up is the build's private parent, which holds nothing else.
+fn climbs(text: &str, whole: bool) -> impl Iterator<Item = &str> {
+    let ends = move |c: char| {
+        c == '\n' || c == '\r' || !whole && (c.is_whitespace() || "\"'`;,|<>()[]{}=&*?".contains(c))
+    };
+    text.split(ends).filter(|path| {
+        // Addresses are no paths, and paths with a drive are read as absolute ones.
+        if path.contains("://") || path.as_bytes().get(1) == Some(&b':') {
+            return false;
+        }
+        let mut depth = 0;
+        path.split(['/', '\\']).any(|part| {
+            match part {
+                "" | "." => {}
+                ".." => depth -= 1,
+                _ => depth += 1,
+            }
+            depth < -1
+        })
+    })
 }
 
 fn under(path: &str, folder: &str) -> bool {
@@ -107,6 +142,7 @@ pub fn scan(log: &str, work: &Path, temps: &[&Path], allowed: &[&Path]) -> Vec<S
         strings(&call["input"], "", &mut inputs);
         for (key, text) in inputs {
             let whole = matches!(key.as_str(), "file_path" | "path" | "notebook_path");
+            outside.extend(climbs(text, whole).map(|p| p.replace('\\', "/")));
             for path in paths(text, whole) {
                 let p = plain(&path);
                 // A path with spaces and no quotes is cut at its first space.
@@ -160,6 +196,25 @@ mod tests {
                 json!({"command": r"Get-Content C:\Temp\other.txt; dir C:\Windows\Fonts"}),
             ),
             r#"{"type":"user","message":{"content":"C:\\not\\a\\call"}}"#.to_string(),
+            // Inside the work folder, or no further than its private parent.
+            call(
+                "Bash",
+                json!({"command": "cd out && python ../make.py ..; ls a/../b ...; curl http://x.org/../../c"}),
+            ),
+            call(
+                "Read",
+                json!({"file_path": r"C:\Users\me\AppData\work\ab12\refs\..\a.png"}),
+            ),
+            // Further up.
+            call(
+                "Bash",
+                json!({"command": r"ls ../..; type refs\..\..\..\x.txt"}),
+            ),
+            call("Glob", json!({"pattern": "../../*/out"})),
+            call(
+                "Read",
+                json!({"file_path": r"C:\Users\me\AppData\work\ab12\..\..\cd34\a.py"}),
+            ),
         ]
         .join("\n");
         let found = scan(
@@ -171,9 +226,13 @@ mod tests {
         assert_eq!(
             found,
             [
+                "../..",
+                "../../",
                 "c:/temp/other.txt",
+                "c:/users/me/appdata/cd34/a.py",
                 "c:/users/me/my files/secret.txt",
-                "d:/other/notes.md"
+                "d:/other/notes.md",
+                "refs/../../../x.txt"
             ]
         );
     }

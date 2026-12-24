@@ -27,8 +27,9 @@ fewer), in `refs/<file>-frames/` when the experiment is made. A build gets the f
 
 ## A build
 
-- `claude -p` in an empty folder with a random name under `%LOCALAPPDATA%\blender-bench\work`, moved into the run when it
-  ends. The folder's name and content never tell the version or that other runs exist.
+- `claude -p` in an empty folder `%LOCALAPPDATA%\blender-bench\work\<random>\<random>`, moved into the run when it ends.
+  The names and content never tell the version or that other runs exist, and `..` holds only the build's own folder.
+  The parent goes with it, also after a crash.
 - It holds the prompt's references in `refs/` and the skills in `.claude/skills/`. The prompt comes on stdin: the case's
   `prompt.md` and a footer that depends on the case only. The agent prompt is `agent.md` without its frontmatter, given
   with `--append-system-prompt-file`.
@@ -53,7 +54,9 @@ The last `result` line of `log.jsonl` says it (`result.rs`).
   other build starts. A stop by the user also goes back to `Waiting`.
 
 `outside` lists absolute paths in the tool calls that are not in the work folder, Blender's folder, Windows, or a temp
-file of the run. It does not see relative paths or what a script computes.
+file of the run, after `..` is resolved. It also lists relative paths that climb two folders or more (`../..`), read as
+if from the work folder; one folder up is the private parent. It does not see what a script computes, or where a `cd`
+went.
 
 ## Pictures
 

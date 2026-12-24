@@ -26,10 +26,16 @@ fn work_root() -> PathBuf {
         .join("work")
 }
 
-/// Removes a work folder, and nothing that is not one.
+/// Random names: they tell nothing of the version or of other runs.
+fn random_name() -> String {
+    format!("{:016x}", RandomState::new().build_hasher().finish())
+}
+
+/// Removes a work folder and its private parent, and nothing that is not one.
 pub fn remove_work(folder: &Path) {
-    if folder.parent() == Some(&work_root()) {
-        let _ = fs::remove_dir_all(folder);
+    let root = work_root();
+    if let Some(parent) = folder.parent().filter(|p| p.parent() == Some(&root)) {
+        let _ = fs::remove_dir_all(parent);
     }
 }
 
@@ -39,14 +45,14 @@ pub fn build(work: &Work, run: &Run) {
         started: Some(now()),
         ..Outcome::default()
     };
-    // A random name: it tells nothing of the version or of other runs.
-    let name = RandomState::new().build_hasher().finish();
-    let folder = work_root().join(format!("{name:016x}"));
+    // A parent of its own: `..` shows the build no other build.
+    let folder = work_root().join(random_name()).join(random_name());
     work.save(run, &outcome);
     let mut verdict = attempt(work, run, &folder, &mut outcome).unwrap_or_else(Verdict::Halt);
     // Files that did not get into the run would look like files the model did not write.
-    if let Err(e) = keep(&folder, &run.dir) {
-        verdict = Verdict::Halt(e);
+    match keep(&folder, &run.dir) {
+        Ok(()) => remove_work(&folder),
+        Err(e) => verdict = Verdict::Halt(e),
     }
     match verdict {
         Verdict::Completed => match check_files(&run.dir.join("out")) {
