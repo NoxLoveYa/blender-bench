@@ -82,6 +82,14 @@ pub fn note(run: &Path) -> Result<Option<Note>> {
     })
 }
 
+/// Whether the note is anything but the word that nothing is owed. Looked at once, as the window asks while it draws.
+pub fn may_owe(run: &Path) -> bool {
+    match fs::read(run.join(NOTE)) {
+        Ok(text) => parse(&String::from_utf8_lossy(&text)).is_none_or(|note| !note.spent_nothing()),
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
+}
+
 pub fn write_note(run: &Path, id: &str, used: f64) -> Result<()> {
     write_text(&run.join(NOTE), &format!("{id}\n{used}\n"))
 }

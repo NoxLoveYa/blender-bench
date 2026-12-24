@@ -316,10 +316,7 @@ pub fn start(
 pub fn may_give_up(run: &Run) -> bool {
     // A cut one too: going on with it can fail for ever. A missing `outcome.json` is damage, not a cut session.
     // With a damaged note too: building it again is the way out of one.
-    let cut = || {
-        run.dir.join("outcome.json").is_file()
-            && session::note(&run.dir).map_or(true, |note| note.is_some_and(|n| !n.spent_nothing()))
-    };
+    let cut = || run.dir.join("outcome.json").is_file() && session::may_owe(&run.dir);
     run.outcome.state == State::Waiting && (run.outcome.lost || cut())
 }
 
