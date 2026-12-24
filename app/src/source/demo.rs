@@ -121,6 +121,7 @@ fn done(seconds: f64, cost_usd: f64, triangles: u32) -> Outcome {
     };
     Outcome {
         checks: Some(checks),
+        cached: Some(0.84),
         ..ended(State::Done, "", seconds, cost_usd)
     }
 }

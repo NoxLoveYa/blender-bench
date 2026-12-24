@@ -144,8 +144,17 @@ pub fn not_open(damaged: Option<&Damaged>) -> String {
 /// The reason of a run that waits because the whole PC builds enough already.
 const FREE_PLACE: &str = "Waits for a free place";
 
+/// The reason of a run that lets another one of its version fill the prompt cache first.
+const SAME_VERSION: &str = "Waits for the first answer of another build of its version";
+
 fn waits_for_place(outcome: &Outcome) -> bool {
     outcome.state == State::Waiting && outcome.reason.trim_end_matches('.') == FREE_PLACE
+}
+
+/// It has no trouble: it goes on by itself.
+fn waits_its_turn(outcome: &Outcome) -> bool {
+    waits_for_place(outcome)
+        || outcome.state == State::Waiting && outcome.reason.trim_end_matches('.') == SAME_VERSION
 }
 
 /// The programs that halted, each with its first reason: the builds of the other one go on.
@@ -184,7 +193,7 @@ pub fn run_line(experiment: &Experiment, run: &Run, running: bool) -> String {
             "Cut off. It cannot go on where it was.".into()
         };
     }
-    if of.state == State::Waiting && (of.reason.is_empty() || waits_for_place(of)) {
+    if of.state == State::Waiting && (of.reason.is_empty() || waits_its_turn(of)) {
         let version = experiment.versions.iter().find(|v| v.id == run.version);
         let program = version
             .and_then(|v| Provider::of(&v.model))
@@ -267,8 +276,7 @@ pub fn benchmark_line(experiment: &Experiment, running: bool) -> String {
         .runs
         .iter()
         .map(|r| &r.outcome)
-        // One that waited for a place has no trouble.
-        .filter(|o| o.state == State::Waiting && !waits_for_place(o) && !o.lost);
+        .filter(|o| o.state == State::Waiting && !waits_its_turn(o) && !o.lost);
     match waits.map(|o| o.reason.as_str()).find(|r| !r.is_empty()) {
         Some(reason) => format!("{line}. {}", sentence(reason)),
         None => line,
@@ -863,6 +871,12 @@ pub fn details(experiment: &Experiment, run: &Run, running: bool) -> String {
         } else {
             format!("{turns}. The cost is unknown.")
         });
+        if let Some(cached) = of.cached {
+            lines.push(format!(
+                "{:.0}% of what it read came from the cache, which costs less.",
+                cached * 100.0
+            ));
+        }
     }
     if let Some(checks) = &of.checks {
         lines.push(format!(
@@ -982,6 +996,9 @@ mod tests {
             "By blender-agent, 0 of 1 done"
         );
         assert_eq!(outcome(&same.runs[0].outcome), "Waits for a free place");
+        let mut behind = running("Wooden crate", "");
+        behind.runs[0].outcome.reason = SAME_VERSION.into();
+        assert_eq!(benchmark_line(&behind, false), "0 of 1 done");
     }
 
     #[test]
