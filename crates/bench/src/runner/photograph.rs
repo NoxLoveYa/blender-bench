@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::Work;
 use crate::files::{at, read_json};
 use crate::process::{Ended, Tree};
-use crate::{Checks, Outcome, Result, Run, State, claude, places};
+use crate::{Checks, Outcome, Result, Run, State, agent, places};
 
 /// The exit code of the script for a file that the model got wrong.
 const BROKEN: i32 = 3;
@@ -48,7 +48,7 @@ fn attempt(work: &Work, run: &Run, outcome: &mut Outcome) -> Result<()> {
     let log = File::create(&log_file).map_err(at(&log_file))?;
     let errors = log.try_clone().map_err(at(&log_file))?;
     let out = run.dir.join("out");
-    let mut command = Command::new(claude::blender());
+    let mut command = Command::new(agent::blender());
     command
         .args([
             "-b",

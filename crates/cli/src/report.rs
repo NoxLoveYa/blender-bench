@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bench::{
-    Case, Experiment, Review, ReviewState, Reviewer, Run, Score, Skills, State, Version, figures,
+    Case, Experiment, Provider, Review, ReviewState, Reviewer, Run, Score, Skills, State, Version,
+    figures,
 };
 use serde_json::{Map, Value, json};
 
@@ -64,6 +65,30 @@ pub fn state_name(state: State) -> &'static str {
 
 pub fn reviewer(reviewer: &Reviewer) -> Value {
     json!({ "model": reviewer.model, "effort": reviewer.effort })
+}
+
+/// What a benchmark takes from the owner's accounts: builds and review sessions, per account that gets any.
+pub fn spends(
+    versions: &[Version],
+    builds_per_version: u32,
+    reviewer: Option<&Reviewer>,
+) -> Vec<Value> {
+    [Provider::Claude, Provider::OpenAi]
+        .into_iter()
+        .filter_map(|provider| {
+            let of = |model: &str| Provider::of(model) == Some(provider);
+            let builds =
+                versions.iter().filter(|v| of(&v.model)).count() as u32 * builds_per_version;
+            let sessions = if reviewer.is_some_and(|r| of(&r.model)) {
+                bench::PASSES
+            } else {
+                0
+            };
+            (builds + sessions > 0).then(|| {
+                json!({ "account": provider.account(), "builds": builds, "review_sessions": sessions })
+            })
+        })
+        .collect()
 }
 
 /// Said when the reviewer may favour its own work.

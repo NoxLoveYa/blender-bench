@@ -1,5 +1,5 @@
-//! `bbench` and its background processes, as agents use them. This program is also the stand-in for Claude and for
-//! Blender, so no model and no Blender runs. Each test has its own store and its own places of the "PC".
+//! `bbench` and its background processes, as agents use them. This program is also the stand-in for Claude Code, for
+//! Codex and for Blender, so no model and no Blender runs. Each test has its own store and its own places of the "PC".
 //!
 //! The stand-in's build waits while `<stub>/hold` is there, so that no test depends on timing.
 
@@ -22,6 +22,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("-p") => stand_in_claude(&args),
+        Some("exec") => stand_in_codex(&args),
         Some("-b") => stand_in_blender(&args),
         Some("--shell") => stand_in_shell(&args[1..]),
         Some("--linger") => linger(Path::new(&args[1])),
@@ -31,7 +32,15 @@ fn main() {
 }
 
 fn run_tests(filter: Option<&String>) {
-    let tests: [(&str, fn()); 7] = [
+    let tests: [(&str, fn()); 9] = [
+        (
+            "a_mixed_benchmark_runs_each_model_in_its_own_program",
+            a_mixed_benchmark_runs_each_model_in_its_own_program,
+        ),
+        (
+            "a_usage_limit_of_one_account_does_not_hold_back_the_other",
+            a_usage_limit_of_one_account_does_not_hold_back_the_other,
+        ),
         (
             "the_owner_ranks_blind_and_agents_read_it_after",
             the_owner_ranks_blind_and_agents_read_it_after,
@@ -132,6 +141,14 @@ fn stand_in_claude(args: &[String]) {
         );
         return;
     }
+    deliver(&stub);
+    println!(
+        r#"{{"type":"result","subtype":"success","is_error":false,"duration_api_ms":1000,"total_cost_usd":0.5,"num_turns":3}}"#
+    );
+}
+
+/// What a build leaves in its folder, once it may go on.
+fn deliver(stub: &Path) {
     counted("build", || {
         wait_until("release", || !stub.join("hold").exists());
         let names: Vec<String> = std::env::vars_os()
@@ -142,9 +159,33 @@ fn stand_in_claude(args: &[String]) {
         fs::write("out/model.blend", "BLENDER stand-in").unwrap();
         fs::write("out/model.glb", "glTF stand-in").unwrap();
     });
+}
+
+/// The end of a Codex session: 100,000 input and 10,000 output tokens.
+const CODEX_END: &str = r#"{"type":"turn.completed","usage":{"input_tokens":100000,"cached_input_tokens":0,"output_tokens":10000,"reasoning_output_tokens":4000}}"#;
+
+/// `codex exec`: the model `gpt-limit` hits its usage limit, all others deliver. A build keeps its arguments and the
+/// frozen skill it found.
+fn stand_in_codex(args: &[String]) {
+    let stub = PathBuf::from(std::env::var_os("BENCH_STUB_DIR").unwrap());
+    if args.iter().any(|a| a == "--output-schema") {
+        let schema = fs::read_to_string("schema.json").unwrap();
+        return stand_in_reviewer(args, &schema, &stub);
+    }
+    if args.iter().any(|a| a == "gpt-limit") {
+        println!(
+            r#"{{"type":"turn.failed","error":{{"message":"You've hit your usage limit."}}}}"#
+        );
+        return;
+    }
+    fs::write("args.txt", args.join("\n")).unwrap();
+    let skill = fs::read_to_string(".agents/skills/hub/SKILL.md").unwrap_or_default();
+    fs::write("skill.txt", skill).unwrap();
+    deliver(&stub);
     println!(
-        r#"{{"type":"result","subtype":"success","is_error":false,"duration_api_ms":1000,"total_cost_usd":0.5,"num_turns":3}}"#
+        r#"{{"type":"item.completed","item":{{"id":"0","type":"command_execution","command":"ls","exit_code":0}}}}"#
     );
+    println!("{CODEX_END}");
 }
 
 fn copy_folder(from: &Path, to: &Path) {
@@ -198,9 +239,16 @@ fn stand_in_reviewer(args: &[String], schema: &str, stub: &Path) {
             })
             .collect()
     };
-    let line = serde_json::json!({ "type": "result", "subtype": "success", "is_error": false,
-        "total_cost_usd": 0.25, "structured_output": { "results": results } });
-    println!("{line}");
+    let answer = serde_json::json!({ "results": results });
+    if args[0] == "exec" {
+        let message = serde_json::json!({ "type": "item.completed",
+            "item": { "id": "0", "type": "agent_message", "text": answer.to_string() } });
+        println!("{message}\n{CODEX_END}");
+    } else {
+        let line = serde_json::json!({ "type": "result", "subtype": "success", "is_error": false,
+            "total_cost_usd": 0.25, "structured_output": answer });
+        println!("{line}");
+    }
 }
 
 /// The red of the pictures of a run, so that a test can tell them apart.
@@ -357,6 +405,8 @@ impl Bench {
             .env("BENCH_STATE_DIR", self.root.join("state"))
             .env("BENCH_STUB_DIR", self.stub())
             .env("BENCH_CLAUDE", &me)
+            .env("BENCH_CODEX", &me)
+            .env("BENCH_SKILLS_REPO", self.root.join("skills-repo"))
             .env("BLENDER_EXE", &me)
             // What an agent's shell carries, and no build may get.
             .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
@@ -499,6 +549,18 @@ fn bad_arguments_are_errors_and_change_nothing() {
         .iter()
         .map(|a| a.to_string())
         .collect(),
+        [
+            "version", "add", "x", "--title", "t", "--model", "opus", "--effort", "low",
+            "--skills", "none",
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .collect(),
+        start
+            .iter()
+            .chain(&["--reviewer", "o3"])
+            .map(|a| a.to_string())
+            .collect(),
     ];
     for args in &wrong {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -768,7 +830,7 @@ fn wait_says_time_up_finished_or_stands_still() {
         (3, &"stands-still".into()),
         "{said}"
     );
-    assert_eq!(said["reason"], "You've hit your limit");
+    assert_eq!(said["reason"], "Claude Code: You've hit your limit");
     assert_eq!(said["counts"]["waiting"], 2);
 }
 
@@ -883,7 +945,7 @@ fn a_review_is_blind_and_goes_on_after_a_halt() {
         (3, &"stands-still".into()),
         "{said}"
     );
-    assert_eq!(said["reason"], "You've hit your limit");
+    assert_eq!(said["reason"], "Claude Code: You've hit your limit");
     assert_eq!(said["reviews"][0]["passes"], 1, "{said}");
     assert_eq!(said["reviews"][0]["state"], "waiting");
     assert_eq!(bench.run(&["ranking", &id]).0, 1);
@@ -991,6 +1053,231 @@ fn a_review_is_blind_and_goes_on_after_a_halt() {
     );
 }
 
+/// The pictures a prompt lists, in its order.
+fn listed(prompt: &str) -> Vec<String> {
+    prompt
+        .lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .map(|line| line.split(':').next().unwrap_or_default().to_string())
+        .filter(|path| path.ends_with(".jpg"))
+        .collect()
+}
+
+fn a_mixed_benchmark_runs_each_model_in_its_own_program() {
+    let bench = Bench::new("mixed");
+    let skill = bench.root.join("skills-repo/skills/hub");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "The frozen hub.").unwrap();
+    fs::create_dir_all(bench.root.join("skills-repo/agents")).unwrap();
+    fs::write(
+        bench.root.join("skills-repo/agents/blender.md"),
+        "---\nmode: all\n---\nYou build in Blender.",
+    )
+    .unwrap();
+    // A comma would split the name on Codex's command line.
+    picture(&bench.root.join("cases/box/refs/lid,top.png"), 9);
+    for (id, model, title, skills) in [
+        ("zebra", "gpt-6.3-astra", "Quokka", "working-copy"),
+        ("kaput", "gpt-9", "Kaput", "none"),
+    ] {
+        bench.ok(&[
+            "version", "add", id, "--title", title, "--model", model, "--effort", "high",
+            "--skills", skills,
+        ]);
+    }
+
+    let models = bench.ok(&["models"]);
+    assert_eq!(models["models"][4]["id"], "gpt-6.3-astra", "{models}");
+    assert_eq!(models["models"][4]["provider"], "Codex");
+    assert_eq!(models["models"][4]["efforts"][4], "max");
+    let reviewers = bench.ok(&["reviewers"]);
+    assert_eq!(reviewers["reviewers"].as_array().unwrap().len(), 8);
+    assert_eq!(reviewers["reviewers"][0]["default"], true);
+
+    let asked = [
+        "--case",
+        "box",
+        "--versions",
+        "zebra,a,kaput",
+        "--builds",
+        "1",
+        "--reviewer",
+        "gpt-6.2-sol:low",
+    ];
+    let plan = bench.ok(&[&["plan"][..], &asked].concat());
+    assert_eq!(
+        plan["spends"],
+        serde_json::json!([
+            { "account": "Claude allowance", "builds": 1, "review_sessions": 0 },
+            { "account": "ChatGPT plan", "builds": 2, "review_sessions": 3 },
+        ])
+    );
+    let started = bench.ok(&[&["start", "--by", "test"][..], &asked].concat());
+    let id = started["id"].as_str().unwrap().to_string();
+    let (code, said) = bench.run(&["wait", &id]);
+    assert_eq!((code, &said["result"]), (0, &"finished".into()), "{said}");
+
+    let shown = bench.ok(&["show", &id]);
+    let run = |name: &str| {
+        let runs = shown["runs"].as_array().unwrap();
+        runs.iter().find(|r| r["id"] == name).unwrap().clone()
+    };
+    // At the list price of its tokens; none for a model without one, which is not free.
+    let cost = run("zebra-1")["cost_usd"].as_f64().unwrap();
+    assert!((cost - 1.2).abs() < 1e-9, "{cost}");
+    assert_eq!(run("a-1")["cost_usd"], 0.5);
+    assert_eq!(run("kaput-1")["cost_usd"], Value::Null);
+
+    // The frozen skill and agent prompt, the isolating options, and nothing of them kept with the scripts.
+    let work = Path::new(run("zebra-1")["dir"].as_str().unwrap()).join("work");
+    let text = |name: &str| fs::read_to_string(work.join(name)).unwrap();
+    assert_eq!(text("skill.txt"), "The frozen hub.");
+    assert!(!work.join(".agents").exists());
+    let args = format!("\n{}\n", text("args.txt"));
+    for option in [
+        "exec\n--json\n--model\ngpt-6.3-astra\n--effort\nhigh",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--strict-config",
+        "--web-search\ndisabled",
+        "--no-subagents",
+        "--no-read-memories",
+        "-c\nproject_doc_max_bytes=0",
+        "-c\nproject_root_markers=[]",
+        "-c\nskills.bundled.enabled=false",
+        "-c\nagents.enabled=false",
+        "--disable\napps",
+        "--disable\nplugins",
+        "--disable\nhooks",
+        "--disable\nmemories",
+        "--disable\nimage_generation",
+        "--disable\nbrowser_use",
+        "--disable\ncomputer_use",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "-c\ndeveloper_instructions=\"You build in Blender.\"",
+    ] {
+        assert!(args.contains(&format!("\n{option}\n")), "{option}: {args}");
+    }
+    assert!(!args.contains("shell_tool"), "{args}");
+
+    let review = &shown["reviews"][0];
+    assert_eq!(review["state"], "done", "{review}");
+    let cost = review["cost_usd"].as_f64().unwrap();
+    assert!((cost - 0.9).abs() < 1e-9, "{cost}");
+    let scores = review["scores"].as_array().unwrap();
+    assert_eq!(scores.len(), 3, "{review}");
+    for score in scores {
+        let run = score["run"].as_str().unwrap();
+        let expected = f64::from(shade(run)) / 2.55;
+        let quality = score["quality"].as_f64().unwrap();
+        assert!(
+            (quality - expected).abs() < 2.0,
+            "{run}: {quality}, not {expected}"
+        );
+    }
+
+    // Blind: no shell and no way to open a file, the pictures attached as listed, and nothing names a version.
+    for n in 1..=3 {
+        let prompt = fs::read_to_string(bench.stub().join(format!("prompt-{n}"))).unwrap();
+        let args = fs::read_to_string(bench.stub().join(format!("args-{n}"))).unwrap();
+        for option in [
+            "--sandbox\nread-only",
+            "--disable\nshell_tool",
+            "--disable\nunified_exec",
+            "--disable\nview_image",
+            "--output-schema\nschema.json",
+        ] {
+            assert!(args.contains(option), "{option}: {args}");
+        }
+        assert!(!args.contains("bypass"), "{args}");
+        let attached: Vec<&str> = args
+            .lines()
+            .filter_map(|a| a.strip_prefix("--image="))
+            .collect();
+        assert_eq!(attached, listed(&prompt), "{prompt}");
+        assert!(attached.contains(&"refs/lid_top.jpg"), "{args}");
+        assert!(
+            prompt.contains("attached") && !prompt.contains("Read tool"),
+            "{prompt}"
+        );
+        let mut got = Vec::new();
+        let blind = bench.stub().join(format!("blind-{n}"));
+        files(&blind, &blind, &mut got);
+        assert_eq!(got.len(), attached.len() + 1, "the pictures and the schema");
+        got.push(("prompt".into(), prompt.into_bytes()));
+        got.push(("args".into(), args.into_bytes()));
+        for (name, bytes) in got {
+            let text = format!("{name}\n{}", String::from_utf8_lossy(&bytes)).to_lowercase();
+            for word in [
+                "zebra",
+                "quokka",
+                "kaput",
+                "astra",
+                "gpt-9",
+                "claude",
+                "experiments",
+                "shots",
+            ] {
+                assert!(!text.contains(word), "{name} holds \"{word}\"");
+            }
+        }
+    }
+}
+
+fn a_usage_limit_of_one_account_does_not_hold_back_the_other() {
+    let bench = Bench::new("limits");
+    bench.ok(&[
+        "version",
+        "add",
+        "spent",
+        "--title",
+        "t",
+        "--model",
+        "gpt-limit",
+        "--effort",
+        "low",
+        "--skills",
+        "none",
+    ]);
+    // One at a time: spent-1, a-1, spent-2, a-2.
+    let started = bench.ok(&[
+        "start",
+        "--by",
+        "test",
+        "--case",
+        "box",
+        "--versions",
+        "spent,a",
+        "--builds",
+        "2",
+        "--parallel",
+        "1",
+    ]);
+    let id = started["id"].as_str().unwrap();
+    let (code, said) = bench.run(&["wait", id]);
+    assert_eq!(
+        (code, &said["result"]),
+        (3, &"stands-still".into()),
+        "{said}"
+    );
+    assert_eq!(said["reason"], "Codex: You've hit your usage limit.");
+    let states = bench.states(id);
+    let of = |state: &str, reason: &str| (state.to_string(), reason.to_string());
+    // By version, then number: the two of `spent` wait, the second untried, and both of `a` are done.
+    let mut sorted = states.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        [
+            of("done", ""),
+            of("done", ""),
+            of("waiting", ""),
+            of("waiting", "Codex: You've hit your usage limit."),
+        ],
+        "{states:?}"
+    );
+}
 /// The test writes the ranking and notes through the store, as the owner's window does.
 fn the_owner_ranks_blind_and_agents_read_it_after() {
     let bench = Bench::new("owner");

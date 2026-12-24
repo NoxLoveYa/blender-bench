@@ -10,12 +10,16 @@ use std::time::{Duration, Instant};
 
 use super::Work;
 use super::build::{self, WORK_NOTE};
+use crate::agent::{self, ReviewInput};
 use crate::figures::Counts;
 use crate::files::{at, read_json, write_json};
 use crate::freeze::now;
 use crate::process::{Ended, Tree};
-use crate::result::{self, ResultLine, Verdict};
-use crate::{Experiment, PASSES, Result, Review, ReviewState, Run, State, claude, places, reviews};
+use crate::providers::provider_of;
+use crate::result::Verdict;
+use crate::{
+    Experiment, PASSES, Provider, Result, Review, ReviewState, Run, State, places, reviews,
+};
 
 /// The longest one session may take.
 const LIMIT: Duration = Duration::from_secs(30 * 60);
@@ -196,15 +200,20 @@ fn ask(
     fs::create_dir_all(blind).map_err(|e| halt(at(blind)(e)))?;
     let note = folder.join(WORK_NOTE);
     fs::write(&note, blind.to_string_lossy().as_bytes()).map_err(|e| halt(at(&note)(e)))?;
-    let filled = blind::fill(blind, experiment, runs).map_err(halt)?;
+    let provider = provider_of(&review.reviewer.model).map_err(halt)?;
+    let attached = provider == Provider::OpenAi;
+    let filled = blind::fill(blind, experiment, runs, attached).map_err(halt)?;
 
     let prompt_file = folder.join(format!("{name}.prompt.md"));
     let log_file = folder.join(format!("{name}.log.jsonl"));
     let error_file = folder.join(format!("{name}.stderr.log"));
     fs::write(&prompt_file, &filled.prompt).map_err(|e| halt(at(&prompt_file)(e)))?;
-    let mut command =
-        claude::review_command(&review.reviewer, blind, &answer::schema(&filled.labels))
-            .map_err(halt)?;
+    let schema = answer::schema(&filled.labels);
+    let input = ReviewInput {
+        schema: &schema,
+        pictures: &filled.pictures,
+    };
+    let mut command = agent::review_command(&review.reviewer, blind, &input).map_err(halt)?;
     let open = |e| halt(at(folder)(e));
     command
         .stdin(Stdio::from(File::open(&prompt_file).map_err(open)?))
@@ -212,23 +221,29 @@ fn ask(
         .stderr(Stdio::from(File::create(&error_file).map_err(open)?));
 
     let start = Instant::now();
+    let program = provider.program();
     let ended = Tree::spawn(&mut command)
-        .map_err(|e| halt(format!("Claude Code did not start: {e}")))?
+        .map_err(|e| halt(format!("{program} did not start: {e}")))?
         .wait(LIMIT, &work.stop)
-        .map_err(|e| halt(format!("Claude Code: {e}")))?;
+        .map_err(|e| halt(format!("{program}: {e}")))?;
     review.seconds += start.elapsed().as_secs_f64();
-    let line = result::last(&build::read_lossy(&log_file));
-    review.cost_usd += line.as_ref().map_or(0.0, |l| l.total_cost_usd);
+    let ending = agent::ending(
+        &review.reviewer.model,
+        &build::read_lossy(&log_file),
+        &build::read_lossy(&error_file),
+    )
+    .map_err(halt)?;
+    review.cost_usd += ending.cost_usd;
     match ended {
         Ended::Stopped => return Err(halt("Stopped".into())),
         Ended::TimedOut => return Err(halt("Out of time".into())),
         Ended::Exit(_) => {}
     }
-    match result::judge(line.as_ref(), &build::read_lossy(&error_file)) {
+    match ending.verdict {
         Verdict::Completed => {}
         Verdict::Failed(reason) => return Err(Trouble::Bad(reason)),
         Verdict::Halt(reason) => return Err(halt(reason)),
     }
-    let answer = line.and_then(ResultLine::answer).unwrap_or_default();
+    let answer = ending.answer.unwrap_or_default();
     answer::parse(&answer, &filled.labels).map_err(Trouble::Bad)
 }

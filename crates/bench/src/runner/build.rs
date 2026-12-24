@@ -1,4 +1,4 @@
-//! One build: a fresh work folder, Claude Code in it, and what is left of it into the run.
+//! One build: a fresh work folder, the coding agent of the version's model in it, and what is left of it into the run.
 
 use std::env;
 use std::fs::{self, File};
@@ -13,8 +13,9 @@ use super::Work;
 use crate::files::{at, copy_dir, entries, move_dir};
 use crate::freeze::{frames_dir, is_video, now};
 use crate::process::{Ended, Tree};
-use crate::result::{self, Verdict};
-use crate::{Outcome, Result, Run, State, Version, claude, outside, places, prompt};
+use crate::providers::provider_of;
+use crate::result::Verdict;
+use crate::{Outcome, Provider, Result, Run, State, Version, agent, outside, places, prompt};
 
 /// The file in a run that says where its work folder is.
 pub const WORK_NOTE: &str = "work.txt";
@@ -45,7 +46,8 @@ pub fn remove_work(folder: &Path) {
 }
 
 pub fn build(work: &Work, run: &Run) {
-    let halted = || work.halted.load(Ordering::SeqCst);
+    let halt = work.halted(work.provider(run));
+    let halted = || halt.load(Ordering::SeqCst);
     // Its clock starts only once it has a place.
     let waits = |reason: &str| {
         work.save(
@@ -60,7 +62,7 @@ pub fn build(work: &Work, run: &Run) {
         Ok(Some(place)) => place,
         Ok(None) => return,
         Err(reason) => {
-            work.halted.store(true, Ordering::SeqCst);
+            halt.store(true, Ordering::SeqCst);
             return work.save(
                 run,
                 &Outcome {
@@ -92,7 +94,7 @@ pub fn build(work: &Work, run: &Run) {
         Verdict::Halt(reason) => {
             // A stop by the user is no reason to hold back other builds; `stop` does that.
             if !work.stopped() {
-                work.halted.store(true, Ordering::SeqCst);
+                halt.store(true, Ordering::SeqCst);
             }
             outcome = Outcome {
                 reason,
@@ -103,7 +105,7 @@ pub fn build(work: &Work, run: &Run) {
     work.save(run, &outcome);
 }
 
-/// Sets the work folder up and runs Claude in it. An error is the app's fault, never the model's.
+/// Sets the work folder up and runs the agent in it. An error is the app's fault, never the model's.
 fn attempt(work: &Work, run: &Run, folder: &Path, outcome: &mut Outcome) -> Result<Verdict> {
     clear(&run.dir)?;
     let experiment = &work.experiment;
@@ -115,14 +117,15 @@ fn attempt(work: &Work, run: &Run, folder: &Path, outcome: &mut Outcome) -> Resu
     fs::create_dir_all(folder).map_err(at(folder))?;
     fs::write(run.dir.join(WORK_NOTE), folder.to_string_lossy().as_bytes())
         .map_err(at(&run.dir))?;
-    let agent = fill(work, version, folder)?;
+    let provider = provider_of(&version.model)?;
+    let agent_prompt = fill(work, version, provider, folder)?;
 
     let prompt_file = run.dir.join("prompt.md");
-    let text = prompt::build(&experiment.case, &experiment.case_dir, &claude::blender())?;
+    let text = prompt::build(&experiment.case, &experiment.case_dir, &agent::blender())?;
     fs::write(&prompt_file, text).map_err(at(&prompt_file))?;
     let log_file = run.dir.join("log.jsonl");
     let error_file = run.dir.join("stderr.log");
-    let mut command = claude::command(version, folder, agent.as_deref())?;
+    let mut command = agent::build_command(version, folder, agent_prompt.as_deref())?;
     command
         .stdin(Stdio::from(
             File::open(&prompt_file).map_err(at(&prompt_file))?,
@@ -134,20 +137,19 @@ fn attempt(work: &Work, run: &Run, folder: &Path, outcome: &mut Outcome) -> Resu
 
     let start = Instant::now();
     let limit = Duration::from_secs(u64::from(experiment.case.minutes) * 60);
-    let tree = Tree::spawn(&mut command).map_err(|e| format!("Claude Code did not start: {e}"))?;
+    let program = provider.program();
+    let tree = Tree::spawn(&mut command).map_err(|e| format!("{program} did not start: {e}"))?;
     let ended = tree
         .wait(limit, &work.stop)
-        .map_err(|e| format!("Claude Code: {e}"))?;
+        .map_err(|e| format!("{program}: {e}"))?;
 
     outcome.seconds = start.elapsed().as_secs_f64();
     let log = read_lossy(&log_file);
-    let line = result::last(&log);
-    if let Some(line) = &line {
-        outcome.model_seconds = line.duration_api_ms / 1000.0;
-        outcome.cost_usd = line.total_cost_usd;
-        outcome.turns = line.num_turns;
-    }
-    let blender = claude::blender();
+    let ending = agent::ending(&version.model, &log, &read_lossy(&error_file))?;
+    outcome.model_seconds = ending.model_seconds;
+    outcome.cost_usd = ending.cost_usd;
+    outcome.turns = ending.turns;
+    let blender = agent::blender();
     let allowed: Vec<&Path> = blender.parent().into_iter().collect();
     // TEMP can be in its short 8.3 form; a log shows either.
     let short = env::temp_dir();
@@ -159,7 +161,7 @@ fn attempt(work: &Work, run: &Run, folder: &Path, outcome: &mut Outcome) -> Resu
     Ok(match ended {
         Ended::Stopped => Verdict::Halt("Stopped".into()),
         Ended::TimedOut => Verdict::Failed("Out of time".into()),
-        Ended::Exit(_) => result::judge(line.as_ref(), &read_lossy(&error_file)),
+        Ended::Exit(_) => ending.verdict,
     })
 }
 
@@ -180,8 +182,13 @@ fn clear(run: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The references and the skills; gives the file of the agent prompt, if the version has one.
-fn fill(work: &Work, version: &Version, folder: &Path) -> Result<Option<PathBuf>> {
+/// The references and the skills; gives the agent prompt, if the version has one.
+fn fill(
+    work: &Work,
+    version: &Version,
+    provider: Provider,
+    folder: &Path,
+) -> Result<Option<String>> {
     let case_refs = work.experiment.case_dir.join("refs");
     if case_refs.is_dir() {
         let refs = folder.join("refs");
@@ -198,19 +205,18 @@ fn fill(work: &Work, version: &Version, folder: &Path) -> Result<Option<PathBuf>
         .experiment_dir(&work.experiment.id)
         .join("versions")
         .join(&version.id);
-    let claude_dir = folder.join(".claude");
     if frozen.join("skills").is_dir() {
-        copy_dir(&frozen.join("skills"), &claude_dir.join("skills"))?;
+        copy_dir(
+            &frozen.join("skills"),
+            &folder.join(agent::skills_dir(provider)),
+        )?;
     }
-    let agent = frozen.join("agent.md");
-    if !agent.is_file() {
+    let file = frozen.join("agent.md");
+    if !file.is_file() {
         return Ok(None);
     }
-    let text = fs::read_to_string(&agent).map_err(at(&agent))?;
-    fs::create_dir_all(&claude_dir).map_err(at(&claude_dir))?;
-    let file = claude_dir.join("agent-prompt.md");
-    fs::write(&file, prompt::without_frontmatter(&text)).map_err(at(&file))?;
-    Ok(Some(file))
+    let text = fs::read_to_string(&file).map_err(at(&file))?;
+    Ok(Some(prompt::without_frontmatter(&text).into()))
 }
 
 /// `out/` of the work folder becomes `out/` of the run, and the rest (the scripts) `work/`.
@@ -219,7 +225,7 @@ fn keep(folder: &Path, run: &Path) -> Result<()> {
         return Ok(());
     }
     // Copies of frozen files.
-    for name in [".claude", "refs"] {
+    for name in [".claude", ".agents", "refs"] {
         let _ = fs::remove_dir_all(folder.join(name));
     }
     if folder.join("out").is_dir() {

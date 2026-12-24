@@ -15,6 +15,17 @@ use crate::letters::{letter, shuffled};
 use crate::{Experiment, Result, Run};
 
 const PROMPT: &str = include_str!("prompt.md");
+/// How the pictures reach a reviewer that opens files, and one that gets them attached and can open nothing:
+/// `{pictures}` and `{look}` of the prompt.
+const OPENED: [&str; 2] = [
+    "The paths are in your current folder. Open them with the Read tool.",
+    "Open EVERY picture listed above",
+];
+const ATTACHED: [&str; 2] = [
+    "They are attached to this message in the order of the lists below: the first attached picture is the first one \
+     listed, and so on, and each comes with its path. You cannot open files, and need not.",
+    "Look at EVERY attached picture",
+];
 /// JPEG, because all pictures of a pass go into one request: as PNG, a few results are over its size limit.
 // shortcut: one session sees all pictures; past about 40 results they may not fit, then score in groups.
 const QUALITY: u8 = 95;
@@ -27,6 +38,8 @@ pub struct Blind {
     /// Letter and run id, in the order of the letters.
     pub labels: Vec<(String, String)>,
     pub prompt: String,
+    /// The pictures the prompt lists, in its order, relative to the folder.
+    pub pictures: Vec<String>,
 }
 
 fn is_one_of(file: &Path, kinds: &[&str]) -> bool {
@@ -81,6 +94,7 @@ fn other_references(
     to: &Path,
     shown: &str,
     lines: &mut String,
+    pictures: &mut Vec<String>,
 ) -> Result<()> {
     let of_a_view = |file: &Path| {
         experiment
@@ -95,7 +109,8 @@ fn other_references(
         if file.is_dir() {
             let inner = format!("{shown}{name}/");
             let mut frames = String::new();
-            other_references(experiment, &file, &to.join(&name), &inner, &mut frames)?;
+            let to = to.join(&name);
+            other_references(experiment, &file, &to, &inner, &mut frames, pictures)?;
             if let Some(video) = name.strip_suffix("-frames") {
                 let _ = writeln!(
                     lines,
@@ -107,9 +122,11 @@ fn other_references(
             && !(is_video(&file) && frames_dir(&file).is_dir())
             && is_one_of(&file, &["png", "jpg", "jpeg", "webp", "gif"])
         {
+            // A comma would split the name where pictures are given on a command line.
             let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-            let written = put(&file, to, &stem)?;
+            let written = put(&file, to, &stem.replace(',', "_"))?;
             let _ = writeln!(lines, "- {shown}{written}");
+            pictures.push(format!("{shown}{written}"));
         }
     }
     Ok(())
@@ -119,12 +136,19 @@ fn angle(yaw: f32, pitch: f32) -> String {
     format!("yaw {yaw}, pitch {pitch}")
 }
 
-/// Fills `folder` for one pass over these runs, which all have pictures.
-pub fn fill(folder: &Path, experiment: &Experiment, runs: &[&Run]) -> Result<Blind> {
+/// Fills `folder` for one pass over these runs, which all have pictures. `attached`: the reviewer gets the pictures
+/// with the prompt and does not open them.
+pub fn fill(
+    folder: &Path,
+    experiment: &Experiment,
+    runs: &[&Run],
+    attached: bool,
+) -> Result<Blind> {
     let task = experiment.case_dir.join("prompt.md");
     let task = fs::read_to_string(&task).map_err(at(&task))?;
 
     let mut reference = String::new();
+    let mut pictures = Vec::new();
     for view in &experiment.case.views {
         if let Some(file) = &view.reference {
             let written = put(
@@ -132,6 +156,7 @@ pub fn fill(folder: &Path, experiment: &Experiment, runs: &[&Run]) -> Result<Bli
                 &folder.join("reference"),
                 &view.name,
             )?;
+            pictures.push(format!("reference/{written}"));
             let _ = writeln!(
                 reference,
                 "- reference/{written}: the view \"{}\" ({})",
@@ -147,6 +172,7 @@ pub fn fill(folder: &Path, experiment: &Experiment, runs: &[&Run]) -> Result<Bli
         &folder.join("refs"),
         "refs/",
         &mut reference,
+        &mut pictures,
     )?;
     if reference.is_empty() {
         reference = "There are no reference pictures: judge against the task's words.\n".into();
@@ -181,6 +207,7 @@ pub fn fill(folder: &Path, experiment: &Experiment, runs: &[&Run]) -> Result<Bli
         for view in &experiment.case.views {
             let from = shots.join(format!("{}.png", view.name));
             let written = put(&from, &target, &view.name)?;
+            pictures.push(format!("{letter}/{written}"));
             let _ = writeln!(
                 results,
                 "- {letter}/{written}: the view \"{}\" ({})",
@@ -191,6 +218,7 @@ pub fn fill(folder: &Path, experiment: &Experiment, runs: &[&Run]) -> Result<Bli
         for &yaw in &turns {
             let from = shots.join("turn").join(format!("{:02}.png", yaw / 10));
             let written = put(&from, &target, &format!("turn-{yaw}"))?;
+            pictures.push(format!("{letter}/{written}"));
             let _ = writeln!(
                 results,
                 "- {letter}/{written}: turned to {}, with no reference picture",
@@ -203,10 +231,17 @@ pub fn fill(folder: &Path, experiment: &Experiment, runs: &[&Run]) -> Result<Bli
 
     let letters: Vec<&str> = labels.iter().map(|(letter, _)| &**letter).collect();
     // The task goes in last, so that nothing in it is taken for a mark of the form.
+    let [how, look] = if attached { ATTACHED } else { OPENED };
     let prompt = PROMPT
+        .replace("{pictures}", how)
+        .replace("{look}", look)
         .replace("{reference}", reference.trim_end())
         .replace("{results}", &results)
         .replace("{labels}", &letters.join(", "))
         .replace("{task}", task.trim_end());
-    Ok(Blind { labels, prompt })
+    Ok(Blind {
+        labels,
+        prompt,
+        pictures,
+    })
 }

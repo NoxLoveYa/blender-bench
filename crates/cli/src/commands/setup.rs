@@ -120,6 +120,24 @@ pub fn add_version(args: Args) -> Result<Output> {
     ))
 }
 
+/// The models to offer for a version or a reviewer.
+pub fn models(args: Args) -> Result<Output> {
+    args.none()?;
+    let models: Vec<Value> = bench::MODELS
+        .iter()
+        .map(|model| {
+            json!({
+                "id": model.id,
+                "title": model.title,
+                "provider": model.provider.program(),
+                "account": model.provider.account(),
+                "efforts": bench::EFFORTS,
+            })
+        })
+        .collect();
+    Ok(Output::Json(json!({ "models": models })))
+}
+
 pub fn commits(args: Args) -> Result<Output> {
     args.none()?;
     let limit = args.number("limit")?.unwrap_or(20);

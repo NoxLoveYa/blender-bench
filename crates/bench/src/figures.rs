@@ -285,7 +285,11 @@ pub fn averages(experiment: &Experiment, version: &str) -> Averages {
         .collect();
     let seconds: Vec<_> = ended.iter().map(|o| o.seconds).collect();
     // 0 is unknown: it would make a version look cheaper.
-    let costs: Vec<_> = ended.iter().map(|o| o.cost_usd).filter(|&c| c > 0.0).collect();
+    let costs: Vec<_> = ended
+        .iter()
+        .map(|o| o.cost_usd)
+        .filter(|&c| c > 0.0)
+        .collect();
     let results = ended.iter().filter(|o| o.state == State::Done);
     let triangles: Vec<_> = results
         .filter_map(|o| o.checks.as_ref())

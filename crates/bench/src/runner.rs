@@ -16,7 +16,7 @@ use std::time::Duration;
 use crate::files::{at, write_json};
 use crate::places::Place;
 use crate::store::check_id;
-use crate::{Experiment, Outcome, Result, Run, Runner, State, Store, worker};
+use crate::{Experiment, Outcome, Provider, Result, Run, Runner, State, Store, worker};
 
 /// The name of every thread of a runner.
 pub const THREAD: &str = "bench-runner";
@@ -35,8 +35,8 @@ struct Work {
     experiment: Experiment,
     changed: Changed,
     stop: Arc<AtomicBool>,
-    /// No more builds start: something that is not the model's fault went wrong.
-    halted: AtomicBool,
+    /// Per provider: no more builds of its models start, after something that is not the model's fault.
+    halted: [AtomicBool; 2],
     queue: Mutex<VecDeque<Run>>,
 }
 
@@ -47,6 +47,31 @@ impl Work {
 
     fn queue(&self) -> MutexGuard<'_, VecDeque<Run>> {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn provider(&self, run: &Run) -> Provider {
+        let version = self
+            .experiment
+            .versions
+            .iter()
+            .find(|v| v.id == run.version);
+        // A version without one fails in its build, which says why.
+        version
+            .and_then(|v| Provider::of(&v.model))
+            .unwrap_or(Provider::Claude)
+    }
+
+    fn halted(&self, provider: Provider) -> &AtomicBool {
+        &self.halted[provider as usize]
+    }
+
+    /// The next run whose provider is not halted.
+    fn next_run(&self) -> Option<Run> {
+        let mut queue = self.queue();
+        let at = queue
+            .iter()
+            .position(|run| !self.halted(self.provider(run)).load(Ordering::SeqCst))?;
+        queue.remove(at)
     }
 
     fn save(&self, run: &Run, outcome: &Outcome) {
@@ -116,7 +141,7 @@ pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
         experiment,
         changed,
         stop: stop.clone(),
-        halted: AtomicBool::new(false),
+        halted: Default::default(),
         queue: Mutex::new(queue),
     };
     let done = running.clone();
@@ -227,8 +252,8 @@ fn run(work: &Work) {
 }
 
 fn builder(work: &Work) {
-    while !work.stopped() && !work.halted.load(Ordering::SeqCst) {
-        let Some(run) = work.queue().pop_front() else {
+    while !work.stopped() {
+        let Some(run) = work.next_run() else {
             break;
         };
         build::build(work, &run);
