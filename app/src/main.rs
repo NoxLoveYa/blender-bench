@@ -10,13 +10,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use blender_bench::source::{Demo, Disk, Source};
 use blender_bench::ui::{MainWindow, Preferences};
-use blender_bench::{App, Args, HIDDEN, icon, preferences};
+use blender_bench::{App, Args, HIDDEN, preferences};
 use nuk_desktop::{
     autostart::Autostart,
     single_instance::{self, Instance},
     tray::{Entry, IconImage, Tray, TrayEvent, TrayHandle, TrayModel},
 };
-use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::ComponentHandle;
 
 /// What people read.
 const NAME: &str = "Blender Bench";
@@ -59,7 +59,6 @@ fn open(
     };
     let app = App::new(window, source, now);
     window.set_name(NAME.into());
-    window.set_app_icon(image(256));
     preferences::connect(&app, window, theme_file(args.demo));
     connect_autostart(&app, window, args)?;
     let demo = args.demo;
@@ -107,14 +106,9 @@ fn run_main_app(
             command("quit", "Quit"),
         ],
     });
-    let small = icon(32);
-    let picture = IconImage::Rgba {
-        width: small.width(),
-        height: small.height(),
-        data: small.into_raw(),
-    };
     let weak = window.as_weak();
-    let _tray = Tray::new(&handle, picture, move |event| {
+    // The icon of the exe, in the size of the tray: build.rs.
+    let _tray = Tray::new(&handle, IconImage::Resource(1), move |event| {
         let _ = weak.upgrade_in_event_loop(move |window| {
             let Some(app) = App::current() else { return };
             match event {
@@ -198,13 +192,4 @@ fn command(id: &str, text: &str) -> Entry {
         text: text.into(),
         enabled: true,
     }
-}
-
-fn image(side: u32) -> Image {
-    let icon = icon(side);
-    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-        icon.as_raw(),
-        side,
-        side,
-    ))
 }

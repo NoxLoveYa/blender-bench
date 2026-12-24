@@ -54,6 +54,9 @@ Windows only read the store and call `start` and `stop`. Closing or quitting nev
 every tenth time, and reads only what changed. The theme is shared through `%LOCALAPPDATA%\blender-bench\theme.txt`
 (the demo: `blender-bench-demo`).
 
+The icon is `app/assets/icon.svg`, with drawings of its own for 16 to 48 px (`icon-<size>.svg`). After a change to one, run
+`python tools/icon.py` and commit the `icon.ico` (exe and tray: `app/build.rs`) and PNGs (window: `main.slint`) it makes.
+
 ## Places
 
 At most `limit` jobs run on the PC at once (`bbench limit`, 4; 1 to 8), over all experiments and processes: a build

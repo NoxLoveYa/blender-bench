@@ -19,4 +19,3 @@ pub mod ui {
 
 pub use app::App;
 pub use args::{Args, HIDDEN};
-pub use art::icon;

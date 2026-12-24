@@ -1,5 +1,5 @@
-//! Things of boxes drawn with the processor: the icon of the app, and the pictures of the demo. The camera is that of
-//! the real pictures: the front is towards -Y, yaw 0 looks at it, 90 at the model's left (+X).
+//! Things of boxes drawn with the processor: the pictures of the demo. The camera is that of the real pictures:
+//! the front is towards -Y, yaw 0 looks at it, 90 at the model's left (+X).
 
 use image::{Rgba, RgbaImage};
 
@@ -292,15 +292,8 @@ pub enum Thing {
     Stool,
 }
 
-/// `side` pixels square, on this colour or on nothing.
-pub fn draw(
-    thing: Thing,
-    look: Look,
-    yaw: f32,
-    pitch: f32,
-    side: u32,
-    ground: Option<V3>,
-) -> RgbaImage {
+/// `side` pixels square, on this colour.
+pub fn draw(thing: Thing, look: Look, yaw: f32, pitch: f32, side: u32, [r, g, b]: V3) -> RgbaImage {
     let camera = Camera::new(yaw, pitch);
     let mut blocks = match thing {
         Thing::Crate => crate_blocks(look, &camera),
@@ -311,7 +304,7 @@ pub fn draw(
     let side = side.max(8) as usize * 2;
     let mut canvas = Canvas {
         side,
-        pixels: vec![ground.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]); side * side],
+        pixels: vec![[r, g, b, 1.0]; side * side],
     };
     let middle = [
         0.0,
@@ -352,19 +345,4 @@ pub fn draw(
         }
     }
     canvas.picture()
-}
-
-/// The icon of the app: a plain crate, cut close.
-pub fn icon(side: u32) -> RgbaImage {
-    let look = Look {
-        wood: [0.86, 0.62, 0.38],
-        boards: 1,
-        braces: 1,
-        height: 1.0,
-        frame: 0.17,
-        metal: false,
-    };
-    let large = draw(Thing::Crate, look, 38.0, 28.0, side * 5 / 3, None);
-    let edge = (large.width() - side) / 2;
-    image::imageops::crop_imm(&large, edge, edge, side, side).to_image()
 }

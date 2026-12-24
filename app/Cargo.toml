@@ -18,6 +18,8 @@ slint.workspace = true
 
 [build-dependencies]
 nuk-build.workspace = true
+# Puts the icon into the exe, with the rc.exe of the Windows SDK.
+winresource = "0.1"
 
 [dev-dependencies]
 nuk = { workspace = true, features = ["testing"] }

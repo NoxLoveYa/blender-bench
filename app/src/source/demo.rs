@@ -486,7 +486,7 @@ fn draw(path: &Path, side: u32) -> Option<RgbaImage> {
         .and_then(|at| parts.get(at + 1));
     let look = run.map_or(REFERENCE, |run| look(run));
     let ground = if run.is_some() { GREY } else { PAPER };
-    Some(art::draw(thing, look, yaw, pitch, side, Some(ground)))
+    Some(art::draw(thing, look, yaw, pitch, side, ground))
 }
 
 const REFERENCE: Look = Look {
