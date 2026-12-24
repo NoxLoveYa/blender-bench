@@ -1,0 +1,73 @@
+import {
+    AppWindow, Bar, Empty, Frame, Head, PageBody, PageScreen, Segments, SettingGroup, SettingRow, Shell, Switch, Tokens
+} from "@nuk/nuk.slint";
+
+export { Frame, Shell, Tokens }
+
+export component MainWindow inherits AppWindow {
+    in property <string> name;
+    in property <image> app-icon;
+    // 0 follows the system, 1 is light, 2 dark.
+    in-out property <int> theme;
+    in property <bool> autostart;
+    callback theme-picked(int);
+    callback autostart-toggled(bool);
+
+    property <int> place;
+
+    title: root.name;
+    icon: root.app-icon;
+
+    Bar {
+        name: root.name;
+        places: ["Home", "Settings"];
+        current: root.place;
+        picked(i) => { root.place = i; }
+    }
+
+    if root.place == 0: PageScreen {
+        Head { page: true; title: "Home"; }
+
+        PageBody {
+            Empty { title: "Nothing here yet"; text: "Your app starts here."; }
+        }
+    }
+
+    if root.place == 1: PageScreen {
+        Head { page: true; title: "Settings"; sub: "Every change applies at once."; }
+
+        PageBody {
+            most: 560px;
+
+            SettingGroup {
+                title: "App";
+
+                SettingRow {
+                    title: "Theme";
+                    text: "System follows Windows.";
+
+                    Segments {
+                        name: "Theme";
+                        choices: [{ text: "System" }, { text: "Light" }, { text: "Dark" }];
+                        current: root.theme;
+                        picked(i) => {
+                            root.theme = i;
+                            root.theme-picked(i);
+                        }
+                    }
+                }
+
+                SettingRow {
+                    title: "Start with Windows";
+                    text: "It waits in the tray.";
+
+                    Switch {
+                        name: "Start with Windows";
+                        checked: root.autostart;
+                        toggled(on) => { root.autostart-toggled(on); }
+                    }
+                }
+            }
+        }
+    }
+}

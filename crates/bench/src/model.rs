@@ -1,0 +1,151 @@
+//! What is on disk, as types. The UI and the runner share only this file and `lib.rs`.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Case {
+    /// The folder's name; not in the file.
+    #[serde(skip)]
+    pub id: String,
+    pub title: String,
+    /// The time limit of one build.
+    pub minutes: u32,
+    pub views: Vec<View>,
+}
+
+/// One angle that every result is rendered from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    /// Also the file name of the render: `shots/<name>.png`.
+    pub name: String,
+    /// Degrees around the model: 0 is its front, 90 its left side.
+    pub yaw: f32,
+    /// Degrees above the horizon.
+    pub pitch: f32,
+    /// The reference picture of this angle, relative to the case folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Version {
+    /// The file's name without `.json`; not in the file.
+    #[serde(skip)]
+    pub id: String,
+    pub title: String,
+    /// A full model id, such as `claude-opus-5-6`.
+    pub model: String,
+    /// `low`, `medium`, `high`, `xhigh` or `max`.
+    pub effort: String,
+    pub skills: Skills,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Skills {
+    /// The model alone: no skills and no agent prompt.
+    None,
+    /// The files of the skills repo as they are now, with edits that are not committed.
+    WorkingCopy,
+    Commit(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkillCommit {
+    pub hash: String,
+    pub date: String,
+    pub subject: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewExperiment {
+    pub title: String,
+    pub case: String,
+    pub versions: Vec<String>,
+    /// 1 to 5 builds of each version.
+    pub repeats: u32,
+    /// Builds at the same time.
+    pub parallel: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Experiment {
+    pub id: String,
+    pub title: String,
+    /// Unix seconds.
+    pub created: u64,
+    pub parallel: u32,
+    /// Both as they were at the start.
+    pub case: Case,
+    pub versions: Vec<Version>,
+    /// In the order they are built: the first of every version, then the second of every version.
+    pub runs: Vec<Run>,
+    /// Where the frozen case is, for the reference pictures.
+    pub case_dir: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    pub id: String,
+    /// The id of its version.
+    pub version: String,
+    /// From 1.
+    pub number: u32,
+    pub dir: PathBuf,
+    pub outcome: Outcome,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Outcome {
+    pub state: State,
+    /// Why it failed or waits, in words for the user.
+    #[serde(default)]
+    pub reason: String,
+    /// Unix seconds; the UI counts the elapsed time from it.
+    #[serde(default)]
+    pub started: Option<u64>,
+    /// The whole build, from the start of the process to its end.
+    #[serde(default)]
+    pub seconds: f64,
+    /// The part of it spent waiting for the model.
+    #[serde(default)]
+    pub model_seconds: f64,
+    /// At list price, also on a subscription.
+    #[serde(default)]
+    pub cost_usd: f64,
+    #[serde(default)]
+    pub turns: u32,
+    #[serde(default)]
+    pub checks: Option<Checks>,
+    /// Paths outside the work folder that its log shows it opened. Blender and the frozen files do not count.
+    #[serde(default)]
+    pub outside: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum State {
+    #[default]
+    Waiting,
+    Building,
+    /// Built, and waits for its pictures: they start when no build is left, so that they slow none down.
+    Built,
+    Photographing,
+    Done,
+    /// The model's fault: no file, a broken file, out of time. It counts in the averages.
+    Failed,
+}
+
+/// Measured by `blender/photograph.py`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Checks {
+    pub triangles: u32,
+    pub objects: u32,
+    pub materials: u32,
+    pub textures: u32,
+    pub non_manifold_edges: u32,
+    /// Metres: width, depth, height.
+    pub size: [f32; 3],
+}

@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["app", "crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[workspace.dependencies]
+bench = { path = "crates/bench" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# One tag for all crates of the kit, never a branch.
+nuk = { git = "https://github.com/NoxLoveYa/native-ui-kit", tag = "v2.1.0" }
+nuk-desktop = { git = "https://github.com/NoxLoveYa/native-ui-kit", tag = "v2.1.0" }
+nuk-build = { git = "https://github.com/NoxLoveYa/native-ui-kit", tag = "v2.1.0" }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+
+# The window draws with the processor.
+[profile.dev.package."*"]
+opt-level = 2
