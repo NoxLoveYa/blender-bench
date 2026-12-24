@@ -73,11 +73,11 @@ fn strings<'a>(value: &'a Value, key: &str, out: &mut Vec<(String, &'a str)>) {
     }
 }
 
-/// `allowed` are folders that do not count; a file in `temp` does not count when the run made it.
-pub fn scan(log: &str, work: &Path, temp: &Path, allowed: &[&Path]) -> Vec<String> {
+/// `allowed` are folders that do not count; a file in one of `temps` does not count when the run made it.
+pub fn scan(log: &str, work: &Path, temps: &[&Path], allowed: &[&Path]) -> Vec<String> {
     let work = plain(&work.to_string_lossy());
     let work_name = work.rsplit('/').next().unwrap_or_default().to_string();
-    let temp = plain(&temp.to_string_lossy());
+    let temps: Vec<String> = temps.iter().map(|p| plain(&p.to_string_lossy())).collect();
     let allowed: Vec<String> = allowed
         .iter()
         .map(|p| plain(&p.to_string_lossy()))
@@ -114,7 +114,8 @@ pub fn scan(log: &str, work: &Path, temp: &Path, allowed: &[&Path]) -> Vec<Strin
                 let fine = under(&p, &work)
                     || under(&p, "c:/windows")
                     || allowed.iter().any(|a| under(&p, a) || a.starts_with(&cut))
-                    || (under(&p, &temp) && (p.contains(&work_name) || written.contains(&p)));
+                    || (temps.iter().any(|t| under(&p, t))
+                        && (p.contains(&work_name) || written.contains(&p)));
                 if !fine && p.len() > 1 {
                     outside.insert(p);
                 }
@@ -164,7 +165,7 @@ mod tests {
         let found = scan(
             &log,
             Path::new(r"C:\Users\me\AppData\work\ab12"),
-            Path::new(r"C:\Temp"),
+            &[Path::new(r"C:\Temp")],
             &[Path::new(r"C:\Program Files\Blender 5.3")],
         );
         assert_eq!(

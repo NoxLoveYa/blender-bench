@@ -39,9 +39,11 @@ fn references(case: &Case, case_dir: &Path) -> Result<String> {
             .into_owned();
         if file.is_dir() {
             if let Some(video) = name.strip_suffix("-frames") {
+                let count = entries(&file)?.len();
                 let _ = writeln!(
                     lines,
-                    "- refs/{name}/01.png to 24.png: 24 frames, evenly spaced and in order, of the video {video}"
+                    "- refs/{name}/01.png to {count:02}.png: {count} frames, evenly spaced and in order, of the video \
+                     {video}"
                 );
             } else {
                 let _ = writeln!(lines, "- refs/{name}/");

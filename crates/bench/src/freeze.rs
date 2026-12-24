@@ -11,7 +11,7 @@ use crate::store::{self, ExperimentFile, check_id};
 use crate::{Case, NewExperiment, Outcome, Result, SkillCommit, Skills, Store, Version};
 
 const SKILLS_REPO: &str = r"D:\Project\blender-dev-agents";
-const FRAMES: u32 = 24;
+const FRAMES: u64 = 24;
 
 pub fn is_video(path: &Path) -> bool {
     path.extension().is_some_and(|e| {
@@ -195,40 +195,42 @@ pub fn frames_dir(video: &Path) -> PathBuf {
     video.with_file_name(name)
 }
 
-/// 24 frames, evenly spaced, so that every version gets the same ones.
+/// 24 frames, evenly spaced from the first to the last, so that every version gets the same ones. A video with
+/// fewer gives all it has.
 fn extract_frames(video: &Path) -> Result<()> {
+    // Counted, not computed from the duration: that can be missing, or longer than the pictures.
     let text = process::output(
         Command::new("ffprobe")
-            .args([
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "csv=p=0",
-            ])
+            .args(["-v", "error", "-select_streams", "v:0", "-count_frames"])
+            .args(["-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
             .arg(video),
     )?;
-    let seconds: f64 = text
+    let count: u64 = text
         .trim()
+        .trim_end_matches(',')
         .parse()
-        .map_err(|_| format!("{}: ffprobe finds no length", video.display()))?;
+        .ok()
+        .filter(|&n| n > 0)
+        .ok_or_else(|| format!("{}: ffprobe finds no pictures", video.display()))?;
+    let mut picked: Vec<u64> = (0..FRAMES)
+        .map(|i| (i * (count - 1) + (FRAMES - 1) / 2) / (FRAMES - 1))
+        .collect();
+    picked.dedup();
+    let select: Vec<String> = picked.iter().map(|n| format!(r"eq(n\,{n})")).collect();
     let folder = frames_dir(video);
     fs::create_dir_all(&folder).map_err(at(&folder))?;
-    for i in 0..FRAMES {
-        let time = seconds * (f64::from(i) + 0.5) / f64::from(FRAMES);
-        let frame = folder.join(format!("{:02}.png", i + 1));
-        process::output(
-            Command::new("ffmpeg")
-                .args(["-v", "error", "-ss", &format!("{time:.3}"), "-i"])
-                .arg(video)
-                .args(["-frames:v", "1"])
-                .arg(&frame),
-        )?;
-        if !frame.is_file() {
-            return Err(format!("{}: no frame at {time:.3} s", video.display()));
-        }
-    }
+    process::output(
+        Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(video)
+            .args([
+                "-vf",
+                &format!("select={}", select.join("+")),
+                "-fps_mode",
+                "passthrough",
+            ])
+            .arg(folder.join("%02d.png")),
+    )?;
     Ok(())
 }
 

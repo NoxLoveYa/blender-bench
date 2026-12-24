@@ -10,7 +10,7 @@ const BLENDER: &str = r"C:\Program Files\Blender Foundation\Blender 5.3\blender.
 
 /// Tools that would ask a person, reach the web, or reach other sessions of the owner.
 const DENIED: &str = "WebSearch,WebFetch,AskUserQuestion,SendMessage,ListAgents,RemoteTrigger,PushNotification,\
-CronCreate,CronDelete,CronList,PublishPlugin,ShareOnboardingGuide";
+CronCreate,CronDelete,CronList,PublishPlugin,SavePlugin,ShareOnboardingGuide";
 
 /// Of the `CLAUDE*` variables, those that sign in or find the shell. All others can tell a child that it is nested.
 const KEPT: [&str; 6] = [

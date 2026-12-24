@@ -43,9 +43,10 @@ pub fn build(work: &Work, run: &Run) {
     let name = RandomState::new().build_hasher().finish();
     let folder = work_root().join(format!("{name:016x}"));
     work.save(run, &outcome);
-    let verdict = attempt(work, run, &folder, &mut outcome).unwrap_or_else(Verdict::Halt);
+    let mut verdict = attempt(work, run, &folder, &mut outcome).unwrap_or_else(Verdict::Halt);
+    // Files that did not get into the run would look like files the model did not write.
     if let Err(e) = keep(&folder, &run.dir) {
-        eprintln!("{e}");
+        verdict = Verdict::Halt(e);
     }
     match verdict {
         Verdict::Completed => match check_files(&run.dir.join("out")) {
@@ -113,7 +114,13 @@ fn attempt(work: &Work, run: &Run, folder: &Path, outcome: &mut Outcome) -> Resu
     }
     let blender = claude::blender();
     let allowed: Vec<&Path> = blender.parent().into_iter().collect();
-    outcome.outside = outside::scan(&log, folder, &env::temp_dir(), &allowed);
+    // TEMP can be in its short 8.3 form; a log shows either.
+    let short = env::temp_dir();
+    let long = fs::canonicalize(&short).map_or_else(
+        |_| short.clone(),
+        |p| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\")),
+    );
+    outcome.outside = outside::scan(&log, folder, &[&short, &long], &allowed);
     Ok(match ended {
         Ended::Stopped => Verdict::Halt("Stopped".into()),
         Ended::TimedOut => Verdict::Failed("Out of time".into()),

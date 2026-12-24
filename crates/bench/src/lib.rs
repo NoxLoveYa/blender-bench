@@ -94,8 +94,9 @@ impl Runner {
         if std::thread::current().name() == Some(runner::THREAD) {
             return;
         }
-        let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(thread) = thread {
+        // Locked until the end, so that a second caller also returns only when the processes are gone.
+        let mut thread = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(thread) = thread.take() {
             let _ = thread.join();
         }
     }

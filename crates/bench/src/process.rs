@@ -70,8 +70,23 @@ impl Tree {
         };
         self.job.end();
         self.child.wait()?;
+        // The others of the tree die a moment later, and until then they hold their files and folders.
+        let end = Instant::now() + Duration::from_secs(30);
+        while self.job.active()? > 0 && Instant::now() < end {
+            thread::sleep(Duration::from_millis(20));
+        }
         Ok(ended)
     }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Accounting {
+    times: [i64; 4],
+    page_faults: u32,
+    processes: u32,
+    active_processes: u32,
+    terminated_processes: u32,
 }
 
 #[repr(C)]
@@ -99,6 +114,7 @@ struct ExtendedLimits {
     peak_job_memory: usize,
 }
 
+const BASIC_ACCOUNTING_INFORMATION: i32 = 1;
 const EXTENDED_LIMIT_INFORMATION: i32 = 9;
 const KILL_ON_JOB_CLOSE: u32 = 0x2000;
 
@@ -112,6 +128,13 @@ unsafe extern "system" {
         length: u32,
     ) -> i32;
     fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+    fn QueryInformationJobObject(
+        job: *mut c_void,
+        class: i32,
+        info: *mut c_void,
+        length: u32,
+        returned: *mut u32,
+    ) -> i32;
     fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
     fn CloseHandle(handle: *mut c_void) -> i32;
 }
@@ -149,6 +172,24 @@ impl Job {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    fn active(&self) -> io::Result<u32> {
+        let mut accounting = Accounting::default();
+        // SAFETY: `accounting` has the layout of JOBOBJECT_BASIC_ACCOUNTING_INFORMATION and its length is passed.
+        let got = unsafe {
+            QueryInformationJobObject(
+                self.0,
+                BASIC_ACCOUNTING_INFORMATION,
+                (&raw mut accounting).cast(),
+                size_of::<Accounting>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if got == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(accounting.active_processes)
     }
 
     fn end(&self) {

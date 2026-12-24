@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
 use crate::files::{at, write_json};
+use crate::store::check_id;
 use crate::{Experiment, Outcome, Result, Run, Runner, State, Store};
 
 /// The name of every thread of a runner.
@@ -47,7 +48,7 @@ impl Work {
 }
 
 pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
-    let experiment = store.experiment(id)?;
+    check_id(id)?;
     // Held while this runner lives: so a `Building` on disk is from a crash when we get it.
     let lock_file = store.experiment_dir(id).join("lock");
     let lock = File::create(&lock_file).map_err(at(&lock_file))?;
@@ -56,14 +57,13 @@ pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
         Err(TryLockError::WouldBlock) => return Err("this experiment is already running".into()),
         Err(TryLockError::Error(e)) => return Err(at(&lock_file)(e)),
     }
-    // Read again: another runner may have ended between the first read and the lock.
-    let mut experiment_now = store.experiment(&experiment.id)?;
-    for run in &mut experiment_now.runs {
+    let mut experiment = store.experiment(id)?;
+    for run in &mut experiment.runs {
         recover(run)?;
     }
     let stop = Arc::new(AtomicBool::new(false));
     let running = Arc::new(AtomicBool::new(true));
-    let queue = experiment_now
+    let queue = experiment
         .runs
         .iter()
         .filter(|r| r.outcome.state == State::Waiting)
@@ -71,7 +71,7 @@ pub fn start(store: Store, id: &str, changed: Changed) -> Result<Runner> {
         .collect();
     let work = Work {
         store,
-        experiment: experiment_now,
+        experiment,
         changed,
         stop: stop.clone(),
         halted: AtomicBool::new(false),
@@ -124,20 +124,11 @@ fn run(work: &Work) {
             }
         }
     });
-    let built = work
-        .experiment
-        .runs
-        .iter()
-        .filter_map(|run| match work.store.experiment(&work.experiment.id) {
-            Ok(now) => now.runs.into_iter().find(|r| r.id == run.id),
-            Err(e) => {
-                eprintln!("{e}");
-                None
-            }
-        })
-        .filter(|run| run.outcome.state == State::Built)
-        .collect::<Vec<_>>();
-    for run in &built {
+    let now = match work.store.experiment(&work.experiment.id) {
+        Ok(now) => now,
+        Err(e) => return eprintln!("{e}"),
+    };
+    for run in now.runs.iter().filter(|r| r.outcome.state == State::Built) {
         if work.stopped() {
             break;
         }
