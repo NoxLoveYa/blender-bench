@@ -162,19 +162,17 @@ pub fn fate(model: &str, run: &Path, how: How) -> Result<Fate> {
     }
     let log = read(&file)?;
     let part = agent::part(model, &log)?;
-    if !part.worked {
-        if !first && agent::knows_no_session(model, &log, &read(&run.join(ERRORS))?)? {
-            return Ok(Fate::Lost("the program does not know it any more"));
-        }
-        // A usage limit or a sign-in error at the very first request, or a program that never began.
-        if first && (part.refused || how == How::Exited && part.silent) {
-            return Ok(Fate::Fresh);
-        }
+    if !first && !part.worked && agent::knows_no_session(model, &log, &read(&run.join(ERRORS))?)? {
+        return Ok(Fate::Lost("the program does not know it any more"));
+    }
+    // A usage limit or a sign-in error at the very first request, or a program that never began.
+    if first && (part.unpaid || how == How::Exited && part.silent) {
+        return Ok(Fate::Fresh);
     }
     Ok(match id(run)? {
         Some(_) => Fate::Resume,
         // Codex says its id before its first request: none, under our eyes, is no session.
-        None if how != How::Crashed => Fate::Fresh,
+        None if how != How::Crashed && !part.worked => Fate::Fresh,
         None => Fate::Lost("its id was not saved"),
     })
 }
@@ -191,6 +189,7 @@ pub fn lose(run: &Path, outcome: &mut Outcome, why: &str) {
             "Its session was cut off and cannot be gone on with: {why}. Building it again spends one more session."
         ),
         lost: true,
+        cached: outcome.cached,
         started: outcome.started,
         seconds: outcome.seconds,
         resumed: outcome.resumed,

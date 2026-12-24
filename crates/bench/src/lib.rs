@@ -27,7 +27,7 @@ pub use letters::letter;
 pub use model::*;
 pub use places::{DEFAULT_LIMIT, MOST_PLACES, jobs_at_work, limit, set_limit, state_dir, testing};
 pub use providers::{MODELS, OfferedModel, Provider};
-pub use reviews::{MOST_SESSIONS, PASSES, reviewers, spent_reason};
+pub use reviews::{MOST_SESSIONS, PASSES, cached as review_cached, reviewers, spent_reason};
 pub use store::EFFORTS;
 
 use runner::Start;
@@ -118,9 +118,9 @@ impl Store {
         worker::start(self, id, Start::Continue, asked)
     }
 
-    /// Builds a `lost` run anew and does what else is left, as `start`. It spends one more session.
+    /// Builds a `lost` or cut run anew and does what else is left, as `start`. It spends one more session.
     pub fn build_again(&self, id: &str, run: &str, asked: SystemTime) -> Result<()> {
-        runner::forget_lost(self, id, run)?;
+        runner::forget_session(self, id, run)?;
         self.start(id, asked).map_err(|e| {
             format!("run \"{run}\" is ready to be built again, but \"{id}\" did not start: {e}. Continuing it tries again.")
         })

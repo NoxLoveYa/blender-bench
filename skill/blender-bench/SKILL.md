@@ -22,7 +22,7 @@ the versions by quality and time.
 - If `warning` is set, tell the user: the reviewer may favour its own model.
 - Never stop or continue a benchmark that you did not start (`by` in `list`).
 - A cut build goes on in its own session with `continue`. A run with `lost` true cannot: `again <id> --run <run id>`
-  pays for a new build, so ask the user first.
+  pays for a new build, so ask the user first. It also takes a cut run that `continue` fails on every time.
 
 ## The owner's own ranking
 

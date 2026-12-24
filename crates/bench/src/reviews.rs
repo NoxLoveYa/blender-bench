@@ -10,7 +10,7 @@ use crate::figures::Counts;
 use crate::files::{at, entries, read_json, write_json};
 use crate::providers::provider_of;
 use crate::store::EFFORTS;
-use crate::{MODELS, OfferedReviewer, Result, Review, ReviewState, Reviewer, Store, worker};
+use crate::{MODELS, OfferedReviewer, Result, Review, ReviewState, Reviewer, Store, agent, worker};
 
 /// Sessions of one review. Each scores every result.
 pub const PASSES: u32 = 3;
@@ -68,6 +68,22 @@ pub fn spent_reason() -> String {
     format!(
         "It used its {MOST_SESSIONS} sessions without {PASSES} usable answers. Ask for a new review to try again."
     )
+}
+
+/// The share, 0 to 1, of the input of the review's sessions that came from the prompt cache; `experiment` is its
+/// folder. From the logs that are there; None when they do not say.
+pub fn cached(experiment: &Path, review: &Review) -> Option<f64> {
+    let (mut cached, mut all) = (0, 0);
+    for log in entries(&folder(experiment, &review.id)).ok()? {
+        if !log.to_string_lossy().ends_with(".log.jsonl") {
+            continue;
+        }
+        // Each log is of a session of its own.
+        let log = String::from_utf8_lossy(&fs::read(log).ok()?).into_owned();
+        let (read, input) = agent::input_tokens(&review.reviewer.model, &[log]).ok()?;
+        (cached, all) = (cached + read, all + input);
+    }
+    agent::share((cached, all))
 }
 
 fn passes_on_disk(review: &Path) -> u32 {

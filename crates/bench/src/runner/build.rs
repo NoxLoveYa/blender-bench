@@ -9,6 +9,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use super::session::{self, Fate, How};
+use super::stagger::{Lead, Turn};
 use super::{STOPPED, Work};
 use crate::agent::Session;
 use crate::files::{at, copy_dir, entries, is_link, move_dir};
@@ -177,6 +178,8 @@ pub fn build(work: &Work, run: &Run) {
             return waits(&reason);
         }
     };
+    // Held until this build is over, however it ends: none waits for a dead one.
+    let mut lead = None;
     let (resume, folder, used) = match next {
         Next::Lost(why) => {
             let mut outcome = run.outcome.clone();
@@ -193,6 +196,15 @@ pub fn build(work: &Work, run: &Run) {
             (Some(id), folder, used)
         }
         Next::Fresh => {
+            // Before anything of the run is on disk: nothing is spent while it waits, and its clock does not run.
+            match work.stagger.turn(version, &run.dir) {
+                Turn::First(first) => lead = Some(first),
+                Turn::After(other) => {
+                    if !work.follow(&other, provider, waits) {
+                        return;
+                    }
+                }
+            }
             // Before `Building` is on disk: what a run in that state holds is of this session, which recovery
             // relies on.
             if let Err(reason) = clear(&run.dir) {
@@ -223,6 +235,7 @@ pub fn build(work: &Work, run: &Run) {
         used,
         &mut outcome,
         &mut how,
+        lead.as_ref(),
     );
     let verdict = match verdict {
         Ok(verdict) => verdict,
@@ -255,6 +268,7 @@ pub fn build(work: &Work, run: &Run) {
                 Ok(Fate::Resume) => {
                     outcome = Outcome {
                         reason,
+                        cached: cached(&version.model, &run.dir),
                         started: outcome.started,
                         seconds: outcome.seconds,
                         resumed: outcome.resumed,
@@ -317,10 +331,17 @@ pub fn numbers(
 ) -> Result<()> {
     let logs = session::logs(run)?;
     (outcome.model_seconds, outcome.cost_usd, outcome.turns) = agent::totals(model, &logs)?;
+    outcome.cached = agent::share(agent::input_tokens(model, &logs)?);
     if let Some(folder) = folder {
         outcome.outside = opened_outside(&logs.join("\n"), folder);
     }
     Ok(())
+}
+
+/// The share of the input of all parts of the run's session that came from the prompt cache.
+pub fn cached(model: &str, run: &Path) -> Option<f64> {
+    let logs = session::logs(run).ok()?;
+    agent::share(agent::input_tokens(model, &logs).ok()?)
 }
 
 /// Sets the work folder up and runs the agent in it, or lets the session `resume` go on there. An error is the app's
@@ -335,6 +356,7 @@ fn attempt(
     used: f64,
     outcome: &mut Outcome,
     how: &mut How,
+    lead: Option<&Lead>,
 ) -> Result<Verdict> {
     let experiment = &work.experiment;
     let provider = provider_of(&version.model)?;
@@ -395,6 +417,9 @@ fn attempt(
     let program = provider.program();
     let tree = Tree::spawn(&mut command).map_err(|e| format!("{program} did not start: {e}"))?;
     *how = How::Crashed;
+    if let Some(lead) = lead {
+        lead.spawned();
+    }
     let (ended, ran) = tree
         .wait(left, &work.stop)
         .map_err(|e| format!("{program}: {e}"))?;

@@ -308,6 +308,9 @@ pub struct Outcome {
     /// spends one more session.
     #[serde(default)]
     pub lost: bool,
+    /// The share, 0 to 1, of all input tokens of all its parts that came from the prompt cache. None is unknown.
+    #[serde(default)]
+    pub cached: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

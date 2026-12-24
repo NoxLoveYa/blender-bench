@@ -7,6 +7,7 @@ mod control;
 mod recovery;
 mod resume;
 mod reviews;
+mod stagger;
 
 use std::ffi::c_void;
 use std::fs;
@@ -81,6 +82,7 @@ fn run_tests(filter: Option<&String>) {
         .chain(recovery::TESTS.iter().copied())
         .chain(resume::TESTS.iter().copied())
         .chain(reviews::TESTS.iter().copied())
+        .chain(stagger::TESTS.iter().copied())
         .filter(|(name, _)| filter.is_none_or(|f| name.contains(f.as_str())))
         .collect();
     println!("running {} tests", chosen.len());
@@ -167,7 +169,8 @@ fn keep_transcript(file: &str, goes_on: bool, no: &str) {
 }
 
 /// The model `claude-limit` hits its usage limit, `claude-kaput` fails; all others deliver. With `limit-first` in the
-/// stub folder the next build hits the limit at its first request, with `limit-mid` after some work.
+/// stub folder the next build hits the limit at its first request, with `limit-mid` after some work, and with
+/// `die-first` it fails with no answer. No build answers while `hold-answer` is there.
 fn stand_in_claude(args: &[String]) {
     let stub = PathBuf::from(std::env::var_os("BENCH_STUB_DIR").unwrap());
     if let Some(schema) = args.iter().position(|a| a == "--json-schema") {
@@ -200,7 +203,21 @@ fn stand_in_claude(args: &[String]) {
         println!("{USAGE_LIMIT}");
         return;
     }
-    println!(r#"{{"type":"assistant","message":{{"model":"claude-a","content":[]}}}}"#);
+    let dies = fs::remove_file(stub.join("die-first")).is_ok();
+    wait_until("release of the answer", || {
+        !stub.join("hold-answer").exists()
+    });
+    if dies {
+        println!(
+            r#"{{"type":"result","subtype":"error_max_turns","is_error":true,"terminal_reason":"max_turns"}}"#
+        );
+        return;
+    }
+    // 80 of 100 input tokens from the cache.
+    println!(
+        r#"{{"type":"assistant","message":{{"id":"{}","model":"claude-a","content":[],"usage":{{"input_tokens":10,"cache_creation_input_tokens":10,"cache_read_input_tokens":80}}}}}}"#,
+        nanos()
+    );
     if fs::remove_file(stub.join("limit-mid")).is_ok() {
         println!(
             r#"{{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"You've hit your limit","duration_api_ms":400,"total_cost_usd":0.2,"num_turns":2}}"#
@@ -342,6 +359,9 @@ fn stand_in_reviewer(args: &[String], schema: &str, stub: &Path) {
             "item": { "id": "0", "type": "agent_message", "text": answer.to_string() } });
         println!("{message}\n{CODEX_END}");
     } else {
+        let request = serde_json::json!({ "type": "assistant", "message": { "id": n.to_string(), "model": "claude-a",
+            "usage": { "input_tokens": 25, "cache_read_input_tokens": 75 } } });
+        println!("{request}");
         let line = serde_json::json!({ "type": "result", "subtype": "success", "is_error": false,
             "total_cost_usd": 0.25, "structured_output": answer });
         println!("{line}");
@@ -1068,6 +1088,7 @@ fn a_review_is_blind_and_goes_on_after_a_halt() {
         (&"done".into(), &3.into())
     );
     assert_eq!(review["cost_usd"], 1.0);
+    assert_eq!(review["cached"], 0.75);
     // The failed runs are not reviewed; each mark came back to the run behind its letter.
     let scores = review["scores"].as_array().unwrap();
     assert_eq!(scores.len(), 4, "{review}");

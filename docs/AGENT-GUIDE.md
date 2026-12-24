@@ -244,7 +244,7 @@ Read the notes only when the owner asks you to.
 | `wait <id> [--minutes n]` | waits until finished (reviews too), only the owner is awaited, standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]`, `reviews[]` |
 | `stop <id>` | stops it, returns when its processes are gone; works on a damaged one too. A `start`, `continue`, `again` or `review` called before it starts nothing, also one that has not got that far | summary; of a damaged one only `id`, `status` (`stopped`), `running` (false), `damaged` (what is wrong) |
 | `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash; a cut build goes on in its own session. Not a `lost` run, nor a review that used its 6 sessions | summary |
-| `again <id> --run <run id>` | builds a `lost` run anew, which spends one more session, then does what else is left. Only on the owner's word, and only while nothing works on the benchmark | summary, `spends[]` (the account that pays) |
+| `again <id> --run <run id>` | builds a `lost` or cut run anew, which spends one more session, then does what else is left. Only on the owner's word, and only while nothing works on the benchmark | summary, `spends[]` (the account that pays) |
 | `reviewers` | the reviewers to offer | `reviewers[]`: `model`, `title`, `account`, `effort`, `default`; `review_sessions`, `review_sessions_most` |
 | `review <id> [--reviewer <model>[:<effort>]] --by <name>` | asks for a review of a finished benchmark, returns at once (default: Fable 5.2, effort `high`; any full `claude-` or `gpt-` model id works) | `id`, `review`, `reviewer`, `review_sessions`, `review_sessions_most`, `warning` |
 | `ranking <id> [--review <review id>] [--quality 0-100]` | ranks by the newest review that is done, or the one given; quality is 75 % of the score unless said | `id`, `review`, `reviewer`, `quality_share`, `warning`, `ranking[]` (below) |
@@ -267,9 +267,9 @@ sessions, which `reason` then says of the newest one),
 
 **`show`** adds `parallel`, `human_first`, `has_notes` (the owner wrote some), `note` (only while `human` is
 `waiting`), `case` (the frozen one), `versions[]` with `averages` (`done`, `failed`, `seconds`
-{`average`, `fastest`, `slowest`}, `cost_usd`, `cost_known_of`, `triangles`; `null` before there is a value) and `runs[]`: `id`,
+{`average`, `fastest`, `slowest`}, `cost_usd`, `cost_known_of`, `triangles`, `cached`; `null` before there is a value) and `runs[]`: `id`,
 `version`, `number`, `state`, `reason`, `started`, `elapsed_seconds` (while building), `seconds`, `model_seconds`,
-`cost_usd`, `turns`, `resumed`, `lost`, `checks`, `outside`, `dir`, `model_blend`, `model_glb`, `pictures` (`null` until
+`cost_usd`, `turns`, `resumed`, `lost`, `cached`, `checks`, `outside`, `dir`, `model_blend`, `model_glb`, `pictures` (`null` until
 `done`).
 
 A run's `state`: `waiting` → `building` → `built` → `photographing` → `done`, or `failed`.
@@ -277,12 +277,13 @@ A run's `state`: `waiting` → `building` → `built` → `photographing` → `d
 A build that was cut off (stop, crash, power loss, usage limit, sign-in or network) stays `waiting`, and `continue`
 goes on in the same session, so what it spent is not paid twice. `resumed` counts how often. A run with `lost` true is
 one whose session cannot be gone on with: **ask the owner before `again`**, since it pays for a whole new build.
+`again` also takes a cut run that is not `lost`, for one that `continue` fails on every time.
 
 `cost_usd` of `averages` is over the builds with a known cost only: `cost_known_of` {`known`, `ended`} says how many of
 the ended builds those are.
 
 **`reviews[]`** (in `wait` and `show`, newest last): `id`, `reviewer` {`model`, `effort`}, `state` (`waiting` →
-`reviewing` → `done`), `reason`, `passes` (done, of 3). `show` adds `by`, `started`, `sessions` (counted, of 6), `seconds`, `cost_usd`, `warning`,
+`reviewing` → `done`), `reason`, `passes` (done, of 3). `show` adds `by`, `started`, `sessions` (counted, of 6), `seconds`, `cost_usd`, `cached`, `warning`,
 `dir` and `scores[]`, empty until the review is done and while `human` is `waiting`: `run`, `shape`, `joins`, `materials`, `details`, `quality`,
 `spread`, `notes[]` (one of each pass). Failed runs have no score.
 
@@ -327,6 +328,9 @@ a newer edit, `start` again: a `working-copy` version file stays valid. `none` i
 
 - The PC has `limit` places (4). A build takes one, a review takes one, a picture job takes one, and only one picture
   job runs at a time on the whole PC. A run without a place is `waiting` with "Waits for a free place", and its clock has not started.
+- Builds of one version do not start together: the others are `waiting` with "Waits for the first answer of another build
+  of its version", for a minute at most, so that they read its first tokens from the prompt cache. Their clock has not
+  started either.
 - Give your name with `--by`. **Never `stop` or `continue` a benchmark that you did not start**: check `by` in `list`.
   There is no stop-all.
 - Do not change `limit` unless the owner asks; it holds for everyone.
@@ -336,6 +340,10 @@ a newer edit, `start` again: a `working-copy` version file stays valid. `none` i
 - `seconds`: the whole build, from the start of Claude Code or Codex to its end. `model_seconds`: the part spent
   waiting for the model. `turns`: its steps.
 - `cost_usd`: at list price, also on a subscription. `null`: unknown, not free.
+- `cached`: the share, 0 to 1, of all input tokens that came from the provider's prompt cache, over all parts or sessions.
+  `null`: unknown, as of a Codex session that was cut before its first turn ended. 0.8 to 0.9 is normal for a build,
+  about 0.75 for a review. **Near 0 with many turns means that caching does not work: tell the owner before you start
+  more builds**, as each then costs several times what it should.
 - Of a build that was gone on with (`resumed` above 0), `seconds`, `model_seconds`, `cost_usd` and `turns` are sums
   over its parts, without the pauses between them. A Claude Code build that was stopped or crashed has no known cost,
   turns or model seconds, as that part never reported them.

@@ -156,7 +156,7 @@ pub fn stop(args: Args) -> Result<Output> {
     }))
 }
 
-/// Builds a lost run anew: one more session, so it says whose.
+/// Builds a lost or cut run anew: one more session, so it says whose.
 pub fn again(args: Args) -> Result<Output> {
     // A `stop` from now on wins.
     let asked = SystemTime::now();

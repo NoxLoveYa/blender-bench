@@ -1,5 +1,6 @@
 //! A coding agent: where the runner and the program of a provider meet. Which program it is follows from the model id.
 
+use serde_json::Value;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -114,6 +115,9 @@ fn nested(name: &str) -> bool {
     ((name.starts_with("CLAUDE") || name.starts_with("CODEX")) && !KEPT.contains(&name.as_str()))
         || name.starts_with("OPENCODE")
         || name == "AI_AGENT"
+        // Without the cache, or with its short one, a build pays for its input many times over.
+        || name.starts_with("DISABLE_PROMPT_CACHING")
+        || name == "FORCE_PROMPT_CACHING_5M"
 }
 
 /// Nothing of the caller's session gets to the child.
@@ -184,12 +188,28 @@ pub fn session_in(log: &str) -> Option<String> {
     codex::session_in(log).filter(|id| is_session_id(id))
 }
 
-/// What one log of a build tells about what it spent.
+/// The lines of a log that can be read, and whether that is all of them.
+pub fn lines(log: &str) -> (Vec<Value>, bool) {
+    let mut whole = true;
+    let lines = log
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| {
+            let read = serde_json::from_str(line).ok();
+            whole &= read.is_some();
+            read
+        })
+        .collect();
+    (lines, whole)
+}
+
+/// What one log of a session tells about what it spent.
 pub struct Part {
     /// The model did something, so something was spent.
     pub worked: bool,
-    /// The session ended with an error of its own: without `worked`, at its first request.
-    pub refused: bool,
+    /// The log shows that the program gave up before a model did anything, as after a usage limit or a sign-in or
+    /// network error at the first request. In doubt false: then it was spent.
+    pub unpaid: bool,
     /// No session began.
     pub silent: bool,
 }
@@ -245,6 +265,19 @@ pub fn totals(model: &str, logs: &[String]) -> Result<(f64, f64, u32)> {
         turns += numbers(log)?.2;
     }
     Ok((model_seconds, cost_usd, turns))
+}
+
+/// The input tokens of one session that came from the prompt cache, and all of them, over the logs of its parts.
+pub fn input_tokens(model: &str, logs: &[String]) -> Result<(u64, u64)> {
+    Ok(match provider_of(model)? {
+        Provider::Claude => claude::input_tokens(logs),
+        Provider::OpenAi => codex::input_tokens(logs),
+    })
+}
+
+/// The share of the input that came from the cache; None when the logs do not say.
+pub fn share((cached, all): (u64, u64)) -> Option<f64> {
+    (all > 0).then(|| cached as f64 / all as f64)
 }
 
 /// Removes the program's own record of the session, and nothing else.
@@ -316,5 +349,79 @@ mod tests {
         let free = stand_in("BENCH_CODEX", Some("x.exe".into()), false, || None);
         assert_eq!(free, Ok(Some("x.exe".into())));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_build_gets_nothing_that_switches_the_prompt_cache_off() {
+        for name in [
+            "DISABLE_PROMPT_CACHING",
+            "disable_prompt_caching_opus",
+            "FORCE_PROMPT_CACHING_5M",
+            "CLAUDE_CODE_PROMPT_CACHE_TTL",
+        ] {
+            assert!(nested(name), "{name}");
+        }
+        assert!(!nested("ENABLE_PROMPT_CACHING_1H"));
+    }
+
+    #[test]
+    fn the_cache_share_counts_each_request_once_over_all_parts() {
+        let request = |id: &str, written: u64, read: u64| {
+            let usage = serde_json::json!({ "input_tokens": 0, "cache_creation_input_tokens": written,
+                "cache_read_input_tokens": read });
+            let message = serde_json::json!({ "id": id, "model": "claude-a", "usage": usage });
+            serde_json::json!({ "type": "assistant", "message": message }).to_string()
+        };
+        // A request is in the log once for each block of its answer.
+        let first = [
+            request("1", 100, 0),
+            request("1", 100, 0),
+            request("2", 0, 100),
+        ]
+        .join("\n");
+        let resumed = request("3", 0, 100);
+        let tokens = input_tokens("claude-a", &[first, resumed]).unwrap();
+        assert_eq!(share(tokens), Some(200.0 / 300.0));
+        assert_eq!(share((0, 0)), None);
+    }
+
+    #[test]
+    fn only_a_session_that_surely_did_nothing_is_unpaid() {
+        let init = r#"{"type":"system","subtype":"init"}"#;
+        let limit = r#"{"type":"assistant","message":{"model":"<synthetic>","content":[]},"error":"rate_limit"}"#;
+        let result = r#"{"type":"result","is_error":true,"total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0},"modelUsage":{},"result":"You've hit your limit"}"#;
+        let answered = r#"{"type":"assistant","message":{"model":"claude-a","content":[]}}"#;
+        let claude = |lines: &[&str]| part("claude-a", &lines.join("\n")).unwrap().unpaid;
+        assert!(claude(&[init, limit, result]));
+        // The model worked before the limit.
+        assert!(!claude(&[init, answered, limit, result]));
+        let charged = result.replace(r#""output_tokens":0"#, r#""output_tokens":7"#);
+        assert!(!claude(&[init, &charged]));
+        let priced = result.replace(
+            r#""modelUsage":{}"#,
+            r#""modelUsage":{"m":{"costUSD":0.1}}"#,
+        );
+        assert!(!claude(&[init, &priced]));
+        // Cut off, or a line half written: what it did is not known.
+        assert!(!claude(&[init]));
+        assert!(!claude(&[init, "{\"ty", result]));
+        assert!(!claude(&[]));
+
+        let started = r#"{"type":"thread.started","thread_id":"t"}
+{"type":"turn.started"}"#;
+        let codex = |lines: &[&str]| part("gpt-6-luna", &lines.join("\n")).unwrap().unpaid;
+        let failed = |message: &str| {
+            serde_json::json!({ "type": "turn.failed", "error": { "message": message } })
+                .to_string()
+        };
+        let limit = failed("You've hit your usage limit.");
+        assert!(codex(&[started, &limit]));
+        let offline = failed("stream disconnected before completion: error sending request");
+        assert!(codex(&[started, &offline]));
+        let dropped = failed("stream disconnected before completion: idle timeout");
+        assert!(!codex(&[started, &dropped]));
+        let thought = r#"{"type":"item.completed","item":{"type":"reasoning"}}"#;
+        assert!(!codex(&[started, thought, &limit]));
+        assert!(!codex(&[started]));
     }
 }

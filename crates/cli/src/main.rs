@@ -32,7 +32,7 @@ const HELP: &str = "bbench: benchmarks of Blender skills and models. Prints JSON
   wait <id> [--minutes <n>]      exit 0 finished, 3 stands still, 4 time is up, 5 waits for the owner
   stop <id>
   continue <id>                  goes on with what is left; a cut build resumes its session
-  again <id> --run <run id>      builds a lost run anew: one more session, only on the owner's word
+  again <id> --run <run id>      builds a lost or cut run anew: one more session, only on the owner's word
   reviewers
   review <id> [--reviewer <model>[:<effort>]] --by <name>
   ranking <id> [--review <review id>] [--quality <0-100>]

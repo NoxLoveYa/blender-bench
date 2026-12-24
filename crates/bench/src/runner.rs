@@ -5,6 +5,7 @@ mod photograph;
 mod recover;
 mod review;
 mod session;
+mod stagger;
 
 use std::collections::VecDeque;
 use std::fs::{File, TryLockError};
@@ -25,6 +26,8 @@ pub const THREAD: &str = "bench-runner";
 /// Why a run waits while the places of the PC are all taken.
 const NO_PLACE: &str = "Waits for a free place";
 const STOPPED: &str = "Stopped";
+/// Why a run waits while another of its version has started and not yet answered.
+const SAME_VERSION: &str = "Waits for the first answer of another build of its version";
 /// How often the stop file and a taken place are looked at again.
 const LOOK: Duration = Duration::from_millis(200);
 /// How long the end of a build is tried to be written.
@@ -52,6 +55,7 @@ struct Work {
     /// A state did not get to disk: no new session of either provider starts, as its end might not be kept.
     unwritable: AtomicBool,
     queue: Mutex<VecDeque<Run>>,
+    stagger: stagger::Stagger,
 }
 
 impl Work {
@@ -124,19 +128,40 @@ impl Work {
         &self,
         take: fn() -> Result<Option<Place>>,
         give_up: impl Fn() -> bool,
-        mut waits: impl FnMut(&str),
+        waits: impl FnMut(&str),
     ) -> Result<Option<Place>> {
+        self.wait_for(take, NO_PLACE, give_up, waits)
+    }
+
+    /// Waits until the build that went first has answered, so that this one reads from the cache what that one wrote
+    /// there. False: a stop or a halt ended the wait.
+    fn follow(&self, first: &stagger::First, provider: Provider, waits: impl FnMut(&str)) -> bool {
+        let answered = || Ok(first.answered().then_some(()));
+        let halted = || self.halted(provider);
+        matches!(
+            self.wait_for(answered, SAME_VERSION, halted, waits),
+            Ok(Some(()))
+        )
+    }
+
+    fn wait_for<T>(
+        &self,
+        mut take: impl FnMut() -> Result<Option<T>>,
+        why: &str,
+        give_up: impl Fn() -> bool,
+        mut waits: impl FnMut(&str),
+    ) -> Result<Option<T>> {
         let mut said = false;
         loop {
             if self.stopped() || give_up() {
                 waits(if self.stopped() { STOPPED } else { "" });
                 return Ok(None);
             }
-            if let Some(place) = take()? {
-                return Ok(Some(place));
+            if let Some(got) = take()? {
+                return Ok(Some(got));
             }
             if !said {
-                waits(NO_PLACE);
+                waits(why);
                 said = true;
             }
             thread::sleep(LOOK);
@@ -184,6 +209,7 @@ pub fn start(
         halted: Default::default(),
         unwritable: AtomicBool::new(false),
         queue: Mutex::new(queue),
+        stagger: Default::default(),
     };
     let done = running.clone();
     let (asked, busy) = (stop.clone(), running.clone());
@@ -231,8 +257,9 @@ pub fn start(
     })
 }
 
-/// Removes what the session of a lost run left, so that the next start builds it: the caller says that it may.
-pub fn forget_lost(store: &Store, id: &str, run: &str) -> Result<()> {
+/// Removes what the session of a lost or cut run left, so that the next start builds it anew: the caller says that it
+/// may pay again.
+pub fn forget_session(store: &Store, id: &str, run: &str) -> Result<()> {
     check_id(id)?;
     // Says what is wrong with an experiment that is not there or damaged.
     store.experiment(id)?;
@@ -244,9 +271,17 @@ pub fn forget_lost(store: &Store, id: &str, run: &str) -> Result<()> {
         .iter()
         .find(|r| r.id == run)
         .ok_or_else(|| format!("\"{id}\" has no run \"{run}\""))?;
-    if run.outcome.state != State::Waiting || !run.outcome.lost {
+    let mut run = run.clone();
+    // A killed worker left it `Building`: recovered first, as a start would, so that a finished session is kept.
+    if run.outcome.state == State::Building {
+        recover::recover(&experiment.versions, &mut run)?;
+    }
+    // A cut one too: going on with it can fail for ever. A missing `outcome.json` is damage, not a cut session.
+    let cut = run.dir.join("outcome.json").is_file()
+        && session::note(&run.dir)?.is_some_and(|note| !note.spent_nothing());
+    if run.outcome.state != State::Waiting || !(run.outcome.lost || cut) {
         return Err(format!(
-            "run \"{}\" is not lost: only a lost one is built again",
+            "run \"{}\" holds no session: only a lost one or one that was cut is built again",
             run.id
         ));
     }

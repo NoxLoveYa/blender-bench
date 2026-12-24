@@ -1,5 +1,6 @@
 //! How Claude Code is started for a build or for a pass of a review, and what its log says.
 
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -93,20 +94,89 @@ pub fn review_command(reviewer: &Reviewer, work: &Path, schema: &str) -> Result<
 }
 
 pub fn part(log: &str) -> Part {
-    let lines: Vec<Value> = log
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect();
-    let line = result::last(log);
+    let (lines, whole) = agent::lines(log);
     // Claude Code writes its own errors as messages of a model `<synthetic>`.
     let answered = lines
         .iter()
         .any(|l| l["type"] == "assistant" && l["message"]["model"] != "<synthetic>");
     Part {
-        worked: answered || line.as_ref().is_some_and(|line| line.total_cost_usd > 0.0),
-        refused: line.is_some_and(|line| line.is_error),
+        worked: answered || result::last(log).is_some_and(|line| line.total_cost_usd > 0.0),
+        unpaid: whole && gave_up(&lines),
         silent: lines.is_empty(),
     }
+}
+
+/// Its `result` says an error that cost nothing, and only Claude Code itself (`<synthetic>`) wrote a message.
+fn gave_up(lines: &[Value]) -> bool {
+    let zero = |of: &Value, names: &[&str]| {
+        names
+            .iter()
+            .all(|name| of[name].as_f64().is_none_or(|n| n == 0.0))
+    };
+    let mut gave_up = false;
+    for line in lines {
+        let nothing = match line["type"].as_str().unwrap_or_default() {
+            "system" => line["subtype"] != "thinking_tokens",
+            "rate_limit_event" => true,
+            "assistant" => line["message"]["model"] == "<synthetic>",
+            "result" => {
+                gave_up = line["is_error"] == true;
+                zero(line, &["total_cost_usd"])
+                    && zero(
+                        &line["usage"],
+                        &[
+                            "input_tokens",
+                            "output_tokens",
+                            "cache_read_input_tokens",
+                            "cache_creation_input_tokens",
+                        ],
+                    )
+                    && line["modelUsage"].as_object().is_none_or(|models| {
+                        models.values().all(|model| {
+                            zero(
+                                model,
+                                &[
+                                    "inputTokens",
+                                    "outputTokens",
+                                    "cacheReadInputTokens",
+                                    "cacheCreationInputTokens",
+                                    "costUSD",
+                                ],
+                            )
+                        })
+                    })
+            }
+            _ => false,
+        };
+        if !nothing {
+            return false;
+        }
+    }
+    gave_up
+}
+
+/// The input of the requests in the logs that came from the cache, and all of it. A log says the usage of a request
+/// with each block of its answer, so each message counts once.
+pub fn input_tokens(logs: &[String]) -> (u64, u64) {
+    let mut seen = HashSet::new();
+    let (mut cached, mut all) = (0, 0);
+    for line in logs.iter().flat_map(|log| agent::lines(log).0) {
+        let message = &line["message"];
+        let usage = &message["usage"];
+        if line["type"] != "assistant"
+            || !usage.is_object()
+            || !message["id"]
+                .as_str()
+                .is_some_and(|id| seen.insert(id.to_string()))
+        {
+            continue;
+        }
+        let tokens = |name: &str| usage[name].as_u64().unwrap_or(0);
+        let read = tokens("cache_read_input_tokens");
+        cached += read;
+        all += read + tokens("input_tokens") + tokens("cache_creation_input_tokens");
+    }
+    (cached, all)
 }
 
 /// Where Claude Code keeps its sessions. Tests have a folder of their own and never touch the owner's.

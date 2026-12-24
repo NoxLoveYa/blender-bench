@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use super::price::{self, Usage};
-use crate::agent::{Ending, Part};
+use crate::agent::{self, Ending, Part};
 use crate::result::{self, Verdict};
 
 /// What an error says when the model itself is why the session ended: its context is full, or it was stopped for what
@@ -55,21 +55,63 @@ pub fn session_in(log: &str) -> Option<String> {
 }
 
 pub fn part(log: &str) -> Part {
+    let (lines, whole) = agent::lines(log);
     let mut part = Part {
         worked: false,
-        refused: false,
+        unpaid: whole && gave_up(&lines),
         silent: true,
     };
-    for line in lines(log) {
+    for line in &lines {
         match line["type"].as_str().unwrap_or_default() {
             "thread.started" => part.silent = false,
-            "turn.failed" => part.refused = true,
             "turn.completed" => part.worked |= line["usage"]["output_tokens"].as_u64() > Some(0),
             kind if kind.starts_with("item.") => part.worked |= line["item"]["type"] != "error",
             _ => {}
         }
     }
     part
+}
+
+/// The turn failed with no item but errors. A stream that broke had reached the model, unless the request itself
+/// could not be sent.
+fn gave_up(lines: &[Value]) -> bool {
+    let broke = |message: &Value| {
+        let message = message.as_str().unwrap_or_default();
+        message.contains("stream disconnected") && !message.contains("error sending request")
+    };
+    let mut gave_up = false;
+    for line in lines {
+        let nothing = match line["type"].as_str().unwrap_or_default() {
+            "thread.started" | "turn.started" => true,
+            "error" => !broke(&line["message"]),
+            "turn.failed" => {
+                gave_up = true;
+                !broke(&line["error"]["message"])
+            }
+            "item.started" | "item.updated" | "item.completed" => line["item"]["type"] == "error",
+            _ => false,
+        };
+        if !nothing {
+            return false;
+        }
+    }
+    gave_up
+}
+
+/// The input that came from the cache, and all of it, of the logs of one thread. The `usage` of a turn that resumes
+/// one is a total of the whole thread, so the last one holds them all.
+pub fn input_tokens(logs: &[String]) -> (u64, u64) {
+    let last = logs.iter().rev().find_map(|log| {
+        lines(log)
+            .filter(|line| line["type"] == "turn.completed")
+            .last()
+    });
+    let tokens = |name: &str| {
+        last.as_ref()
+            .and_then(|line| line["usage"][name].as_u64())
+            .unwrap_or(0)
+    };
+    (tokens("cached_input_tokens"), tokens("input_tokens"))
 }
 
 /// `stderr` explains a log without an end.
@@ -146,6 +188,9 @@ mod tests {
         assert!((ending.cost_usd - 5.92).abs() < 1e-9, "{}", ending.cost_usd);
         assert_eq!((ending.turns, ending.model_seconds), (2, 0.0));
         assert_eq!(ending.answer.unwrap(), "```json\n{\"results\":[]}\n```");
+        // A resumed thread's usage is a total: the last one counts alone, and a part without one changes nothing.
+        let parts = [LOG.replace("800000", "1"), LOG.to_string(), String::new()];
+        assert_eq!(input_tokens(&parts), (800_000, 1_000_000));
         // A model with no known price: unknown, not free of charge in the report.
         assert_eq!(super::ending("gpt-9", LOG, "").cost_usd, 0.0);
     }
