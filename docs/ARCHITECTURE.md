@@ -22,7 +22,8 @@ experiments/<id>/                          not tracked
                      out/, work/ (what else the build left), shots/<view>.png, shots/turn/00.png to 35.png
   judgement.json         the owner's ranking and notes; judgement.lock: one write at a time
   reviews/review-<n>/review.json, work.txt, pass-<p>.json (run, letter, marks, note),
-                     pass-<p>.prompt.md, .log.jsonl, .stderr.log (pass-<p>-again.*: its second try)
+                     pass-<p>.prompt.md, .log.jsonl, .stderr.log (pass-<p>-again.*: its second try),
+                     pass-<p>.damaged-<n>.json (a marks file that could not be used, kept)
 ```
 
 JSON files are written to a temporary name, then renamed, so that a reader never sees half a file. Ids (folder and file
@@ -106,7 +107,8 @@ other field. `agent.rs` is the one `match` between them. `providers::MODELS` is 
 
 - Nothing of the owner's: `--ignore-user-config`, `--ignore-rules`, `--ephemeral`, and no project docs or folders above
   the work folder. The owner's skills in `~/.agents/skills` and `~/.codex/skills` are switched off by path, the bundled
-  ones by a setting.
+  ones by a setting. They are looked for as Codex does: 6 folders deep, through links, not in hidden folders, 2000
+  folders per root; a folder that cannot be read refuses the session.
 - No web search, subagents, memories, apps, plugins, hooks, browser or computer use, or image generation (`SETTINGS`
   and `OFF`). `--strict-config` refuses a setting that a later Codex does not know. Codex calls `-c` deprecated: if it
   goes, `gpt-` sessions halt until `codex.rs` is changed.
@@ -159,14 +161,19 @@ Any other failure leaves the run `Built`, and the next start tries again.
 
 A review is asked for by `NewExperiment.review` (written as `review-1` when the experiment is made) or `Store::review`
 (a finished benchmark only). Each one adds a folder; none is overwritten. The same runner does them after the pictures,
-once every run has ended, one at a time (`runner/review.rs`). A stop, a halt or a crash leaves it `Waiting`; the next
-start goes on and keeps the passes done. A review that halts does not hold back the next one. A benchmark whose runs
-all failed gets `Done` with no scores and no session.
+once every run has ended, one at a time (`runner/review.rs`). A stop, a halt or a crash leaves it `Waiting` with a
+reason; only `Store::start` goes on with it and keeps the passes done. The runner that `Store::review` starts does the
+reviews that wait without a reason. A review that halts does not hold back the next one, but after a usage limit or the
+like no further session of that provider starts in this runner. A benchmark whose runs all failed gets `Done` with no
+scores and no session.
 
 - **Three passes**, one after another, each a fresh session over all runs with pictures. A run's score is the mean.
+  A pass is done when its `pass-<p>.json` holds its marks, whatever `review.json` counts. When the state cannot be
+  written, no further session starts.
 - **Blind** (`review/blind.rs`): a folder with random names like a build's, holding `reference/<view>`, the case's
   other pictures in `refs/`, and `<letter>/` with the views and the turntable frames at yaw 40, 140, 220 and 320 that no
-  view is within 10 degrees of. Letters and their order are random in each pass. Every picture is decoded and written
+  view is within 10 degrees of. Letters and their order are random in each pass. The copies are numbered, so that no
+  two source names fall on one file. Every picture is decoded and written
   anew as JPEG, because Blender puts the path of the .blend into its PNGs, and all pictures of a pass go into one
   request. The prompt (`review/prompt.md`) holds the case's prompt and each result's size and triangles: nothing about
   versions, models, skills, times or costs.
@@ -175,8 +182,9 @@ all failed gets `Done` with no scores and no session.
 - A Codex session can open nothing: the pictures are attached (`--image`) in the order the prompt lists them, the shell
   and `view_image` are off, the sandbox is `read-only`, and it answers through `--output-schema`. It still has
   `apply_patch` (the sandbox refuses its writes) and the MCP resource readers (no server is configured).
-- An answer that does not fit (`review/answer.rs`) is asked for once again, then the review waits. 30 minutes at most
-  per session.
+- An answer that does not fit (`review/answer.rs`) is asked for once again, then the review waits: `MOST_SESSIONS`, 6,
+  at most in one go. A session that did not finish, as after a refusal or a full context, is not tried again. 30 minutes
+  at most per session.
 - The ranking is a pure function (`figures::ranking`); its rules are in `docs/AGENT-GUIDE.md`, "What a score means".
 - One session sees all pictures. A real reviewer has seen 46; past about 40 results they may not fit, and a pass would
   have to score in groups.

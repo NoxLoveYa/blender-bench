@@ -5,8 +5,6 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
-
 use crate::providers::provider_of;
 use crate::result::Verdict;
 use crate::{Provider, Result, Reviewer, Version, claude, codex};
@@ -35,8 +33,8 @@ pub struct Ending {
     pub model_seconds: f64,
     pub cost_usd: f64,
     pub turns: u32,
-    /// The answer of a review pass.
-    pub answer: Option<Value>,
+    /// What the session answered, as text; only a review reads it.
+    pub answer: Option<String>,
 }
 
 /// What a review pass gives its session, in its blind folder.

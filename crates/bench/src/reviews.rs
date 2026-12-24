@@ -119,6 +119,22 @@ pub fn add(experiment: &Path, reviewer: &Reviewer, by: &str) -> Result<String> {
     Ok(id)
 }
 
+/// Gives a review whose runner did not start a reason, so that only `Store::start` does it later.
+pub fn did_not_start(experiment: &Path, id: &str, why: &str) {
+    let Some(mut review) = read(experiment)
+        .ok()
+        .and_then(|all| all.into_iter().find(|r| r.id == id))
+    else {
+        return;
+    };
+    if review.state == ReviewState::Waiting && review.reason.is_empty() {
+        review.reason = format!("Did not start: {why}");
+        if let Err(e) = save(experiment, &review) {
+            eprintln!("{e}");
+        }
+    }
+}
+
 /// `add` for a benchmark that is finished.
 pub fn ask(store: &Store, id: &str, reviewer: &Reviewer, by: &str) -> Result<String> {
     if !Counts::of(&store.experiment(id)?).is_finished() {

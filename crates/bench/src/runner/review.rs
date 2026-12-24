@@ -4,35 +4,43 @@ mod answer;
 mod blind;
 
 use std::fs::{self, File};
+use std::io;
 use std::path::Path;
 use std::process::Stdio;
+use std::slice;
+use std::sync::atomic::Ordering;
+use std::thread;
 use std::time::{Duration, Instant};
 
-use super::Work;
 use super::build::{self, WORK_NOTE};
+use super::{STOPPED, Start, Work};
 use crate::agent::{self, ReviewInput};
 use crate::figures::Counts;
-use crate::files::{at, read_json, write_json};
+use crate::files::{at, write_json};
 use crate::freeze::now;
 use crate::process::{Ended, Tree};
 use crate::providers::provider_of;
-use crate::result::Verdict;
+use crate::result::{self, Verdict};
 use crate::{
-    Experiment, PASSES, Provider, Result, Review, ReviewState, Run, State, places, reviews,
+    Experiment, PASSES, Provider, Result, Review, ReviewState, Run, Score, State, places, reviews,
 };
 
 /// The longest one session may take.
 const LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How long the disk is tried for the marks of a session, which was paid for.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// Why a review that a crash cut off waits.
+const INTERRUPTED: &str = "Interrupted";
 
 /// Why a session gave no marks.
 enum Trouble {
-    /// Not the answer's fault: usage limit, network, sign-in, a stop.
+    /// No new try: usage limit, network, sign-in, a stop, or a session that did not finish, as after a refusal.
     Halt(String),
-    /// An answer that cannot be used.
+    /// An answer that cannot be read or does not fit.
     Bad(String),
 }
 
-/// The next review to do, once every run has ended.
+/// The next review to do, once every run has ended. One with a reason waits for `Store::start`.
 fn next(work: &Work, tried: &[String]) -> Option<(Experiment, Review)> {
     let experiment = work
         .store
@@ -45,7 +53,7 @@ fn next(work: &Work, tried: &[String]) -> Option<(Experiment, Review)> {
     let review = experiment
         .reviews
         .iter()
-        .find(|r| r.state != ReviewState::Done && !tried.contains(&r.id))?
+        .find(|r| r.state == ReviewState::Waiting && r.reason.is_empty() && !tried.contains(&r.id))?
         .clone();
     Some((experiment, review))
 }
@@ -57,22 +65,28 @@ pub fn waits(work: &Work, tried: &[String]) -> bool {
 
 /// Does every review that is asked for, each once: one that halts does not hold back the others.
 pub fn reviews(work: &Work, tried: &mut Vec<String>) {
-    while !work.stopped() {
-        let Some((experiment, mut review)) = next(work, tried) else {
-            break;
-        };
+    while let Some((experiment, mut review)) = next(work, tried) {
         tried.push(review.id.clone());
-        one(work, &experiment, &mut review);
+        if work.stopped() {
+            // Without a reason, the next review that is asked for would do this one too.
+            review.reason = STOPPED.into();
+            let _ = save(work, &review);
+        } else {
+            one(work, &experiment, &mut review);
+        }
     }
 }
 
-/// Puts a review that was at work or had a reason back to waiting; its passes stay.
-pub fn recover(experiment: &Path, review: &mut Review) -> Result<()> {
-    if review.state == ReviewState::Done
-        || (review.state == ReviewState::Waiting && review.reason.is_empty())
-    {
-        return Ok(());
-    }
+/// Puts a review that a crash left at work back to waiting; its passes stay. `Start::Continue` also takes up one that
+/// waits for a reason; for any other start it goes on waiting.
+pub fn recover(experiment: &Path, review: &mut Review, start: Start) -> Result<()> {
+    let reason = match (start, review.state) {
+        (_, ReviewState::Done) => return Ok(()),
+        (Start::Continue, ReviewState::Waiting) if review.reason.is_empty() => return Ok(()),
+        (Start::Continue, _) => "",
+        (Start::Review, ReviewState::Reviewing) => INTERRUPTED,
+        (Start::Review, ReviewState::Waiting) => return Ok(()),
+    };
     if review.state == ReviewState::Reviewing
         && let Ok(folder) =
             fs::read_to_string(reviews::folder(experiment, &review.id).join(WORK_NOTE))
@@ -80,76 +94,103 @@ pub fn recover(experiment: &Path, review: &mut Review) -> Result<()> {
         build::remove_work(folder.trim().as_ref());
     }
     review.state = ReviewState::Waiting;
-    review.reason.clear();
+    review.reason = reason.into();
     reviews::save(experiment, review)
 }
 
-fn save(work: &Work, review: &Review) {
+/// Writes the state. When that fails no further session may start: what it spends would not be on record.
+fn save(work: &Work, review: &Review) -> Result<()> {
     let experiment = work.store.experiment_dir(&work.experiment.id);
-    // The next start does the pass again, so a full disk is no reason to end here.
-    if let Err(e) = reviews::save(&experiment, review) {
+    let saved = reviews::save(&experiment, review);
+    if let Err(e) = &saved {
         eprintln!("{e}");
     }
     (work.changed)();
+    saved
 }
 
 fn one(work: &Work, experiment: &Experiment, review: &mut Review) {
-    let folder = reviews::folder(&work.store.experiment_dir(&experiment.id), &review.id);
     // A failed run has no pictures: it counts 0 and is not shown.
     let runs: Vec<&Run> = experiment
         .runs
         .iter()
         .filter(|r| r.outcome.state == State::Done)
         .collect();
-    let mut outcome = Ok(());
+    match scores(work, experiment, &runs, review) {
+        Ok(Some(scores)) => {
+            (review.state, review.scores) = (ReviewState::Done, scores);
+            review.reason.clear();
+        }
+        // A stop ended the wait for a place, and that is saved.
+        Ok(None) => return,
+        Err(reason) => (review.state, review.reason) = (ReviewState::Waiting, reason),
+    }
+    let _ = save(work, review);
+}
+
+/// The scores of a review, after a session for each pass that is not on disk yet. None: a stop ended the wait for a
+/// place.
+fn scores(
+    work: &Work,
+    experiment: &Experiment,
+    runs: &[&Run],
+    review: &mut Review,
+) -> Result<Option<Vec<Score>>> {
+    let folder = reviews::folder(&work.store.experiment_dir(&experiment.id), &review.id);
+    let ids: Vec<String> = runs.iter().map(|r| r.id.clone()).collect();
+    // The files say which passes are done: a crash can come before `review.json` counts one.
+    let mut passes = (1..=PASSES)
+        .map(|n| done_pass(&folder, n, &ids))
+        .collect::<Result<Vec<_>>>()?;
+    review.passes = passes.iter().flatten().count() as u32;
     if !runs.is_empty() && review.passes < PASSES {
         let place = work.place(
             places::take,
             || false,
             |reason| {
                 review.reason = reason.into();
-                save(work, review);
+                let _ = save(work, review);
             },
-        );
-        let _place = match place {
-            Ok(Some(place)) => place,
-            Ok(None) => return,
-            Err(reason) => {
-                review.reason = reason;
-                return save(work, review);
-            }
+        )?;
+        let Some(_place) = place else {
+            return Ok(None);
         };
         review.state = ReviewState::Reviewing;
         review.started = Some(now());
         review.reason.clear();
-        save(work, review);
-        for n in review.passes + 1..=PASSES {
-            outcome = pass(work, experiment, &runs, &folder, n, review);
-            if outcome.is_err() {
-                break;
+        save(work, review)?;
+        for (n, done) in (1..).zip(&mut passes) {
+            if done.is_none() {
+                *done = Some(pass(work, experiment, runs, &folder, n, review)?);
+                review.passes += 1;
+                save(work, review)?;
             }
-            review.passes = n;
-            save(work, review);
         }
     }
-    let scores = outcome.and_then(|()| {
-        let passes = (1..=review.passes)
-            .map(|n| read_json(&folder.join(format!("pass-{n}.json"))))
-            .collect::<Result<Vec<_>>>();
-        let ids: Vec<String> = runs.iter().map(|r| r.id.clone()).collect();
-        passes
-            .and_then(|passes| answer::combine(&passes, &ids))
-            // Damaged passes would be read again for ever.
-            .inspect_err(|_| review.passes = 0)
-    });
-    match scores {
-        Ok(scores) => {
-            (review.state, review.scores) = (ReviewState::Done, scores);
-            review.reason.clear();
-        }
-        Err(reason) => (review.state, review.reason) = (ReviewState::Waiting, reason),
+    let passes: Vec<_> = passes.into_iter().flatten().collect();
+    answer::combine(&passes, &ids).map(Some)
+}
+
+/// The marks of pass `n`, if its file holds them. A damaged file is put aside, so that this pass alone is done again.
+/// One that cannot be read at the moment is an error: its session was paid for.
+fn done_pass(folder: &Path, n: u32, runs: &[String]) -> Result<Option<Vec<answer::Mark>>> {
+    let file = folder.join(format!("pass-{n}.json"));
+    let bytes = match fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(at(&file)(e)),
+    };
+    let marks = serde_json::from_slice::<Vec<answer::Mark>>(&bytes)
+        .ok()
+        .filter(|marks| answer::combine(slice::from_ref(marks), runs).is_ok());
+    if marks.is_none()
+        && let Some(aside) = (1..)
+            .map(|i| folder.join(format!("pass-{n}.damaged-{i}.json")))
+            .find(|aside| !aside.exists())
+    {
+        fs::rename(&file, aside).map_err(at(&file))?;
     }
-    save(work, review);
+    Ok(marks)
 }
 
 /// Pass `n`, with one more try for an answer that does not fit. Writes `pass-<n>.json`.
@@ -160,11 +201,14 @@ fn pass(
     folder: &Path,
     n: u32,
     review: &mut Review,
-) -> Result<()> {
+) -> Result<Vec<answer::Mark>> {
     let mut why = String::new();
     for name in [format!("pass-{n}"), format!("pass-{n}-again")] {
         match session(work, experiment, runs, folder, &name, review) {
-            Ok(marks) => return write_json(&folder.join(format!("pass-{n}.json")), &marks),
+            Ok(marks) => {
+                write_marks(&folder.join(format!("pass-{n}.json")), &marks)?;
+                return Ok(marks);
+            }
             Err(Trouble::Halt(reason)) => return Err(reason),
             Err(Trouble::Bad(reason)) => why = reason,
         }
@@ -172,6 +216,16 @@ fn pass(
     Err(format!("The reviewer's answer does not fit: {why}"))
 }
 
+/// A full disk or a virus scanner may let go in a moment, and the session need not be paid for again.
+fn write_marks(file: &Path, marks: &[answer::Mark]) -> Result<()> {
+    let end = Instant::now() + PATIENCE;
+    loop {
+        match write_json(file, &marks) {
+            Err(_) if Instant::now() < end => thread::sleep(Duration::from_millis(200)),
+            written => return written,
+        }
+    }
+}
 /// One fresh session over all results, in a blind folder of its own.
 fn session(
     work: &Work,
@@ -220,8 +274,17 @@ fn ask(
         .stdout(Stdio::from(File::create(&log_file).map_err(open)?))
         .stderr(Stdio::from(File::create(&error_file).map_err(open)?));
 
-    let start = Instant::now();
     let program = provider.program();
+    // Looked at right before each session: a stop or a halt may have come since the last one.
+    if work.stopped() {
+        return Err(halt(STOPPED.into()));
+    }
+    if work.halted(provider).load(Ordering::SeqCst) {
+        return Err(halt(format!(
+            "Not started: an earlier session of {program} halted"
+        )));
+    }
+    let start = Instant::now();
     let ended = Tree::spawn(&mut command)
         .map_err(|e| halt(format!("{program} did not start: {e}")))?
         .wait(LIMIT, &work.stop)
@@ -241,9 +304,18 @@ fn ask(
     }
     match ending.verdict {
         Verdict::Completed => {}
-        Verdict::Failed(reason) => return Err(Trouble::Bad(reason)),
-        Verdict::Halt(reason) => return Err(halt(reason)),
+        // A refusal or a full context would only come again.
+        Verdict::Failed(reason) => return Err(halt(reason)),
+        Verdict::Halt(reason) => {
+            // Nor would another review of this provider get further now.
+            work.halted(provider).store(true, Ordering::SeqCst);
+            return Err(halt(reason));
+        }
     }
-    let answer = ending.answer.unwrap_or_default();
+    let answer = ending
+        .answer
+        .as_deref()
+        .and_then(result::json_in)
+        .unwrap_or_default();
     answer::parse(&answer, &filled.labels).map_err(Trouble::Bad)
 }

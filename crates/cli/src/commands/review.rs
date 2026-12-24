@@ -37,6 +37,7 @@ pub fn reviewers(args: Args) -> Result<Output> {
     Ok(Output::Json(json!({
         "reviewers": all,
         "review_sessions": bench::PASSES,
+        "review_sessions_most": bench::MOST_SESSIONS,
     })))
 }
 
@@ -55,6 +56,7 @@ pub fn review(args: Args) -> Result<Output> {
         "review": review,
         "reviewer": report::reviewer(&asked),
         "review_sessions": bench::PASSES,
+        "review_sessions_most": bench::MOST_SESSIONS,
         "warning": report::warning(&versions, &asked),
     })))
 }

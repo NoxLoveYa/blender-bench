@@ -132,6 +132,8 @@ fn counted(kind: &str, work: impl FnOnce()) {
 
 const USAGE_LIMIT: &str = r#"{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"You've hit your limit"}"#;
 
+const REFUSAL: &str = r#"{"type":"result","subtype":"success","is_error":true,"stop_reason":"refusal","result":"I will not score these."}"#;
+
 /// The model `claude-limit` hits its usage limit, `claude-kaput` fails; all others deliver.
 fn stand_in_claude(args: &[String]) {
     let stub = PathBuf::from(std::env::var_os("BENCH_STUB_DIR").unwrap());
@@ -207,16 +209,20 @@ fn copy_folder(from: &Path, to: &Path) {
     }
 }
 
-/// Keeps what session `n` got as `blind-n/`, `prompt-n` and `args-n`. Its marks say how red the picture behind each
-/// letter is, so that a test can tell whether they came back to the right run. The session in `limit-review` hits
-/// the usage limit; `bad` says how many of the next answers do not fit.
+/// Keeps what session `n` got as `blind-n/`, `prompt-n` and `args-n`, and waits while `hold-review` is there. Its
+/// marks say how red the picture behind each letter is, so that a test can tell whether they came back to the right
+/// run. The session in `limit-review` hits the usage limit and with `refuse` every one refuses; `bad` says how many
+/// of the next answers do not fit, and with `every-other-bad` every odd session gives such an answer.
 fn stand_in_reviewer(args: &[String], schema: &str, stub: &Path) {
     let mut prompt = String::new();
     std::io::stdin().read_to_string(&mut prompt).unwrap();
     let n = count(stub, "prompt-") + 1;
-    fs::write(stub.join(format!("prompt-{n}")), prompt).unwrap();
+    fs::write(stub.join(format!("prompt-{n}")), &prompt).unwrap();
     fs::write(stub.join(format!("args-{n}")), args.join("\n")).unwrap();
     copy_folder(Path::new("."), &stub.join(format!("blind-{n}")));
+    wait_until("release of the reviewer", || {
+        !stub.join("hold-review").exists()
+    });
     let number = |file: &str| -> usize {
         fs::read_to_string(stub.join(file)).map_or(0, |text| text.parse().unwrap())
     };
@@ -224,8 +230,14 @@ fn stand_in_reviewer(args: &[String], schema: &str, stub: &Path) {
         println!("{USAGE_LIMIT}");
         return;
     }
+    if stub.join("refuse").exists() {
+        println!("{REFUSAL}");
+        return;
+    }
     let bad = number("bad");
-    let results: Vec<Value> = if bad > 0 {
+    let results: Vec<Value> = if stub.join("every-other-bad").exists() && n % 2 == 1 {
+        Vec::new()
+    } else if bad > 0 {
         fs::write(stub.join("bad"), (bad - 1).to_string()).unwrap();
         Vec::new()
     } else {
@@ -236,9 +248,13 @@ fn stand_in_reviewer(args: &[String], schema: &str, stub: &Path) {
             .iter()
             .map(|label| {
                 let label = label.as_str().unwrap();
-                let picture = image::open(Path::new(label).join("front.jpg"))
-                    .unwrap()
-                    .to_rgb8();
+                let front = prompt
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("- ")?.split_once(": the view \"front\""))
+                    .map(|(path, _)| path)
+                    .find(|path| path.starts_with(&format!("{label}/")))
+                    .unwrap();
+                let picture = image::open(front).unwrap().to_rgb8();
                 let middle = picture.get_pixel(picture.width() / 2, picture.height() / 2);
                 let mark = f64::from(middle.0[0]) / 25.5;
                 serde_json::json!({ "label": label, "shape": mark, "joins": mark, "materials": mark,
@@ -939,6 +955,7 @@ fn a_review_is_blind_and_goes_on_after_a_halt() {
     ];
     let plan = bench.ok(&[&["plan"][..], &asked].concat());
     assert_eq!(plan["review_sessions"], 3, "{plan}");
+    assert_eq!(plan["review_sessions_most"], 6, "{plan}");
     // Its model is one of the compared ones, and they differ.
     assert!(plan["warning"].is_string(), "{plan}");
 
@@ -1115,8 +1132,8 @@ fn a_mixed_benchmark_runs_each_model_in_its_own_program() {
     assert_eq!(
         plan["spends"],
         serde_json::json!([
-            { "account": "Claude allowance", "builds": 1, "review_sessions": 0 },
-            { "account": "ChatGPT plan", "builds": 2, "review_sessions": 3 },
+            { "account": "Claude allowance", "builds": 1, "review_sessions": 0, "review_sessions_most": 0 },
+            { "account": "ChatGPT plan", "builds": 2, "review_sessions": 3, "review_sessions_most": 6 },
         ])
     );
     let started = bench.ok(&[&["start", "--by", "test"][..], &asked].concat());
@@ -1204,7 +1221,8 @@ fn a_mixed_benchmark_runs_each_model_in_its_own_program() {
             .filter_map(|a| a.strip_prefix("--image="))
             .collect();
         assert_eq!(attached, listed(&prompt), "{prompt}");
-        assert!(attached.contains(&"refs/lid_top.jpg"), "{args}");
+        assert!(prompt.contains(": \"lid,top.png\""), "{prompt}");
+        assert!(!attached.iter().any(|path| path.contains(',')), "{args}");
         assert!(
             prompt.contains("attached") && !prompt.contains("Read tool"),
             "{prompt}"

@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 use std::fs::{self, File};
-use std::io::BufWriter;
+use std::io::{BufWriter, Write as _};
 use std::path::Path;
 
 use image::codecs::jpeg::JpegEncoder;
@@ -73,11 +73,18 @@ fn put(from: &Path, folder: &Path, name: &str) -> Result<String> {
     });
     let file = format!("{name}.jpg");
     let target = folder.join(&file);
-    let out = BufWriter::new(File::create(&target).map_err(at(&target))?);
-    JpegEncoder::new_with_quality(out, QUALITY)
+    let mut out = BufWriter::new(File::create(&target).map_err(at(&target))?);
+    JpegEncoder::new_with_quality(&mut out, QUALITY)
         .encode_image(&flat)
         .map_err(|e| format!("{}: {e}", target.display()))?;
+    // Dropping would swallow the error of the last bytes.
+    out.flush().map_err(at(&target))?;
     Ok(file)
+}
+
+/// The name of the next picture's copy: a number, so that no two source names can fall on one file.
+fn numbered(pictures: &[String]) -> String {
+    format!("{:02}", pictures.len() + 1)
 }
 
 fn name_of(file: &Path) -> String {
@@ -87,7 +94,8 @@ fn name_of(file: &Path) -> String {
         .into_owned()
 }
 
-/// The case's pictures that are not the reference of a view, the frames of a video among them.
+/// The case's pictures that are not the reference of a view, the frames of a video among them; each is listed with
+/// the name it had under `shown`, and copied into `to`.
 fn other_references(
     experiment: &Experiment,
     from: &Path,
@@ -109,8 +117,7 @@ fn other_references(
         if file.is_dir() {
             let inner = format!("{shown}{name}/");
             let mut frames = String::new();
-            let to = to.join(&name);
-            other_references(experiment, &file, &to, &inner, &mut frames, pictures)?;
+            other_references(experiment, &file, to, &inner, &mut frames, pictures)?;
             if let Some(video) = name.strip_suffix("-frames") {
                 let _ = writeln!(
                     lines,
@@ -122,11 +129,9 @@ fn other_references(
             && !(is_video(&file) && frames_dir(&file).is_dir())
             && is_one_of(&file, &["png", "jpg", "jpeg", "webp", "gif"])
         {
-            // A comma would split the name where pictures are given on a command line.
-            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-            let written = put(&file, to, &stem.replace(',', "_"))?;
-            let _ = writeln!(lines, "- {shown}{written}");
-            pictures.push(format!("{shown}{written}"));
+            let written = put(&file, to, &numbered(pictures))?;
+            let _ = writeln!(lines, "- refs/{written}: \"{shown}{name}\"");
+            pictures.push(format!("refs/{written}"));
         }
     }
     Ok(())
@@ -154,7 +159,7 @@ pub fn fill(
             let written = put(
                 &experiment.case_dir.join(file),
                 &folder.join("reference"),
-                &view.name,
+                &numbered(&pictures),
             )?;
             pictures.push(format!("reference/{written}"));
             let _ = writeln!(
@@ -170,7 +175,7 @@ pub fn fill(
         experiment,
         &refs,
         &folder.join("refs"),
-        "refs/",
+        "",
         &mut reference,
         &mut pictures,
     )?;
@@ -206,7 +211,7 @@ pub fn fill(
         }
         for view in &experiment.case.views {
             let from = shots.join(format!("{}.png", view.name));
-            let written = put(&from, &target, &view.name)?;
+            let written = put(&from, &target, &numbered(&pictures))?;
             pictures.push(format!("{letter}/{written}"));
             let _ = writeln!(
                 results,
@@ -217,7 +222,7 @@ pub fn fill(
         }
         for &yaw in &turns {
             let from = shots.join("turn").join(format!("{:02}.png", yaw / 10));
-            let written = put(&from, &target, &format!("turn-{yaw}"))?;
+            let written = put(&from, &target, &numbered(&pictures))?;
             pictures.push(format!("{letter}/{written}"));
             let _ = writeln!(
                 results,

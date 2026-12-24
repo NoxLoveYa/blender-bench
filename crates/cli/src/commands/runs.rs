@@ -50,6 +50,7 @@ fn planned(store: &Store, args: &Args) -> Result<(NewExperiment, Value)> {
         "human_first": new.human_first,
         "reviewer": new.review.as_ref().map(report::reviewer),
         "review_sessions": new.review.as_ref().map_or(0, |_| bench::PASSES),
+        "review_sessions_most": new.review.as_ref().map_or(0, |_| bench::MOST_SESSIONS),
         "spends": report::spends(&versions, new.repeats, new.review.as_ref()),
         "warning": new.review.as_ref().and_then(|r| report::warning(&versions, r)),
     });
