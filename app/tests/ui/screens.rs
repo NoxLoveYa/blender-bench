@@ -9,7 +9,7 @@ use crate::support::open;
 fn the_demo_opens_each_screen() {
     let opened = open(1280, 800);
     let window = &opened.window;
-    assert_eq!(window.global::<Home>().get_rows().row_count(), 3);
+    assert_eq!(window.global::<Home>().get_rows().row_count(), 5);
     opened.app.open("3-crate");
     for screen in [
         Screen::Compare,

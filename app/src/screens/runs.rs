@@ -95,6 +95,14 @@ pub fn redraw(app: &App) {
     });
     app.want(wants);
     draw(app);
+    // Details that are open tell what the run came to since.
+    let folder = app.runs().folder.borrow().clone();
+    let window = app.window();
+    if window.global::<Details>().get_open()
+        && let Some(run) = app.data(|d| d.opened()?.runs.iter().find(|r| r.dir == folder).cloned())
+    {
+        write_details(app, run);
+    }
 }
 
 pub fn draw(app: &App) {
@@ -163,6 +171,11 @@ pub fn show_details(app: &App, index: usize) {
     let Some((run, _)) = at(app, index) else {
         return;
     };
+    write_details(app, run);
+    app.window().global::<Details>().set_open(true);
+}
+
+fn write_details(app: &App, run: Run) {
     let version = app.data(|data| {
         let versions = &data.opened()?.versions;
         versions
@@ -177,5 +190,4 @@ pub fn show_details(app: &App, index: usize) {
     details.set_text(words::details(&run.outcome).into());
     details.set_outside(run.outcome.outside.join("\n").into());
     app.runs().folder.replace(run.dir);
-    details.set_open(true);
 }

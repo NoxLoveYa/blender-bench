@@ -4,13 +4,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use bench::{Experiment, State as RunState};
-use slint::{ComponentHandle as _, ModelRc, VecModel};
+use slint::{ComponentHandle as _, Model as _, ModelRc, VecModel};
 
-use super::{first_shot, update};
+use super::{first_shot, update_by};
 use crate::App;
 use crate::app::Data;
 use crate::pictures::Want;
-use crate::ui::{Home, HomeRow, Icons};
+use crate::ui::{CardMenu, Home, HomeRow, Icons};
 use crate::words;
 use bench::figures::Counts;
 
@@ -84,15 +84,32 @@ pub fn draw(app: &App) {
     let window = app.window();
     let icons = window.global::<Icons>();
     let (rows, running) = app.data(|data| {
-        let row = |experiment| row(app, data, &icons, experiment);
+        let rows = data.experiments.iter();
         (
-            data.experiments.iter().map(row).collect::<Vec<_>>(),
+            rows.map(|e| row(app, data, &icons, e)).collect::<Vec<_>>(),
             data.running.len(),
         )
     });
     let home = window.global::<Home>();
     home.set_sub(words::benchmarks(rows.len(), running).into());
-    update(&app.home().rows, rows);
+
+    // The chosen row and the one whose menu is open are told by their number: they go with their benchmark.
+    let model = &app.home().rows;
+    let moved = |old: i32| {
+        let id = usize::try_from(old)
+            .ok()
+            .and_then(|i| model.row_data(i))?
+            .id;
+        Some(rows.iter().position(|row| row.id == id)? as i32)
+    };
+    let current = moved(home.get_current()).unwrap_or(-1);
+    let menu = window.global::<CardMenu>();
+    let of_menu = (menu.get_group() == "home").then(|| moved(menu.get_index()).unwrap_or(-1));
+    update_by(model, rows, |row| row.id.clone());
+    home.set_current(current);
+    if let Some(index) = of_menu {
+        menu.set_index(index);
+    }
 }
 
 fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRow {
@@ -116,8 +133,10 @@ fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRo
         .collect();
     let picture = |i: usize| shown.get(i).cloned().unwrap_or_default().image;
     HomeRow {
+        id: experiment.id.as_str().into(),
         title: experiment.title.as_str().into(),
-        case: experiment.case.title.as_str().into(),
+        by: words::by(experiment).into(),
+        case: words::other_case(experiment).unwrap_or_default().into(),
         versions: words::list(experiment.versions.iter().map(|v| v.title.as_str())).into(),
         state: state.into(),
         icon,

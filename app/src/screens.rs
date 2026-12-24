@@ -28,6 +28,35 @@ pub fn update<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>)
     }
 }
 
+/// As `update`, for rows that come and go anywhere: each is known by its key, so the others keep their place.
+pub fn update_by<T: Clone + PartialEq + 'static, K: PartialEq>(
+    model: &VecModel<T>,
+    rows: Vec<T>,
+    key: impl Fn(&T) -> K,
+) {
+    for i in (0..model.row_count()).rev() {
+        let old = model.row_data(i).map(|old| key(&old));
+        if !rows.iter().any(|row| Some(key(row)) == old) {
+            model.remove(i);
+        }
+    }
+    let count = rows.len();
+    for (i, row) in rows.into_iter().enumerate() {
+        match model.row_data(i) {
+            Some(old) if key(&old) == key(&row) => {
+                if old != row {
+                    model.set_row_data(i, row);
+                }
+            }
+            _ => model.insert(i, row),
+        }
+    }
+    // Left behind when two changed places.
+    for i in (count..model.row_count()).rev() {
+        model.remove(i);
+    }
+}
+
 /// The picture of this run from an angle of the case.
 fn shot(run: &Run, view: &str) -> PathBuf {
     run.dir.join("shots").join(format!("{view}.png"))

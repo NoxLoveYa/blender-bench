@@ -7,6 +7,8 @@ export enum Screen { home, new, compare, runs, averages, settings }
 export global Nav {
     in-out property <Screen> screen;
     callback go(Screen);
+    // Another window with what this one shows.
+    callback new-window();
 }
 
 // The rows of the menu that is open, for the "..." buttons; a right click uses `CardMenu` with the same rows.
@@ -17,7 +19,11 @@ export global RowMenu {
 }
 
 export struct HomeRow {
+    id: string,
     title: string,
+    // "by blender-agent"; "" for one of the user.
+    by: string,
+    // "" when the title says the same.
     case: string,
     versions: string,
     // What it does now, with its icon.
@@ -109,6 +115,8 @@ export global Benchmark {
     in property <string> sub;
     in property <bool> running;
     in property <bool> unfinished;
+    // It is being started or stopped.
+    in property <bool> changing;
     callback stopped();
     callback continued();
 }
@@ -201,12 +209,16 @@ export global Preferences {
     callback autostart-toggled(bool);
 }
 
+export enum Answer { cancel, main, far }
+
 // A question before something that can't be undone.
 export global Question {
     in property <bool> open;
     in property <string> title;
     in property <string> text;
     in property <string> main;
+    // A third answer; "" for none.
+    in property <string> far;
     in property <string> cancel;
-    callback answered(bool);
+    callback answered(Answer);
 }

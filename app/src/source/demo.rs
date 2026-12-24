@@ -9,7 +9,7 @@ use bench::{
 };
 use image::RgbaImage;
 
-use super::{Changed, Source};
+use super::Source;
 use crate::art::{self, Look, Thing};
 
 /// The grey behind the real pictures, and the paper of a reference.
@@ -27,6 +27,7 @@ struct Data {
     /// Newest first.
     experiments: Vec<Experiment>,
     running: Vec<String>,
+    changes: u64,
     now: u64,
 }
 
@@ -129,6 +130,8 @@ fn building(started: u64) -> Outcome {
     }
 }
 
+/// As the engine says it.
+const FREE_PLACE: &str = "Waits for a free place";
 const LIMIT: &str = "The usage limit of your Claude plan is reached. It resets at 16:00.";
 
 impl Demo {
@@ -274,12 +277,39 @@ impl Demo {
                 ],
             ],
         );
+        // With the title of its case, as an agent leaves it.
+        let mut of_agent = experiment(
+            "5-crate",
+            "Wooden crate",
+            now - 660,
+            &crate_case,
+            &[opus, alone],
+            vec![
+                vec![done(498.0, 1.21, 2980), building(now - 148), waiting("")],
+                vec![building(now - 655), waiting(FREE_PLACE), waiting("")],
+            ],
+        );
+        of_agent.by = "blender-agent".into();
+        let mut of_tuner = experiment(
+            "4-stool",
+            "Shorter rules for UVs",
+            now - 2520,
+            &stool,
+            &[opus, sonnet, haiku],
+            vec![
+                vec![done(664.0, 1.44, 1820), building(now - 236)],
+                vec![done(571.0, 0.66, 1688), waiting("")],
+                vec![done(322.0, 0.09, 956), waiting("")],
+            ],
+        );
+        of_tuner.by = "skills-tuner".into();
         Self {
             state: Mutex::new(Data {
                 cases: vec![crate_case, stool],
                 versions,
-                experiments: vec![running, stopped, finished],
-                running: vec!["3-crate".into()],
+                experiments: vec![of_agent, of_tuner, running, stopped, finished],
+                running: ["5-crate", "4-stool", "3-crate"].map(String::from).to_vec(),
+                changes: 0,
                 now,
             }),
         }
@@ -341,8 +371,20 @@ impl Source for Demo {
         ])
     }
 
-    fn experiments(&self) -> Result<Vec<Experiment>> {
-        Ok(self.state().experiments.clone())
+    fn ids(&self) -> Result<Vec<String>> {
+        let state = self.state();
+        Ok(state.experiments.iter().map(|e| e.id.clone()).collect())
+    }
+
+    /// They change only by `start` and `stop`, which count.
+    fn mark(&self, _id: &str) -> u64 {
+        self.state().changes
+    }
+
+    fn experiment(&self, id: &str) -> Result<Experiment> {
+        let state = self.state();
+        let found = state.experiments.iter().find(|e| e.id == id);
+        found.cloned().ok_or_else(|| "It is not there.".into())
     }
 
     fn create(&self, new: &NewExperiment) -> Result<String> {
@@ -366,8 +408,9 @@ impl Source for Demo {
     }
 
     /// Its next builds seem to begin, and stay so.
-    fn start(&self, id: &str, changed: Changed) -> Result<()> {
+    fn start(&self, id: &str) -> Result<()> {
         let mut state = self.state();
+        state.changes += 1;
         let started = Some(state.now);
         if let Some(experiment) = state.experiments.iter_mut().find(|e| e.id == id) {
             let waiting = experiment
@@ -386,13 +429,12 @@ impl Source for Demo {
             }
         }
         state.running.push(id.into());
-        drop(state);
-        changed();
         Ok(())
     }
 
-    fn stop(&self, id: &str) {
+    fn stop(&self, id: &str) -> Result<()> {
         let mut state = self.state();
+        state.changes += 1;
         state.running.retain(|r| r != id);
         let runs = state
             .experiments
@@ -402,14 +444,11 @@ impl Source for Demo {
         for run in runs.filter(|r| r.outcome.state == State::Building) {
             run.outcome = Outcome::default();
         }
+        Ok(())
     }
 
-    fn stop_all(&self) {
-        self.state().running.clear();
-    }
-
-    fn running(&self) -> Vec<String> {
-        self.state().running.clone()
+    fn is_running(&self, id: &str) -> bool {
+        self.state().running.iter().any(|r| r == id)
     }
 
     fn picture(&self, path: &Path, side: u32) -> Result<RgbaImage> {

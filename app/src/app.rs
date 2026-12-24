@@ -3,24 +3,42 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bench::{Case, Experiment, Version};
+use bench::{Case, Experiment, NewExperiment, Version};
 use nuk::Kit;
 use slint::{ComponentHandle as _, Timer, TimerMode};
 
-use crate::jobs::{Done, Jobs};
+use crate::args::Args;
+use crate::jobs::{Done, Jobs, Tasks};
 use crate::pictures::{Cache, Loaded, Shown, Want};
 use crate::screens::{averages, compare, home, menu, new, runs, version};
-use crate::source::{Changed, Source};
-use crate::ui::{Benchmark, Home, MainWindow, Nav, Question, Screen, Shell};
+use crate::source::Source;
+use crate::ui::{Answer, Benchmark, Home, MainWindow, Nav, Question, Screen, Shell};
+use crate::watch::{News, Watch};
 use crate::words;
 use bench::figures::Counts;
 
-/// What the main button of a question does.
-type Answer = Box<dyn FnOnce(&App)>;
+/// What the buttons of a question do; "Cancel" does nothing.
+type Answered = Box<dyn FnOnce(&App, Answer)>;
+/// Opens another window, in a process of its own.
+type Opener = Box<dyn Fn(&Args) -> bench::Result<()>>;
+
+/// The words of a question before something that can't be undone.
+#[derive(Default)]
+pub struct Ask<'a> {
+    pub title: &'a str,
+    pub text: &'a str,
+    pub main: &'a str,
+    /// A third answer; "" for none.
+    pub far: &'a str,
+    pub cancel: &'a str,
+}
+
+const LOST: &str =
+    "The builds at work are lost. They start again from the beginning when you continue.";
 
 /// What was read last.
 #[derive(Default)]
@@ -28,16 +46,18 @@ pub struct Data {
     pub cases: Vec<Case>,
     pub versions: Vec<Version>,
     /// Newest first.
-    pub experiments: Vec<Experiment>,
+    pub experiments: Vec<Arc<Experiment>>,
     /// The ids of those at work.
     pub running: Vec<String>,
+    /// The ids of those that are being started or stopped.
+    changing: Vec<String>,
     /// The id of the open one.
     pub open: Option<String>,
 }
 
 impl Data {
     pub fn experiment(&self, id: &str) -> Option<&Experiment> {
-        self.experiments.iter().find(|e| e.id == id)
+        self.experiments.iter().map(|e| &**e).find(|e| e.id == id)
     }
 
     pub fn opened(&self) -> Option<&Experiment> {
@@ -62,10 +82,16 @@ struct Inner {
     jobs: Jobs,
     data: RefCell<Data>,
     cache: RefCell<Cache>,
-    /// The experiments will be read again soon: more changes until then need no reading of their own.
-    reading: Arc<AtomicBool>,
-    question: RefCell<Option<Answer>>,
+    watch: Arc<Mutex<Watch>>,
+    /// The look of a second waits for its turn: no other one is needed.
+    looking: Arc<AtomicBool>,
+    /// Since the start.
+    seconds: Cell<u32>,
+    /// Nobody saw the window a second ago.
+    unseen: Cell<bool>,
     second: Timer,
+    question: RefCell<Option<Answered>>,
+    opener: RefCell<Option<Opener>>,
     screen: Cell<Screen>,
     home: home::State,
     form: new::State,
@@ -91,9 +117,13 @@ impl App {
             now,
             data: RefCell::default(),
             cache: RefCell::default(),
-            reading: Arc::default(),
-            question: RefCell::default(),
+            watch: Arc::default(),
+            looking: Arc::default(),
+            seconds: Cell::default(),
+            unseen: Cell::default(),
             second: Timer::default(),
+            question: RefCell::default(),
+            opener: RefCell::default(),
             screen: Cell::new(Screen::Home),
             home: home::State::default(),
             form: new::State::default(),
@@ -111,12 +141,21 @@ impl App {
         compare::connect(&app);
         menu::connect(&app);
         app.refresh();
+        let this = app.clone();
+        let second = Duration::from_secs(1);
+        app.0
+            .second
+            .start(TimerMode::Repeated, second, move || this.second());
         app
     }
 
     fn connect(&self, window: &MainWindow) {
         let app = self.clone();
         window.global::<Nav>().on_go(move |screen| app.go(screen));
+        let app = self.clone();
+        window
+            .global::<Nav>()
+            .on_new_window(move || app.open_this_in_a_window());
         let shell = window.global::<Shell>();
         let app = self.clone();
         shell.on_back(move || app.back());
@@ -124,11 +163,11 @@ impl App {
         shell.on_escape(move || app.back());
 
         let app = self.clone();
-        window.global::<Question>().on_answered(move |yes| {
+        window.global::<Question>().on_answered(move |answer| {
             app.window().global::<Question>().set_open(false);
-            let answer = app.0.question.take();
-            if let Some(answer) = answer.filter(|_| yes) {
-                answer(&app);
+            let answered = app.0.question.take();
+            if let Some(answered) = answered.filter(|_| answer != Answer::Cancel) {
+                answered(&app, answer);
             }
         });
 
@@ -201,121 +240,167 @@ impl App {
         work: impl FnOnce(&dyn Source) -> T + Send + 'static,
         then: impl FnOnce(&App, T) + Send + 'static,
     ) {
+        self.work_on(&self.0.jobs.tasks, work, then);
+    }
+
+    fn work_on<T: Send + 'static>(
+        &self,
+        tasks: &Tasks,
+        work: impl FnOnce(&dyn Source) -> T + Send + 'static,
+        then: impl FnOnce(&App, T) + Send + 'static,
+    ) {
         let source = self.0.source.clone();
-        self.0.jobs.tasks.add(move || {
+        tasks.add(move || -> Done {
             let answer = work(&*source);
             Box::new(move |app: &App| then(app, answer))
         });
     }
 
-    /// Reads the experiments again. Any thread may call it, and as often as it likes.
-    fn refresher(&self) -> Changed {
-        let (tasks, source, reading) = (
-            self.0.jobs.tasks.clone(),
-            self.0.source.clone(),
-            self.0.reading.clone(),
+    /// Looks at every benchmark on disk, after `work`, and goes on with `then` when the window shows what is new. All
+    /// looks are made on one thread, so none brings back what an earlier one saw.
+    fn look_after<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&dyn Source) -> T + Send + 'static,
+        then: impl FnOnce(&App, T) + Send + 'static,
+    ) {
+        let watch = self.0.watch.clone();
+        self.work_on(
+            &self.0.jobs.looks,
+            move |source| (work(source), look(&watch, source, true)),
+            |app, (answer, news)| {
+                app.show(news);
+                then(app, answer);
+            },
         );
-        Arc::new(move || {
-            if reading.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            let (source, reading) = (source.clone(), reading.clone());
-            tasks.add(move || -> Done {
-                // Before the reading: a change during it needs another one.
-                reading.store(false, Ordering::SeqCst);
-                let experiments = source.experiments();
-                Box::new(move |app| app.experiments_read(experiments))
-            });
-        })
     }
 
     pub fn refresh(&self) {
-        self.refresher()();
+        self.look_after(|_| (), |_, ()| ());
     }
 
-    fn experiments_read(&self, read: bench::Result<Vec<Experiment>>) {
+    /// Each second: agents and other windows change the store too. A window nobody sees leaves the disk alone.
+    fn second(&self) {
+        let window = self.window();
+        let unseen = !window.window().is_visible() || window.window().is_minimized();
+        let was_unseen = self.0.unseen.replace(unseen);
+        if unseen {
+            return;
+        }
+        if was_unseen {
+            return self.refresh();
+        }
+        if !self.0.looking.swap(true, Ordering::SeqCst) {
+            let (watch, looking) = (self.0.watch.clone(), self.0.looking.clone());
+            self.work_on(
+                &self.0.jobs.looks,
+                move |source| {
+                    looking.store(false, Ordering::SeqCst);
+                    look(&watch, source, false)
+                },
+                |app, news| app.show(news),
+            );
+        }
+        let seconds = self.0.seconds.get().wrapping_add(1);
+        self.0.seconds.set(seconds);
+        match self.screen() {
+            // The time of a build at work runs.
+            Screen::Runs if self.data(|d| d.open.as_deref().is_some_and(|id| d.is_running(id))) => {
+                runs::draw(self);
+            }
+            // "5 min ago"
+            Screen::Home if seconds.is_multiple_of(60) => home::draw(self),
+            _ => {}
+        }
+    }
+
+    /// Writes what a look brought, and only that: what is open, chosen and scrolled stays.
+    fn show(&self, news: Option<bench::Result<News>>) {
         let window = self.window();
         let home = window.global::<Home>();
-        match read {
-            Ok(experiments) => {
-                self.0.data.borrow_mut().experiments = experiments;
-                home.set_trouble("".into());
-                self.kit().end_lasting("experiments");
-            }
+        let news = match news {
+            None => return,
             // The home screen says it in its middle when there is nothing else to show.
-            Err(trouble) => {
+            Some(Err(trouble)) => {
                 if self.data(|d| !d.experiments.is_empty()) {
                     self.kit().show_lasting("experiments", &trouble);
                 }
                 home.set_trouble(trouble.into());
+                home.set_loaded(true);
+                return;
             }
+            Some(Ok(news)) => news,
+        };
+        home.set_trouble("".into());
+        self.kit().end_lasting("experiments");
+        let opened = || {
+            self.data(|d| {
+                let id = d.open.as_deref()?;
+                let experiment = d.experiments.iter().find(|e| e.id == id)?;
+                Some((experiment.clone(), d.is_running(id)))
+            })
+        };
+        let before = opened();
+        {
+            let mut data = self.0.data.borrow_mut();
+            data.experiments = news.experiments;
+            data.running = news.running;
         }
         home.set_loaded(true);
         self.0.cache.borrow_mut().forget_missing();
-        self.read_running();
-        self.draw();
-    }
-
-    /// Read by other work, which goes on with them at once.
-    pub fn set_experiments(&self, experiments: Vec<Experiment>) {
-        self.0.data.borrow_mut().experiments = experiments;
-    }
-
-    fn read_running(&self) {
-        let running = self.0.source.running();
-        let any = !running.is_empty();
-        self.0.data.borrow_mut().running = running;
-        if any && !self.0.second.running() {
-            let app = self.clone();
-            self.0
-                .second
-                .start(TimerMode::Repeated, Duration::from_secs(1), move || {
-                    app.second()
-                });
-        } else if !any {
-            self.0.second.stop();
+        let now = opened();
+        let is_same = match (&before, &now) {
+            (Some(a), Some(b)) => Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1,
+            (None, None) => true,
+            _ => false,
+        };
+        if let (Some((gone, _)), None) = (&before, &now) {
+            self.close(&gone.title);
+        } else if self.screen() == Screen::Home || !is_same {
+            self.draw();
         }
     }
 
-    /// Each second while something runs.
-    fn second(&self) {
-        let before = self.data(|d| d.running.clone());
-        self.read_running();
-        if self.data(|d| d.running != before) {
-            self.refresh();
-        } else if self.screen() == Screen::Runs {
-            runs::draw(self);
+    /// Somebody deleted the open benchmark.
+    fn close(&self, title: &str) {
+        self.0.data.borrow_mut().open = None;
+        self.window().global::<crate::ui::Details>().set_open(false);
+        if matches!(
+            self.screen(),
+            Screen::Compare | Screen::Runs | Screen::Averages
+        ) {
+            self.go(Screen::Home);
+            self.kit()
+                .toast(&format!("\"{title}\" is not there any more."));
         }
     }
 
     /// Does what came back from other threads.
     pub(crate) fn pump_current() {
-        let app = CURRENT.with_borrow(Clone::clone);
-        if let Some(app) = app {
+        if let Some(app) = Self::current() {
             while let Some(done) = app.0.jobs.next_done() {
                 done(&app);
             }
         }
     }
 
-    /// A benchmark is at work in the app of this thread.
-    pub fn is_busy() -> bool {
-        CURRENT.with_borrow(|app| {
-            app.as_ref()
-                .is_some_and(|app| !app.0.source.running().is_empty())
-        })
-    }
-
-    /// `quit` of the app of this thread, for the tray.
-    pub fn quit_current() {
-        if let Some(app) = CURRENT.with_borrow(Clone::clone) {
-            app.quit();
-        }
+    /// The app of this thread, for the tray.
+    pub fn current() -> Option<App> {
+        CURRENT.with_borrow(Clone::clone)
     }
 
     /// Waits until nothing is left to do on other threads: for tests, which have no event loop.
     pub fn wait(&self) {
         while let Some(done) = self.0.jobs.wait_done() {
+            done(self);
+        }
+    }
+
+    /// Before the process ends: what the user asked a benchmark to do is still done.
+    pub fn finish(&self) {
+        while self.data(|d| !d.changing.is_empty()) {
+            let Some(done) = self.0.jobs.wait_done() else {
+                break;
+            };
             done(self);
         }
     }
@@ -373,12 +458,60 @@ impl App {
     }
 
     pub fn open_at(&self, id: &str, screen: Screen) {
+        if self.data(|d| d.experiment(id).is_none()) {
+            return self.kit().error("This benchmark is not there any more.");
+        }
         if self.data(|d| d.open.as_deref() != Some(id)) {
             self.0.data.borrow_mut().open = Some(id.to_owned());
             compare::opened(self);
             runs::opened(self);
         }
         self.go(screen);
+    }
+
+    /// What a window of its own was started for, before it shows.
+    pub fn open_asked(&self, id: &str, screen: Option<Screen>) {
+        while !self.window().global::<Home>().get_loaded() {
+            let Some(done) = self.0.jobs.wait_done() else {
+                break;
+            };
+            done(self);
+        }
+        if self.data(|d| d.experiment(id).is_none()) {
+            self.kit()
+                .error(&format!("There is no benchmark with the id \"{id}\"."));
+        } else if let Some(screen) = screen {
+            self.open_at(id, screen);
+        } else {
+            self.open(id);
+        }
+    }
+
+    /// How another window is opened. Without it there is no other.
+    pub fn on_new_window(&self, open: impl Fn(&Args) -> bench::Result<()> + 'static) {
+        self.0.opener.replace(Some(Box::new(open)));
+    }
+
+    /// Opens another window with this benchmark, or with the list.
+    pub fn open_window(&self, benchmark: Option<String>, screen: Option<Screen>) {
+        let args = Args {
+            window: true,
+            benchmark,
+            screen,
+            ..Args::default()
+        };
+        if let Some(Err(trouble)) = self.0.opener.borrow().as_ref().map(|open| open(&args)) {
+            self.kit()
+                .error(&format!("The window did not open: {trouble}"));
+        }
+    }
+
+    /// Another window with what this one shows.
+    pub fn open_this_in_a_window(&self) {
+        let screen = self.screen();
+        let shows_one = matches!(screen, Screen::Compare | Screen::Runs | Screen::Averages);
+        let open = self.data(|d| d.open.clone()).filter(|_| shows_one);
+        self.open_window(open, shows_one.then_some(screen));
     }
 
     fn back(&self) {
@@ -412,62 +545,89 @@ impl App {
             benchmark.set_title(experiment.title.as_str().into());
             benchmark.set_sub(words::benchmark_line(experiment, running).into());
             benchmark.set_running(running);
+            benchmark.set_changing(data.changing.contains(&experiment.id));
             benchmark.set_unfinished(!counts.is_finished());
         });
     }
 
     // ---- What the user asks for ----
 
-    /// A question before something that can't be undone.
-    pub fn ask(
-        &self,
-        title: &str,
-        text: &str,
-        yes: &str,
-        no: &str,
-        answer: impl FnOnce(&App) + 'static,
-    ) {
+    pub fn ask(&self, words: &Ask, answered: impl FnOnce(&App, Answer) + 'static) {
         let window = self.window();
         let question = window.global::<Question>();
-        question.set_title(title.into());
-        question.set_text(text.into());
-        question.set_main(yes.into());
-        question.set_cancel(no.into());
-        self.0.question.replace(Some(Box::new(answer)));
+        question.set_title(words.title.into());
+        question.set_text(words.text.into());
+        question.set_main(words.main.into());
+        question.set_far(words.far.into());
+        question.set_cancel(words.cancel.into());
+        self.0.question.replace(Some(Box::new(answered)));
         question.set_open(true);
     }
 
     pub fn start(&self, id: String) {
-        let changed = self.refresher();
+        self.change(id, |source, id| source.start(id));
+    }
+
+    fn stop(&self, id: String) {
+        self.change(id, |source, id| source.stop(id));
+    }
+
+    /// Its button rests until the window shows what came of it.
+    fn change(&self, id: String, change: fn(&dyn Source, &str) -> bench::Result<()>) {
+        self.0.data.borrow_mut().changing.push(id.clone());
+        self.draw_benchmark();
         self.work(
-            move |source| source.start(&id, changed),
-            |app, started| {
-                if let Err(trouble) = started {
+            move |source| (change(source, &id), id),
+            |app, (changed, id)| {
+                if let Err(trouble) = changed {
                     app.kit().error(&trouble);
                 }
-                app.refresh();
+                app.look_after(
+                    |_| id,
+                    |app, id| {
+                        app.0.data.borrow_mut().changing.retain(|c| *c != id);
+                        app.draw_benchmark();
+                    },
+                );
             },
         );
     }
 
-    pub fn ask_to_stop(&self, id: String) {
-        let building = self.data(|d| d.experiment(&id).map_or(0, |e| Counts::of(e).building));
-        if building == 0 {
-            return self.stop(id);
-        }
-        let text =
-            "The builds at work are lost. They start again from the beginning when you continue.";
-        self.ask(
-            "Stop this benchmark?",
-            text,
-            "Stop",
-            "Keep it running",
-            move |app| app.stop(id),
-        );
+    /// Makes a benchmark; `then` finds it among the others.
+    pub fn create(
+        &self,
+        new: NewExperiment,
+        then: impl FnOnce(&App, bench::Result<String>) + Send + 'static,
+    ) {
+        self.look_after(move |source| source.create(&new), then);
     }
 
-    fn stop(&self, id: String) {
-        self.work(move |source| source.stop(&id), |app, ()| app.refresh());
+    /// Asks first when builds would be lost, or when it is somebody else's.
+    pub fn ask_to_stop(&self, id: String) {
+        let Some((by, building)) = self.data(|d| {
+            let experiment = d.experiment(&id)?;
+            Some((experiment.by.clone(), Counts::of(experiment).building))
+        }) else {
+            return;
+        };
+        if by.is_empty() && building == 0 {
+            return self.stop(id);
+        }
+        let lost = if building > 0 { LOST } else { "" };
+        let whose = if by.is_empty() {
+            String::new()
+        } else {
+            format!("It is not yours: it was started by {by}. ")
+        };
+        let text = format!("{whose}{lost}");
+        let ask = Ask {
+            title: "Stop this benchmark?",
+            text: text.trim(),
+            main: "Stop",
+            cancel: "Keep it running",
+            ..Ask::default()
+        };
+        self.ask(&ask, move |app, _| app.stop(id));
     }
 
     pub fn open_folder(&self, folder: PathBuf) {
@@ -510,25 +670,73 @@ impl App {
         );
     }
 
-    /// Ends the app, after a question when a benchmark is at work.
-    pub fn quit(&self) {
-        self.read_running();
-        let running = self.data(|d| d.running.len());
-        if running == 0 {
-            return end();
-        }
-        let text =
-            "The builds at work are lost. They start again from the beginning when you continue.";
-        self.ask(
-            "Quit while a benchmark runs?",
-            text,
-            "Quit",
-            "Keep it running",
-            |app| {
-                app.work(|source| source.stop_all(), |_, ()| end());
+    /// Ends the app. While benchmarks run it asks what becomes of them; `show` brings the window up for that.
+    pub fn quit(&self, show: impl FnOnce(&MainWindow) + Send + 'static) {
+        self.look_after(
+            |_| (),
+            move |app, ()| {
+                let owners = app.data(|d| {
+                    let running = d.running.iter().filter_map(|id| d.experiment(id));
+                    running.map(|e| e.by.clone()).collect::<Vec<_>>()
+                });
+                if owners.is_empty() {
+                    return end();
+                }
+                show(&app.window());
+                let one = owners.len() == 1;
+                let ask = Ask {
+                    title: if one {
+                        "Quit while a benchmark runs?"
+                    } else {
+                        "Quit while benchmarks run?"
+                    },
+                    text: &words::quit(&owners),
+                    main: if one {
+                        "Quit, keep it running"
+                    } else {
+                        "Quit, keep them running"
+                    },
+                    far: if one {
+                        "Stop it and quit"
+                    } else {
+                        "Stop them and quit"
+                    },
+                    cancel: "Cancel",
+                };
+                app.ask(&ask, |app, answer| match answer {
+                    Answer::Far => app.stop_all_and_end(),
+                    _ => end(),
+                });
             },
         );
     }
+
+    fn stop_all_and_end(&self) {
+        self.kit().toast("Stopping before the app ends");
+        let running = self.data(|d| d.running.clone());
+        self.work(
+            move |source| {
+                let stopped = running.iter().map(|id| source.stop(id));
+                // Each of them, also after one that did not stop.
+                stopped
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .collect::<bench::Result<()>>()
+            },
+            |app, stopped| match stopped {
+                Ok(()) => end(),
+                Err(trouble) => {
+                    app.kit().error(&trouble);
+                    app.refresh();
+                }
+            },
+        );
+    }
+}
+
+fn look(watch: &Mutex<Watch>, source: &dyn Source, all: bool) -> Option<bench::Result<News>> {
+    let mut watch = watch.lock().unwrap_or_else(|e| e.into_inner());
+    watch.look(source, all)
 }
 
 fn end() {

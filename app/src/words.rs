@@ -106,18 +106,49 @@ pub fn benchmarks(all: usize, running: usize) -> String {
     }
 }
 
-/// Under the title of an open benchmark: how far it is, and why it does not go on.
+/// The reason of a run that waits because the whole PC builds enough already.
+const FREE_PLACE: &str = "Waits for a free place";
+
+fn waits_for_place(outcome: &Outcome) -> bool {
+    outcome.state == State::Waiting && outcome.reason.trim_end_matches('.') == FREE_PLACE
+}
+
+/// "by blender-agent"; "" for one of the user.
+pub fn by(experiment: &Experiment) -> String {
+    if experiment.by.is_empty() {
+        String::new()
+    } else {
+        format!("by {}", experiment.by)
+    }
+}
+
+/// The title of the case, unless the benchmark has the same one.
+pub fn other_case(experiment: &Experiment) -> Option<&str> {
+    let case = experiment.case.title.trim();
+    (case.to_lowercase() != experiment.title.trim().to_lowercase()).then_some(case)
+}
+
+/// Under the title of an open benchmark: whose it is, how far it is, and why it does not go on.
 pub fn benchmark_line(experiment: &Experiment, running: bool) -> String {
     let counts = Counts::of(experiment);
-    let line = format!("{}, {}", experiment.case.title, progress(counts));
+    let (case, by) = (other_case(experiment).unwrap_or_default(), by(experiment));
+    let parts = [case, &by, &progress(counts)];
+    let parts: Vec<_> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+    let line = capital(&parts.join(", "));
     if running {
-        return format!("{line}, {} building", counts.building);
+        let waits = experiment.runs.iter().any(|r| waits_for_place(&r.outcome));
+        return if counts.building == 0 && waits {
+            format!("{line}, waits for a free place")
+        } else {
+            format!("{line}, {} building", counts.building)
+        };
     }
     let waits = experiment
         .runs
         .iter()
         .map(|r| &r.outcome)
-        .filter(|o| o.state == State::Waiting);
+        // One that waited for a place has no trouble.
+        .filter(|o| o.state == State::Waiting && !waits_for_place(o));
     match waits.map(|o| o.reason.as_str()).find(|r| !r.is_empty()) {
         Some(reason) => format!("{line}. {}", sentence(reason)),
         None => line,
@@ -134,17 +165,44 @@ pub fn list<'a>(names: impl Iterator<Item = &'a str>) -> String {
     }
 }
 
+/// What becomes of the benchmarks at work when the app ends. `owners`: who started each, "" for the user.
+pub fn quit(owners: &[String]) -> String {
+    let mut others: Vec<_> = owners.iter().filter(|o| !o.is_empty()).collect();
+    let of_others = others.len();
+    others.sort();
+    others.dedup();
+    let names = list(others.iter().map(|o| o.as_str()));
+    let (goes_on, lost) = if owners.len() == 1 {
+        ("It goes on", "When you stop it, its")
+    } else {
+        ("They go on", "When you stop them, their")
+    };
+    let whose = match (of_others, owners.len()) {
+        (0, _) => String::new(),
+        (1, 1) => format!(" It was started by {names}."),
+        (n, all) if n == all => format!(" They were started by {names}."),
+        (1, all) => format!(" 1 of the {all} was started by {names}."),
+        (n, all) => format!(" {n} of the {all} were started by {names}."),
+    };
+    format!(
+        "{goes_on} in the background without this app.{whose} {lost} builds at work are lost and start over later."
+    )
+}
+
 pub fn run(number: u32) -> String {
     format!("Run {number}")
+}
+
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next();
+    first.map_or(String::new(), |c| c.to_uppercase().chain(letters).collect())
 }
 
 /// Starts large and ends with a full stop.
 fn sentence(text: &str) -> String {
     let text = text.trim();
-    let mut letters = text.chars();
-    let large: String = letters
-        .next()
-        .map_or(String::new(), |c| c.to_uppercase().chain(letters).collect());
+    let large = capital(text);
     if text.is_empty() || text.ends_with(['.', '!', '?']) {
         large
     } else {
@@ -154,6 +212,9 @@ fn sentence(text: &str) -> String {
 
 /// The state, and why.
 pub fn outcome(outcome: &Outcome) -> String {
+    if waits_for_place(outcome) {
+        return FREE_PLACE.into();
+    }
     let state = state(outcome.state);
     if outcome.reason.is_empty() {
         state.into()
@@ -250,16 +311,61 @@ fn version_with(version: &Version, working_copy: &str) -> String {
 
 /// The name of an angle: `front-left` is "Front left".
 pub fn angle(view: &View) -> String {
-    let name = view.name.replace(['-', '_'], " ");
-    let mut letters = name.chars();
-    letters.next().map_or(String::new(), |first| {
-        first.to_uppercase().chain(letters).collect()
-    })
+    capital(&view.name.replace(['-', '_'], " "))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn running(title: &str, by: &str) -> Experiment {
+        let case = bench::Case {
+            id: "crate".into(),
+            title: "Wooden crate".into(),
+            minutes: 30,
+            views: Vec::new(),
+        };
+        let run = bench::Run {
+            id: "a-1".into(),
+            version: "a".into(),
+            number: 1,
+            dir: "".into(),
+            outcome: Outcome {
+                reason: FREE_PLACE.into(),
+                ..Outcome::default()
+            },
+        };
+        Experiment {
+            id: "e".into(),
+            title: title.into(),
+            created: 0,
+            by: by.into(),
+            parallel: 1,
+            case,
+            versions: Vec::new(),
+            runs: vec![run],
+            case_dir: "".into(),
+        }
+    }
+
+    #[test]
+    fn the_line_of_a_benchmark_says_each_thing_once() {
+        assert_eq!(
+            benchmark_line(&running("Do the skills help?", ""), true),
+            "Wooden crate, 0 of 1 done, waits for a free place"
+        );
+        let same = running("Wooden crate", "blender-agent");
+        assert_eq!(
+            benchmark_line(&same, true),
+            "By blender-agent, 0 of 1 done, waits for a free place"
+        );
+        // A stopped one waits for nothing.
+        assert_eq!(
+            benchmark_line(&same, false),
+            "By blender-agent, 0 of 1 done"
+        );
+        assert_eq!(outcome(&same.runs[0].outcome), "Waits for a free place");
+    }
 
     #[test]
     fn numbers_and_times_read_well() {
