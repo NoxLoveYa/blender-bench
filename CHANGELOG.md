@@ -2,34 +2,44 @@
 
 ## 0.1.1 - 2026-12-25
 
-- A benchmark that is not running can be removed from the list: its results, pictures, ranking and notes, its work
-  folders and what Claude Code and Codex kept of its sessions. Cases and versions stay. It is refused, with nothing
-  removed, while something uses the benchmark or one of these files, a program runs from one of its folders, or Windows
-  would not let one be deleted. The
-  work folders of builds that 0.1.0 left unfinished stay, and the message names them. A copy of a benchmark, or one
-  restored from a backup or moved to another drive, takes over no work folder or session of the original: its builds
-  that were cut short are lost, and are paid again only when you ask.
+New:
+
+- A blind benchmark shows live what each agent renders and does, and its time. The agents are only "Agent 1", "Agent 2":
+  which version each one is stays hidden until you have ranked the results. In Runs, a build at work shows the same.
+- A benchmark that is not running can be removed from the list, with its results, pictures, ranking, notes, work folders
+  and what Claude Code and Codex kept of its sessions. Cases and versions stay. If something still uses one of its
+  files, or Windows would not let one be deleted, nothing is removed and the message says what is in the way.
+- A new benchmark can give its builds other minutes than the case says; the case keeps its own.
+- A version can be removed from the list of a new benchmark. The benchmarks made with it keep their copy.
+- Settings has a "Skills repo" folder, which `bbench` uses too, and fills the whole width of the window.
+
+Changed:
+
+- Every build is told how to run Blender: small checks in EEVEE, Cycles and baking on the graphics card. Times of new
+  benchmarks do not compare exactly with older ones.
+- While you have not ranked a blind benchmark, `bbench wait` only counts its runs by state, and `bbench` says what kind
+  of trouble there is instead of the exact reason, as both could tell which agent is which. `bbench show` still gives
+  everything.
+- In a new version, "Skills" is now called "Skills and agent": the agent prompt was always copied along with the skills.
+
+Fixed:
+
 - A damaged or copied file no longer leads a build to the work of another one. A build whose work is not surely its own
   is lost, its folder stays and is named, and it is paid again only when you ask.
 - A Codex build that a power cut stopped early can still go on in its session.
-- A benchmark that was stopped after some builds says "Stopped", not "Not started", and counts what is built before
-  the pictures are there.
+- A benchmark that was stopped after some builds says "Stopped", not "Not started", and counts what is built before the
+  pictures are there.
 - Claude Code's project folders that a finished build left empty are removed.
-- A new benchmark can give its builds other minutes than the case says; the case keeps its own.
-- A version can be removed from the list of a new benchmark. The benchmarks made with it keep their copy.
-- Settings fill the whole width of the window.
-- Every build is told how to run Blender: small checks in EEVEE, Cycles and baking on the graphics card. Times of new
-  benchmarks do not compare exactly with older ones.
-- Settings has a "Skills repo" folder; `bbench` uses the same one.
-- A blind benchmark shows live the latest render of each agent at work, what the agent does now and its time. The agents
-  are only "Agent 1", "Agent 2": which version each one is stays hidden until you have ranked the results. In Runs, a
-  build at work says what it does now and shows its latest render. A blind one made by 0.1.0 builds its versions in the
-  order you chose them, so while it runs only the number of builds is shown.
-- While you have not ranked a blind benchmark, `bbench wait` gives how many of its runs are in each state, and no
-  longer each run with its time: that would tell which agent is which. For the same reason `bbench` then says what
-  kind of trouble there is and what to do, in place of the engine's reason or error, and lists no version ids.
-  `bbench show` still gives everything.
-- In a new version, "Skills" is now called "Skills and agent": the agent prompt was always copied along with the skills.
+
+Known limits:
+
+- A copy of a benchmark, or one restored from a backup or moved to another drive, cannot go on with builds that were cut
+  short. They are paid again only when you ask.
+- On a drive such as exFAT, a benchmark cannot be removed in the app: delete its folder by hand.
+- Work folders of builds that 0.1.0 left unfinished can stay when a benchmark is removed; the message names them.
+- A blind benchmark made by 0.1.0 has no live pictures: while it runs, it only counts its builds.
+- The cost of a stopped Claude build is unknown.
+- The programs are not signed, so Windows may warn at the first start.
 
 ## 0.1.0 - 2026-12-25
 

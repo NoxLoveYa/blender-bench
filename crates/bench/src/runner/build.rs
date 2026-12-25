@@ -507,16 +507,24 @@ fn attempt(
         lead.spawned();
     }
     // Codex says its id only in its log, whose end a power cut can take: it goes into the note as soon as it is there.
-    let mut unsaid = resume.is_none() && provider == Provider::OpenAi;
+    // That one is it, whatever the log says later: another file can have come in its place.
+    let (mut said, mut noted) = (None, resume.is_some() || provider != Provider::OpenAi);
+    let mut note_id = |at_the_end: bool| {
+        if noted || said.is_some() && !at_the_end {
+            return;
+        }
+        if said.is_none() {
+            said = session::said_id(&version.model, &run.dir);
+        }
+        noted = said
+            .as_ref()
+            .is_some_and(|id| session::note_id(&run.dir, id));
+    };
     let (ended, ran) = tree
-        .watch(left, &work.stop, || {
-            unsaid = unsaid && !session::note_said_id(&version.model, &run.dir);
-        })
+        .watch(left, &work.stop, || note_id(false))
         .map_err(|e| format!("{program}: {e}"))?;
-    // An id that came after the last look, or whose write failed.
-    if resume.is_none() && provider == Provider::OpenAi {
-        session::note_said_id(&version.model, &run.dir);
-    }
+    // It can have come after the last look, or its write have failed.
+    note_id(true);
 
     outcome.seconds = used + ran.as_secs_f64();
     numbers(&version.model, &run.dir, Some(folder), outcome)?;

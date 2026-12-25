@@ -273,7 +273,9 @@ pub fn remove_whole(path: &Path) -> Result<()> {
 
 /// Removes a folder if it is empty. One with something in it, a link or one that is not there stays as it is.
 pub fn remove_empty(folder: &Path) -> Result<()> {
-    if is_link(folder) {
+    // Of one that holds something Windows can also say that it is in use.
+    let holds = || fs::read_dir(folder).is_ok_and(|mut inside| inside.next().is_some());
+    if is_link(folder) || holds() {
         return Ok(());
     }
     match fs::remove_dir(folder) {

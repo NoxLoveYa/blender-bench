@@ -271,20 +271,20 @@ pub fn id(model: &str, run: &Path) -> Result<Option<String>> {
     }
 }
 
-/// Writes the id that the program has said so far into the note of a session that was launched without one. Tells
-/// whether it has said it: a write that fails is not tried again, as the end of the part writes the note too. Only the
-/// start of the log is read, where it says it.
-pub fn note_said_id(model: &str, run: &Path) -> bool {
+/// The id that the program has said so far in the log of a session that was launched without one. Only the start of
+/// the log is read, where it says it.
+pub fn said_id(model: &str, run: &Path) -> Option<String> {
     let mut head = Vec::new();
     let read = File::open(run.join(LOG)).and_then(|log| log.take(64 << 10).read_to_end(&mut head));
-    let said = [String::from_utf8_lossy(&head).into_owned()];
-    let Some(id) = read.ok().and_then(|_| agent::session_in(model, &said)) else {
-        return false;
-    };
-    if let Err(e) = write_note(run, &id, 0.0) {
-        aside!("{e}");
-    }
-    true
+    read.ok()?;
+    agent::session_in(model, &[String::from_utf8_lossy(&head).into_owned()])
+}
+
+/// Writes the id into the note of a session that was launched without one. Tells whether it is there.
+pub fn note_id(run: &Path, id: &str) -> bool {
+    write_note(run, id, 0.0)
+        .inspect_err(|e| aside!("{e}"))
+        .is_ok()
 }
 
 /// What names the transcript of the run's session: its id, from the note, and its work folder. A failure to remove it
@@ -294,8 +294,10 @@ pub fn transcript(model: &str, run: &Path) -> Option<(String, PathBuf)> {
         let found = id.zip(build::noted_work(run)?);
         // The clean-up of this one can take the record of the folder, which has to name all the others by then: a note
         // can name a session by mistake, and the logs the run's own.
-        if found.is_some() {
-            keep(run, named_ids(run)?)?;
+        if let Some((id, _)) = &found {
+            let mut ids = named_ids(run)?;
+            ids.push(id.clone());
+            keep(run, ids)?;
         }
         Ok(found)
     });
