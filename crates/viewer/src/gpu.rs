@@ -13,8 +13,8 @@ use glam::{Mat4, Vec4};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use crate::error::{Result, graphics};
-use crate::matching::Mate;
 use crate::material::{Sampling, Wrap};
+use crate::morph::Mate;
 use crate::scene::Vertex;
 
 /// The light that a surface mirrors: a cube of this side, rougher in each smaller level.
@@ -47,8 +47,11 @@ pub struct View {
     pub away: Vec4,
     pub turn: Vec4,
     pub size: Vec4,
-    pub place: Vec4,
-    pub change: Vec4,
+    pub own: Vec4,
+    pub room: Vec4,
+    pub waves: [Vec4; 2],
+    pub fronts: [Vec4; 2],
+    pub part: Vec4,
 }
 
 #[repr(C)]
@@ -559,15 +562,22 @@ fn pipeline(
             0 => Float32x3, 1 => Snorm16x4, 2 => Snorm16x4, 3 => Float32x4, 4 => Unorm16x4
         ],
     });
-    let mate = Some(wgpu::VertexBufferLayout {
-        array_stride: size_of::<Mate>() as u64,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![5 => Float32x3, 6 => Snorm16x4],
+    let [near, far] = [
+        wgpu::vertex_attr_array![5 => Float32x3, 6 => Snorm16x4],
+        wgpu::vertex_attr_array![7 => Float32x3, 8 => Snorm16x4],
+    ];
+    let mates = [&near, &far].map(|attributes| {
+        Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<Mate>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes,
+        })
     });
-    let vertices = [vertex, mate];
+    let [near, far] = mates;
+    let vertices = [vertex, near, far];
     let buffers = match plan.vertex {
         "vs_model" | "vs_depth" => 1,
-        "vs_morph" | "vs_morph_depth" => 2,
+        "vs_morph" | "vs_morph_depth" => 3,
         _ => 0,
     };
     let targets: Vec<_> = plan
@@ -722,9 +732,9 @@ fn morphing(device: &wgpu::Device, shader: &wgpu::ShaderModule, layouts: &Layout
             ..Default::default()
         })
     };
+    let back = [Some(wgpu::Face::Back), None];
     let (solid, blend) = thread::scope(|scope| {
-        // On its way a triangle may turn around, so both sides show.
-        let solid = scope.spawn(|| shaded("fs_morph", None, None));
+        let solid = scope.spawn(|| back.map(|cull| shaded("fs_morph", None, cull)));
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let blend = [wgpu::Face::Front, wgpu::Face::Back]
             .map(|cull| shaded("fs_morph_blend", over, Some(cull)));
@@ -744,8 +754,8 @@ fn morphing(device: &wgpu::Device, shader: &wgpu::ShaderModule, layouts: &Layout
             depth: Some(true),
             ..Default::default()
         }),
-        solid: [solid.clone(), solid.clone()],
-        holed: [solid.clone(), solid],
+        holed: solid.clone(),
+        solid,
         blend,
     }
 }

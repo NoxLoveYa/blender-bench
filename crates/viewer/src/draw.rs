@@ -12,8 +12,9 @@ use crate::gpu::{
     flat_texture, screen_pass,
 };
 use crate::load::{self, Material, Model};
+use crate::matching::Fit;
 use crate::material::Mode;
-use crate::morph::{Moment, Morph};
+use crate::morph::{Bridge, Morph, Wave};
 use crate::scene::Part;
 
 const SHADOW_SIDE: u32 = 2048;
@@ -35,8 +36,10 @@ pub struct Ask<'a> {
     pub width: u32,
     pub height: u32,
     pub pitches: &'a [f32],
-    /// The model is on its way to a newer version.
-    pub turning: Option<Turning<'a>>,
+    /// The model is on its way to a newer version, and maybe that one to the next already.
+    pub turns: Vec<Turning<'a>>,
+    /// Draws only this one of the versions, all of it.
+    pub only: Option<usize>,
 }
 
 pub struct Turning<'a> {
@@ -44,30 +47,61 @@ pub struct Turning<'a> {
     /// As `Ask::camera`, for the newer version.
     pub camera: Camera,
     pub morph: &'a Morph,
+    /// Over the turn before this one, if there is one.
+    pub bridge: Option<&'a Bridge>,
     /// Of the time, from 0 to 1.
     pub part: f32,
 }
 
-/// What stands in a picture: a model, and its shape in the other one while it turns into that.
+/// What stands in a picture: a model, and its places in the other versions while it turns into the newest.
 struct Actor<'a> {
     model: &'a Model,
-    mates: Option<&'a wgpu::Buffer>,
+    mates: Option<[&'a wgpu::Buffer; 2]>,
+    /// Its shape is another one there, so that a triangle may turn around on its way.
+    turns: bool,
+    /// Where its numbers are.
+    first: u64,
 }
 
 impl<'a> Ask<'a> {
+    /// All that is to be seen just now.
     fn actors(&self) -> Vec<Actor<'a>> {
-        let Some(turning) = &self.turning else {
-            let (model, mates) = (self.model, None);
-            return vec![Actor { model, mates }];
+        let mates = match &self.turns[..] {
+            [] => vec![None],
+            [turn] => turn.morph.mates.iter().map(|m| Some([m, m])).collect(),
+            [one, two, ..] => {
+                let far = two.bridge.map_or(&two.morph.mates, |bridge| &bridge.mates);
+                let ([a, b], [c, d]) = (&one.morph.mates, &two.morph.mates);
+                vec![Some([a, &far[0]]), Some([b, c]), Some([d, &far[1]])]
+            }
         };
-        [self.model, turning.to]
-            .into_iter()
-            .zip(&turning.morph.mates)
-            .map(|(model, mates)| Actor {
+        let seen = |index: usize| {
+            if let Some(only) = self.only {
+                return only == index;
+            }
+            // The one before it has begun to give way to it, and it is not all gone for the next.
+            let turn = |turn: &Turning| Wave::new(&turn.morph.change, turn.part).seen();
+            (index == 0 || turn(&self.turns[index - 1])[1])
+                && self.turns[index..].iter().all(|next| turn(next)[0])
+        };
+        let turns = self.turns.iter().any(|turn| turn.morph.change.shape);
+        self.versions()
+            .zip(mates)
+            .enumerate()
+            .filter(|(index, _)| seen(*index))
+            .map(|(index, (model, mates))| Actor {
                 model,
-                mates: Some(mates),
+                mates,
+                turns,
+                first: index as u64 * 3,
             })
             .collect()
+    }
+
+    fn versions(&self) -> impl Iterator<Item = &'a Model> {
+        [self.model]
+            .into_iter()
+            .chain(self.turns.iter().map(|turn| turn.to))
     }
 
     fn scale(&self) -> u32 {
@@ -173,8 +207,8 @@ impl Renderer {
             for (index, actor) in actors.iter().enumerate() {
                 let last = index == actors.len() - 1;
                 self.encode(&mut encoder, canvas, ask, actor, first, (index == 0, last));
-                first += 3;
             }
+            first += 3 * (1 + ask.turns.len() as u64);
             encoder.copy_texture_to_buffer(
                 canvas.out.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
@@ -303,18 +337,19 @@ impl Renderer {
         }
     }
 
-    /// Draws a model into the picture. `ends` says whether it is the first and the last there.
+    /// Draws a model into the picture. `ends` says whether it is the first and the last there, and `asked` where the
+    /// numbers of the picture are.
     fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         canvas: &Canvas,
         ask: &Ask,
         actor: &Actor,
-        first: u64,
+        asked: u64,
         ends: (bool, bool),
     ) {
         let gpu = &self.gpu;
-        let model = actor.model;
+        let (model, first) = (actor.model, asked + actor.first);
         let lines = if actor.mates.is_some() {
             gpu.morphing()
         } else {
@@ -328,9 +363,7 @@ impl Renderer {
             pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
         };
         let depth = |pass: &mut wgpu::RenderPass| {
-            if let Some(mates) = actor.mates {
-                pass.set_vertex_buffer(1, mates.slice(..));
-            }
+            set(pass, actor.mates);
             load::depth(
                 lines,
                 pass,
@@ -407,6 +440,15 @@ impl Renderer {
             });
             let scale = ask.scale() as f32;
             pass.set_viewport(0.0, 0.0, width * scale, height * scale, 0.0, 1.0);
+            // Under everything, as the camera is above it whenever it is seen.
+            if begins && ask.camera.pitch > 0.0 {
+                pass.set_pipeline(&gpu.pipelines.ground);
+                for (version, index) in ask.versions().zip(0..) {
+                    numbers(&mut pass, asked + index * 3);
+                    pass.set_bind_group(1, &version.ground.group, &[]);
+                    pass.draw(0..4, 0..1);
+                }
+            }
             numbers(&mut pass, first);
             pass.set_bind_group(2, &canvas.studio, &[]);
             self.scene(&mut pass, ask, actor, lines);
@@ -424,16 +466,8 @@ impl Renderer {
 
     fn scene(&self, pass: &mut wgpu::RenderPass, ask: &Ask, actor: &Actor, lines: &Lines) {
         let model = actor.model;
-        // Under everything, as the camera is above it whenever it is seen.
-        if ask.camera.pitch > 0.0 {
-            pass.set_pipeline(&self.gpu.pipelines.ground);
-            pass.set_bind_group(1, &model.ground.group, &[]);
-            pass.draw(0..4, 0..1);
-        }
         pass.set_vertex_buffer(0, model.vertices.slice(..));
-        if let Some(mates) = actor.mates {
-            pass.set_vertex_buffer(1, mates.slice(..));
-        }
+        set(pass, actor.mates);
         pass.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint32);
         let draw = |pass: &mut wgpu::RenderPass, line, part: &Part, material: &Material| {
             pass.set_pipeline(line);
@@ -445,7 +479,7 @@ impl Renderer {
             model.parts.iter().map(|p| (p, &materials[p.material]))
         };
         for (part, material) in parts().filter(|(_, m)| m.has_solid) {
-            let both = usize::from(material.double_sided);
+            let both = usize::from(material.double_sided || actor.turns);
             let line = if material.mode == Mode::Opaque {
                 &lines.solid[both]
             } else {
@@ -474,71 +508,168 @@ fn numbers(gpu: &Gpu, count: u64) -> wgpu::Buffer {
     })
 }
 
+fn set(pass: &mut wgpu::RenderPass, mates: Option<[&wgpu::Buffer; 2]>) {
+    for (mates, slot) in mates.into_iter().flatten().zip(1..) {
+        pass.set_vertex_buffer(slot, mates.slice(..));
+    }
+}
+
 /// One model in a picture, by lengths in the ball that is drawn.
 struct Shot<'a> {
     ask: &'a Ask<'a>,
     /// Pixels for a length of 1.
     scale: f32,
     target: Vec3,
-    /// Height, half its width, and how much of it is seen.
-    ground: (f32, f32, f32),
-    place: Vec4,
-    change: Vec4,
+    ground: Ground,
+    /// What only the shader needs.
+    more: View,
+}
+
+/// The shadow under a model: its middle, half the width of its picture, and how much of it is seen.
+struct Ground {
+    middle: Vec3,
+    half: f32,
+    seen: f32,
+}
+
+/// The width of the picture at zoom 1, by lengths in the ball of the model.
+pub fn framed(model: &Model, pitches: &[f32]) -> f32 {
+    framing(model.size, pitches) / model.radius
+}
+
+/// What the camera sees of a model, by lengths in the ball of the newest one.
+#[derive(Clone, Copy)]
+struct Frame {
+    /// Across the shorter side of the picture.
+    across: f32,
+    target: Vec3,
+}
+
+impl Frame {
+    fn new(model: &Model, camera: Camera, pitches: &[f32], lies: Fit) -> Self {
+        let width = framed(model, pitches);
+        Self {
+            across: width / camera.zoom * lies.radius,
+            target: lies.place(Vec3::from(camera.target) * width),
+        }
+    }
+
+    /// Each edge of the picture that moves outwards does so with the first that moves, and one that moves inwards with the
+    /// last, so that nothing is cut off on its way.
+    fn on_the_way(self, to: Self, wave: Wave, camera: Camera) -> Self {
+        let mix = |a: f32, b: f32, part: f32| a + (b - a) * part;
+        let [first, last] = wave.first_and_last();
+        let (right, up, away) = camera.axes();
+        let sides = [right, up].map(|axis| {
+            let edge = |side: f32| {
+                let [from, to] = [self, to].map(|f| f.target.dot(axis) * side + f.across / 2.0);
+                mix(from, to, if to > from { first } else { last })
+            };
+            let (low, high) = (edge(-1.0), edge(1.0));
+            (axis * (high - low) / 2.0, high + low)
+        });
+        let depth = mix(self.target.dot(away), to.target.dot(away), first);
+        Self {
+            across: sides[0].1.max(sides[1].1),
+            target: sides[0].0 + sides[1].0 + away * depth,
+        }
+    }
 }
 
 fn shots<'a>(ask: &'a Ask<'a>) -> Vec<Shot<'a>> {
     let size = (ask.width, ask.height);
-    let framed = |model: &Model| framing(model.size, ask.pitches) / model.radius;
-    let (old, camera) = (ask.model, ask.camera);
-    let width = framed(old);
-    let Some(turning) = &ask.turning else {
+    let model = ask.model;
+    if ask.turns.is_empty() {
+        let width = framed(model, ask.pitches);
         return vec![Shot {
             ask,
-            scale: camera.pixels(size) / width,
-            target: Vec3::from(camera.target) * width,
-            ground: (old.ground.height, old.ground.half, 1.0),
-            place: Vec4::W,
-            change: Vec4::ZERO,
+            scale: ask.camera.pixels(size) / width,
+            target: Vec3::from(ask.camera.target) * width,
+            ground: Ground {
+                middle: Vec3::Z * model.ground.height,
+                half: model.ground.half,
+                seen: 1.0,
+            },
+            more: View::default(),
         }];
-    };
-    // First by lengths of the new ball. What both models show moves on straight lines from one to the other, and so do
-    // the camera and the ball that is drawn, which therefore holds everything; pieces have a pace of their own, so
-    // there is some room for them.
-    let (new, fit, moment) = (turning.to, turning.morph.fit, Moment::at(turning.part));
-    let mix = |old: f32, new: f32| old + (new - old) * moment.shape;
-    let new_width = framed(new);
-    let old_width = width * fit.radius;
-    let seen = mix(old_width / camera.zoom, new_width / turning.camera.zoom);
-    let target = (fit.middle + Vec3::from(camera.target) * old_width)
-        .lerp(Vec3::from(turning.camera.target) * new_width, moment.shape);
-    let middle = fit.middle.lerp(Vec3::ZERO, moment.shape);
-    let room = 1.0 + 0.5 * moment.shape * (1.0 - moment.shape);
-    let radius = mix(fit.radius, 1.0) * room;
-    let old_ground = fit.middle.z + old.ground.height * fit.radius;
-    let ground = (
-        (mix(old_ground, new.ground.height) - middle.z) / radius,
-        mix(old.ground.half * fit.radius, new.ground.half) / radius,
-    );
-    let shot = |place: Vec4, change: Vec4, shade: f32| Shot {
-        ask,
-        scale: size.0.min(size.1) as f32 / seen * radius,
-        target: (target - middle) / radius,
-        ground: (ground.0, ground.1, shade),
-        place,
-        change,
-    };
-    vec![
-        shot(
-            ((fit.middle - middle) / radius).extend(fit.radius / radius),
-            Vec4::new(moment.shape, moment.gone, moment.given, 1.0),
-            1.0 - moment.shape,
-        ),
-        shot(
-            (-middle / radius).extend(1.0 / radius),
-            Vec4::new(1.0 - moment.shape, 1.0 - moment.grown, 0.0, moment.given),
-            moment.shape,
-        ),
-    ]
+    }
+    // How each version lies in the ball of the newest one.
+    let mut lies = vec![Fit::SAME];
+    for turn in ask.turns.iter().rev() {
+        lies.push(turn.morph.fit.within(lies[lies.len() - 1]));
+    }
+    lies.reverse();
+
+    let mut frame = Frame::new(model, ask.camera, ask.pitches, lies[0]);
+    let mut feet = vec![ask.turns[0].morph.feet[0][0]];
+    let mut stands = feet[0].within(lies[0]);
+    // The balls that hold every place on its way: some are ahead of others.
+    let mut balls = vec![lies[0]];
+    let mut shades = vec![1.0];
+    let mut more = View::default();
+    for (index, (turn, &lie)) in ask.turns.iter().zip(&lies[1..]).enumerate() {
+        let change = &turn.morph.change;
+        // The wave was measured in the ball of the version that it leads to.
+        let mut wave = Wave::new(change, turn.part);
+        (wave.low, wave.height) = (
+            lie.middle.z + wave.low * lie.radius,
+            wave.height * lie.radius,
+        );
+        let next = Frame::new(turn.to, turn.camera, ask.pitches, lie);
+        frame = frame.on_the_way(next, wave, ask.camera);
+        balls = wave
+            .ends()
+            .iter()
+            .flat_map(|&part| balls.iter().map(move |ball| ball.towards(lie, part)))
+            .collect();
+        // The shadow stays under the base that is seen: under the old one, until the new surface is there.
+        let [first, _] = wave.first_and_last();
+        let given = wave.given();
+        let [[_, old_there], [new, new_there]] = turn.morph.feet;
+        let old = stands.towards(old_there.within(lies[index]), first);
+        stands = old.towards(new_there.towards(new, first).within(lie), given);
+        feet.push(new);
+        shades.iter_mut().for_each(|s| *s *= 1.0 - given);
+        shades.push(given);
+        more.waves[index] = Vec4::new(wave.part, wave.lag, wave.low, wave.height);
+        more.fronts[index] = Vec4::new(wave.front.0, wave.front.1, wave.sheen, 0.0);
+    }
+    if ask.turns.len() == 1 {
+        more.waves[1] = Vec4::W;
+        more.fronts[1] = Vec4::Y;
+    }
+    let ball = balls.into_iter().reduce(Fit::around).unwrap_or(Fit::SAME);
+    more.room = ball.middle.extend(ball.radius);
+    lies.iter()
+        .zip(shades)
+        .zip(ask.versions().zip(feet))
+        .enumerate()
+        .map(|(index, ((lies, seen), (model, foot)))| Shot {
+            ask,
+            scale: size.0.min(size.1) as f32 / frame.across * ball.radius,
+            target: (frame.target - ball.middle) / ball.radius,
+            // All shadows lie under the same foot, so that one can take the place of the other.
+            ground: {
+                let scale = stands.wide / foot.wide / ball.radius;
+                let middle = (stands.middle - ball.middle) / ball.radius;
+                Ground {
+                    middle: middle - foot.middle.with_z(0.0) * scale,
+                    half: model.ground.half * scale,
+                    seen,
+                }
+            },
+            more: View {
+                own: lies.middle.extend(lies.radius),
+                part: Vec4::new(
+                    index as f32,
+                    f32::from(u8::from(ask.only.is_some())),
+                    0.0,
+                    0.0,
+                ),
+                ..more
+            },
+        })
+        .collect()
 }
 
 /// The numbers of a model in a picture for the shader: of its camera, then of each lamp.
@@ -560,7 +691,7 @@ fn views(shot: &Shot) -> [View; 3] {
     };
     let (key, rim) = (lamp(KEY), lamp(RIM));
     // The ground is seen from above only, and comes in slowly.
-    let ground = (camera.pitch / 6.0).clamp(0.0, 1.0) * GROUND_SHADOW * shot.ground.2;
+    let ground = (camera.pitch / 6.0).clamp(0.0, 1.0) * GROUND_SHADOW * shot.ground.seen;
     let view = View {
         clip: matrix(row(right, ask.width), row(up, ask.height), depth(away)),
         key: [key.0.extend(0.0), key.1.extend(0.0)],
@@ -570,11 +701,15 @@ fn views(shot: &Shot) -> [View; 3] {
             camera.yaw.to_radians().cos(),
             camera.yaw.to_radians().sin(),
             ask.scale() as f32,
-            shot.ground.0,
+            shot.ground.middle.z,
         ),
-        size: Vec4::new(ask.width as f32, ask.height as f32, scale, shot.ground.1),
-        place: shot.place,
-        change: shot.change,
+        size: Vec4::new(ask.width as f32, ask.height as f32, scale, shot.ground.half),
+        part: shot
+            .more
+            .part
+            .with_z(shot.ground.middle.x)
+            .with_w(shot.ground.middle.y),
+        ..shot.more
     };
     let shadow = |(right, up, to): (Vec3, Vec3, Vec3)| View {
         clip: matrix(

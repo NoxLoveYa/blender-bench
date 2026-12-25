@@ -2,21 +2,24 @@
 //!
 //! Each model lies in its own ball of radius 1; `Fit` says how the ball of the old one lies in that of the new one.
 
-use bytemuck::{Pod, Zeroable};
 use glam::{Vec3, Vec3A};
 
-use crate::scene::{Vertex, short};
+use crate::scene::Vertex;
 
 /// Vertices this near to each other are one point.
 const WELD: f32 = 1e-4;
-/// A finer model is matched by points that stand for all vertices around them.
-const MOST_POINTS: usize = 40_000;
+/// Of a finer model only some points look for their place, and those around them go along.
+const MOST_POINTS: usize = 30_000;
 /// Triangles in a leaf of the tree.
 const LEAF: usize = 4;
 /// How much farther a place seems whose surface looks the other way, so that the inside does not go to the outside.
 const TURNED: f32 = 1.5;
+/// A shorter way cannot be seen: about one pixel of a large picture.
+const STILL: f32 = 0.002;
 /// A piece with a longer diagonal is always matched, however far the other model is.
 const LARGE: f32 = 1.4;
+/// A piece farther than this from the other model may have moved.
+const MOVED: f32 = 0.01;
 /// Pieces about as near to each other as this touch.
 const TOUCH: f32 = 0.05;
 
@@ -25,6 +28,50 @@ const TOUCH: f32 = 0.05;
 pub struct Fit {
     pub middle: Vec3,
     pub radius: f32,
+}
+
+impl Fit {
+    pub const SAME: Self = Self {
+        middle: Vec3::ZERO,
+        radius: 1.0,
+    };
+
+    pub fn place(self, point: Vec3) -> Vec3 {
+        self.middle + point * self.radius
+    }
+
+    /// On the way to another.
+    pub fn towards(self, to: Self, part: f32) -> Self {
+        Self {
+            middle: self.middle.lerp(to.middle, part),
+            radius: self.radius + (to.radius - self.radius) * part,
+        }
+    }
+
+    /// The least that holds both.
+    pub fn around(self, other: Self) -> Self {
+        let apart = other.middle - self.middle;
+        let far = apart.length();
+        if far + other.radius <= self.radius {
+            return self;
+        }
+        if far + self.radius <= other.radius {
+            return other;
+        }
+        let radius = (far + self.radius + other.radius) / 2.0;
+        Self {
+            middle: self.middle + apart * ((radius - self.radius) / far),
+            radius,
+        }
+    }
+
+    /// This one inside another.
+    pub fn within(self, outer: Self) -> Self {
+        Self {
+            middle: outer.place(self.middle),
+            radius: self.radius * outer.radius,
+        }
+    }
 }
 
 /// Where to look for the points of one ball in another. Not only as they lie there: when a model became wider or lower,
@@ -57,128 +104,142 @@ impl From<Fit> for Stretch {
     }
 }
 
-/// Where a vertex is when its model has the shape of the other one, in the ball of its own model.
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub struct Mate {
-    place: [f32; 3],
-    /// The last number is 1 for a piece that has nothing like it in the other model: it grows out of one place.
-    normal: [i16; 4],
+/// The way of a vertex to its place in the other version, by lengths in the ball of its own.
+#[derive(Clone, Copy)]
+pub struct Way {
+    pub shift: Vec3,
+    /// Of the surface there.
+    pub normal: Vec3,
+    /// It belongs to a piece that has nothing like it in the other version, and leads to where that would sit.
+    pub alone: bool,
+    /// The corners of the triangle there, and their shares.
+    pub at: [u32; 3],
+    pub shares: Vec3,
 }
 
-/// The mates of the old and of the new model, and how the old one lies in the new one. None if there is no surface.
-/// `placed` is how it lies by the coordinates of the files.
-pub fn mates(
-    old: (&[Vertex], &[u32]),
-    new: (&[Vertex], &[u32]),
-    placed: Fit,
-) -> Option<([Vec<Mate>; 2], Fit)> {
-    let (old, new) = (Shape::new(old.0, old.1), Shape::new(new.0, new.1));
-    if old.triangles.is_empty() || new.triangles.is_empty() {
-        return None;
+impl Way {
+    pub fn is_still(&self) -> bool {
+        self.shift == Vec3::ZERO && !self.alone
     }
-    let (old_tree, new_tree) = (Tree::new(&old), Tree::new(&new));
-    let apart = |way: Stretch| {
-        old.apart(&new_tree, way) + new.apart(&old_tree, way.back()) * way.size.element_sum() / 3.0
-    };
-    // The coordinates are best while the model grows by new parts. If it was scaled or moved, both stand on the same
-    // floor, as large as their balls, as wide as each other, or stretched to the same box.
-    let ((from, from_size), (to, to_size)) = (old.stand(), new.stand());
-    let ratio = |new: f32, old: f32| (new / old.max(1e-3)).clamp(0.2, 5.0);
-    let stood = |radius: f32| Fit {
-        middle: to - from * radius,
-        radius,
-    };
-    let wide = stood(ratio(
-        to_size.truncate().length(),
-        from_size.truncate().length(),
-    ));
-    let size = Vec3::from_array([0, 1, 2].map(|axis| ratio(to_size[axis], from_size[axis])));
-    let boxes = Stretch {
-        middle: to - from * size,
-        size,
-    };
-    let mut best = (placed, Stretch::from(placed));
-    let mut least = apart(best.1) / 1.25 - 0.01;
-    for (fit, way) in [
-        (stood(1.0), stood(1.0).into()),
-        (wide, wide.into()),
-        (stood(1.0), boxes),
-    ] {
-        let found = apart(way);
-        if found < least {
-            (best, least) = ((fit, way), found);
+}
+
+pub struct Match {
+    /// For each vertex of the old model, and of the new one.
+    pub ways: [Vec<Way>; 2],
+    /// How the old one lies in the ball of the new one.
+    pub fit: Fit,
+}
+
+impl Match {
+    /// None if there is no surface. `placed` is how the old one lies by the coordinates of the files.
+    pub fn new(old: (&[Vertex], &[u32]), new: (&[Vertex], &[u32]), placed: Fit) -> Option<Self> {
+        let (old, new) = (Shape::new(old.0, old.1), Shape::new(new.0, new.1));
+        if old.triangles.is_empty() || new.triangles.is_empty() {
+            return None;
         }
+        let (mut old_tree, mut new_tree) = (Tree::new(&old), Tree::new(&new));
+        let apart = |way: Stretch| {
+            old.apart(&new_tree, way)
+                + new.apart(&old_tree, way.back()) * way.size.element_sum() / 3.0
+        };
+        // The coordinates are best while the model grows by new parts. If it was scaled or moved, both stand on the
+        // same floor, as large as their balls, as wide as each other, or stretched to the same box.
+        let ((from, from_size), (to, to_size)) = (old.stand(), new.stand());
+        let ratio = |new: f32, old: f32| (new / old.max(1e-3)).clamp(0.2, 5.0);
+        let stood = |radius: f32| Fit {
+            middle: to - from * radius,
+            radius,
+        };
+        let wide = stood(ratio(
+            to_size.truncate().length(),
+            from_size.truncate().length(),
+        ));
+        let size = Vec3::from_array([0, 1, 2].map(|axis| ratio(to_size[axis], from_size[axis])));
+        let boxes = Stretch {
+            middle: to - from * size,
+            size,
+        };
+        let mut best = (placed, Stretch::from(placed));
+        let mut least = apart(best.1) / 1.25 - 0.01;
+        for (fit, way) in [
+            (stood(1.0), stood(1.0).into()),
+            (wide, wide.into()),
+            (stood(1.0), boxes),
+        ] {
+            if least <= 0.0 {
+                break;
+            }
+            let found = apart(way);
+            if found < least {
+                (best, least) = ((fit, way), found);
+            }
+        }
+        let (fit, way) = best;
+        let lies = Stretch::from(fit);
+        let (olds, news) = (old.look(&new_tree, way), new.look(&old_tree, way.back()));
+        // Nothing turns into a piece that comes or goes by itself.
+        old_tree.leave_out(&olds.seats);
+        new_tree.leave_out(&news.seats);
+        let ways = [
+            old.ways(olds, &new_tree, way, lies.back()),
+            new.ways(news, &old_tree, way.back(), lies),
+        ];
+        Some(Self { ways, fit })
     }
-    let (fit, way) = best;
-    let lies = Stretch::from(fit);
-    let found = [
-        old.mates(&new_tree, way, lies.back()),
-        new.mates(&old_tree, way.back(), lies),
-    ];
-    Some((found, fit))
 }
 
-/// A model as points that are joined by triangles, near points next to each other.
+/// A model with the points that look for their place, near points next to each other.
 struct Shape {
-    points: Vec<Vec3>,
+    places: Vec<Vec3>,
     normals: Vec<Vec3>,
-    /// The point of each vertex.
-    of: Vec<u32>,
-    vertex_normals: Vec<Vec3>,
-    /// By their vertices.
+    /// By their vertices, near ones next to each other.
     triangles: Vec<[u32; 3]>,
+    /// The vertex that stands for each point, and the point of each vertex.
+    points: Vec<u32>,
+    of: Vec<u32>,
 }
 
 impl Shape {
     fn new(vertices: &[Vertex], indices: &[u32]) -> Self {
         let places: Vec<Vec3> = vertices.iter().map(|v| v.position.into()).collect();
-        let vertex_normals: Vec<Vec3> = vertices.iter().map(Vertex::normal).collect();
-        let (mut of, mut count) = weld(&places, WELD);
-        let mut cell = 0.01;
-        while count > MOST_POINTS {
-            (of, count) = weld(&places, cell);
-            cell *= 1.5;
-        }
-        let mut points = vec![Vec3::ZERO; count];
-        let mut normals = points.clone();
-        let mut shares = vec![0.0f32; count];
-        for ((&point, place), normal) in of.iter().zip(&places).zip(&vertex_normals) {
-            points[point as usize] += *place;
-            normals[point as usize] += *normal;
-            shares[point as usize] += 1.0;
-        }
-        for (point, share) in points.iter_mut().zip(shares) {
-            *point /= share;
-        }
-        for normal in &mut normals {
-            *normal = normal.normalize_or_zero();
-        }
-        let point = |vertex: u32| of[vertex as usize];
+        let normals: Vec<Vec3> = vertices.iter().map(Vertex::normal).collect();
+        let (mut of, mut points) = weld(&places, WELD);
         let mut triangles: Vec<[u32; 3]> = indices.as_chunks::<3>().0.to_vec();
         triangles.retain(|t| {
-            let [a, b, c] = t.map(point);
+            let [a, b, c] = t.map(|v| of[v as usize]);
             a != b && b != c && c != a
         });
-        triangles.sort_unstable_by_key(|t| point(t[0]));
+        triangles.sort_unstable_by_key(|t| of[t[0] as usize]);
+        let mut cell = 0.008;
+        while points.len() > MOST_POINTS {
+            (of, points) = weld(&places, cell);
+            cell *= 1.4;
+        }
         Self {
-            points,
+            places,
             normals,
-            of,
-            vertex_normals,
             triangles,
+            points,
+            of,
         }
     }
 
     fn corners(&self, triangle: usize) -> [Vec3; 3] {
-        self.triangles[triangle].map(|v| self.points[self.of[v as usize] as usize])
+        self.triangles[triangle].map(|v| self.places[v as usize])
+    }
+
+    /// The place and the normal of each point.
+    fn points(&self) -> impl ExactSizeIterator<Item = (Vec3, Vec3)> {
+        self.points
+            .iter()
+            .map(|&v| (self.places[v as usize], self.normals[v as usize]))
     }
 
     /// The middle of its floor, and its size.
     fn stand(&self) -> (Vec3, Vec3) {
-        let low = self.points.iter().copied().fold(Vec3::INFINITY, Vec3::min);
+        let low = self.places.iter().copied().fold(Vec3::INFINITY, Vec3::min);
         let high = self
-            .points
+            .places
             .iter()
             .copied()
             .fold(Vec3::NEG_INFINITY, Vec3::max);
@@ -188,43 +249,161 @@ impl Shape {
 
     /// The mean way to the other model, from some of the points.
     fn apart(&self, other: &Tree, way: Stretch) -> f32 {
-        let step = (self.points.len() / 400).max(1);
-        let some = self.points.iter().zip(&self.normals).step_by(step);
-        let ways = some.clone().map(|(&point, &normal)| {
+        let some = self.points().step_by((self.points.len() / 400).max(1));
+        let count = some.len() as f32;
+        let ways = some.map(|(point, normal)| {
             let at = way.place(point);
             other.nearest(at, normal, 0).place.distance(at)
         });
-        ways.sum::<f32>() / some.len() as f32
+        ways.sum::<f32>() / count
     }
 
-    /// `home` leads from the ball of the other model to the own one.
-    fn mates(&self, other: &Tree, way: Stretch, home: Stretch) -> Vec<Mate> {
-        let points: Vec<Vec3> = self.points.iter().map(|&point| way.place(point)).collect();
+    fn look(&self, other: &Tree, way: Stretch) -> Found {
+        let points: Vec<Vec3> = self.points().map(|(point, _)| way.place(point)).collect();
         let mut near = 0;
-        let mut normals = Vec::with_capacity(points.len());
+        let mut hits = Vec::with_capacity(points.len());
         let mut ways: Vec<Vec3> = Vec::with_capacity(points.len());
-        for (&point, &normal) in points.iter().zip(&self.normals) {
+        for (&point, (_, normal)) in points.iter().zip(self.points()) {
             // The nearest triangle of the point before is a good first guess.
             let hit = other.nearest(point, normal, near);
             near = hit.triangle;
-            normals.push(other.normal(&hit));
-            ways.push(hit.place - point);
+            let way = hit.place - point;
+            ways.push(if way.length() < STILL {
+                Vec3::ZERO
+            } else {
+                way
+            });
+            hits.push(hit);
         }
         let edges = self.edges();
-        let bases = bases(&points, &edges, &ways);
+        let mut parents: Vec<u32> = (0..points.len() as u32).collect();
+        for &[a, b] in &edges {
+            join(&mut parents, a, b);
+        }
+        let alone = self.drift(other, &points, &mut parents, &mut hits, &mut ways);
+        Found {
+            seats: seats(&points, &mut parents, &ways, &alone),
+            points,
+            edges,
+            hits,
+            ways,
+        }
+    }
+
+    /// Where a small piece moved, its points do not lie next to their own places in the other model, but all of it does
+    /// after the same shift. Says which pieces have nothing like them there, each at the number of its root.
+    fn drift(
+        &self,
+        other: &Tree,
+        points: &[Vec3],
+        parents: &mut [u32],
+        hits: &mut [Hit],
+        ways: &mut [Vec3],
+    ) -> Vec<bool> {
+        let mut alone = vec![false; points.len()];
+        let pieces = pieces(points, parents, ways);
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); points.len()];
+        for point in 0..points.len() {
+            let piece = root(parents, point as u32) as usize;
+            if pieces[piece].size() < LARGE && pieces[piece].mean() > MOVED {
+                members[piece].push(point);
+            }
+        }
+        let normal = |point: usize| self.normals[self.points[point] as usize];
+        for ((piece, members), alone) in pieces.iter().zip(members).zip(&mut alone) {
+            if members.is_empty() {
+                continue;
+            }
+            let some = || members.iter().step_by(members.len().div_ceil(80));
+            let count = some().count() as f32;
+            let (mut shift, mut near) = (Vec3::ZERO, hits[members[0]].triangle);
+            let mut left = 0.0;
+            for _ in 0..12 {
+                let mut step = Vec3::ZERO;
+                left = 0.0;
+                for &point in some() {
+                    let at = points[point] + shift;
+                    let hit = other.nearest(at, normal(point), near);
+                    near = hit.triangle;
+                    step += (hit.place - at) / count;
+                    left += hit.place.distance(at) / count;
+                }
+                if step.length() < STILL / 2.0 {
+                    break;
+                }
+                shift += step;
+            }
+            let (size, mean) = (piece.size(), piece.mean());
+            let is_like = left < mean * 0.5 && shift.length() < size;
+            // What is far away should fit well: a handle that is new also comes to rest on a lid, but badly.
+            *alone = if is_like {
+                left > mean * 0.1 && mean > 0.03 + 0.15 * size
+            } else {
+                mean > 0.02 + 0.05 * size
+            };
+            if *alone || !is_like {
+                continue;
+            }
+            for point in members {
+                let hit = other.nearest(points[point] + shift, normal(point), near);
+                near = hit.triangle;
+                ways[point] = hit.place - points[point];
+                hits[point] = hit;
+            }
+        }
+        alone
+    }
+
+    /// `home` leads from the ball of the other model to the own one.
+    fn ways(&self, found: Found, other: &Tree, way: Stretch, home: Stretch) -> Vec<Way> {
+        let Found {
+            points,
+            edges,
+            mut hits,
+            mut ways,
+            seats,
+        } = found;
+        for (index, (_, normal)) in self.points().enumerate() {
+            let hit = &mut hits[index];
+            if seats[index].is_none() && other.left_out[hit.triangle] {
+                *hit = other.nearest(points[index], normal, hit.triangle);
+                ways[index] = hit.place - points[index];
+            }
+        }
         calm(&points, &edges, &mut ways);
         self.of
             .iter()
-            .zip(&self.vertex_normals)
-            .map(|(&point, own)| {
-                let point = point as usize;
-                let (place, normal, alone) = match bases[point] {
-                    Some(base) => (way.back().place(base), *own, 1.0),
-                    None => (home.place(points[point] + ways[point]), normals[point], 0.0),
+            .zip(&self.places)
+            .zip(&self.normals)
+            .map(|((&point, &place), &own)| {
+                let mut point = point as usize;
+                let seat = seats[point];
+                if let Some(Seat::Along(other)) = seat {
+                    point = other as usize;
+                }
+                let hit = &hits[point];
+                let (at, shares) = (other.shape.triangles[hit.triangle], hit.shares);
+                let (shift, normal, alone) = match seat {
+                    Some(Seat::Base(base)) => (way.back().place(base) - place, own, true),
+                    _ => {
+                        // What lies around the point goes the same way.
+                        let shift = home.place(way.place(place) + ways[point]) - place;
+                        if shift.length() < STILL {
+                            (Vec3::ZERO, own, false)
+                        } else {
+                            // Beyond an edge it would only make a bright seam.
+                            let there = other.normal(hit);
+                            let is_like = there.dot(own) > 0.7;
+                            (shift, if is_like { there } else { own }, false)
+                        }
+                    }
                 };
-                Mate {
-                    place: place.into(),
-                    normal: short(normal, alone),
+                Way {
+                    shift,
+                    normal,
+                    alone,
+                    at,
+                    shares,
                 }
             })
             .collect()
@@ -242,6 +421,7 @@ impl Shape {
                     [c.min(a), c.max(a)],
                 ]
             })
+            .filter(|[a, b]| a != b)
             .collect();
         edges.sort_unstable();
         edges.dedup();
@@ -249,38 +429,69 @@ impl Shape {
     }
 }
 
-/// For the points of each piece that is far from all of the other model, for its size: the place where it sits,
-/// which is where it comes nearest.
-fn bases(points: &[Vec3], edges: &[[u32; 2]], ways: &[Vec3]) -> Vec<Option<Vec3>> {
-    let mut parents: Vec<u32> = (0..points.len() as u32).collect();
-    for &[a, b] in edges {
-        let (a, b) = (root(&mut parents, a), root(&mut parents, b));
-        parents[a.max(b) as usize] = a.min(b);
-    }
-    let far: Vec<bool> = pieces(points, &mut parents, ways)
+/// Where a point of a piece goes that has nothing like it in the other model.
+#[derive(Clone, Copy)]
+enum Seat {
+    /// The place there where the piece would sit.
+    Base(Vec3),
+    /// With this point, which it touches: a screw stays in its handle.
+    Along(u32),
+}
+
+/// What the points of a shape found in another one.
+struct Found {
+    points: Vec<Vec3>,
+    edges: Vec<[u32; 2]>,
+    hits: Vec<Hit>,
+    ways: Vec<Vec3>,
+    seats: Vec<Option<Seat>>,
+}
+
+/// For the points of each piece that has nothing like it in the other model. It would sit next to where it comes nearest.
+/// Nothing flies to a far place: then it goes with what it touches, or stays where it is.
+fn seats(points: &[Vec3], parents: &mut [u32], ways: &[Vec3], alone: &[bool]) -> Vec<Option<Seat>> {
+    // Those that touch each other go as one, unless each has its own hold: a handle does not fall into its screws.
+    let holds: Vec<bool> = pieces(points, parents, ways)
         .iter()
-        .map(|piece| {
-            let size = piece.size();
-            size < LARGE && piece.ways / piece.points > 0.03 + 0.15 * size
-        })
+        .map(|piece| piece.nearest < TOUCH / 2.0)
         .collect();
-    // Those that touch each other go as one: a handle does not fall into its screws.
-    let (cells, count) = weld(points, TOUCH);
-    let mut firsts = vec![None; count];
+    let (cells, firsts) = weld(points, TOUCH);
+    let mut firsts = vec![None; firsts.len()];
     for (point, &cell) in (0..).zip(&cells) {
-        let own = root(&mut parents, point);
-        if far[own as usize] {
-            let first = root(&mut parents, *firsts[cell as usize].get_or_insert(own));
-            parents[own.max(first) as usize] = own.min(first);
+        let own = root(parents, point);
+        if alone[own as usize] {
+            let first = *firsts[cell as usize].get_or_insert(own);
+            if !holds[own as usize] || !holds[root(parents, first) as usize] {
+                join(parents, own, first);
+            }
         }
     }
-    let pieces = pieces(points, &mut parents, ways);
-    (0..points.len() as u32)
-        .map(|point| {
-            let piece = root(&mut parents, point) as usize;
-            far[piece].then(|| pieces[piece].base / pieces[piece].base_points)
+    let roots: Vec<usize> = (0..points.len() as u32)
+        .map(|point| root(parents, point) as usize)
+        .collect();
+    let seats: Vec<Option<Seat>> = pieces(points, parents, ways)
+        .iter()
+        .zip(alone)
+        .map(|(piece, &is_alone)| {
+            if !is_alone {
+                return None;
+            }
+            let (middle, size) = ((piece.low + piece.high) / 2.0, piece.size());
+            if piece.nearest <= size * 0.3 {
+                return Some(Seat::Base(piece.base / piece.base_points));
+            }
+            let others = (0..).zip(points.iter().zip(&roots));
+            let nearest = others
+                .filter(|(_, (_, root))| !alone[**root])
+                .map(|(point, (place, _))| (point, place.distance(middle)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            Some(match nearest {
+                Some((point, far)) if far < size / 2.0 + TOUCH => Seat::Along(point),
+                _ => Seat::Base(middle),
+            })
         })
-        .collect()
+        .collect();
+    roots.iter().map(|&piece| seats[piece]).collect()
 }
 
 /// Each at the number of its root.
@@ -299,12 +510,13 @@ fn pieces(points: &[Vec3], parents: &mut [u32], ways: &[Vec3]) -> Vec<Piece> {
     for ((&piece, &point), way) in roots.iter().zip(points).zip(ways) {
         let piece = &mut pieces[piece];
         if way.length() <= piece.nearest + 0.1 * piece.size() {
-            piece.base += point;
+            piece.base += point + *way;
             piece.base_points += 1.0;
         }
     }
     pieces
 }
+
 /// Points that are joined by triangles.
 #[derive(Clone)]
 struct Piece {
@@ -335,6 +547,16 @@ impl Piece {
     fn size(&self) -> f32 {
         self.high.distance(self.low)
     }
+
+    /// How far its points are from the other model.
+    fn mean(&self) -> f32 {
+        self.ways / self.points
+    }
+}
+
+fn join(parents: &mut [u32], a: u32, b: u32) {
+    let (a, b) = (root(parents, a), root(parents, b));
+    parents[a.max(b) as usize] = a.min(b);
 }
 
 fn root(parents: &mut [u32], mut point: u32) -> u32 {
@@ -347,6 +569,7 @@ fn root(parents: &mut [u32], mut point: u32) -> u32 {
 }
 
 /// Neighbours whose nearest places are far from each other would pull the triangles between them across the model.
+/// Pieces that stand still stay so.
 fn calm(points: &[Vec3], edges: &[[u32; 2]], ways: &mut [Vec3]) {
     let mut counts = vec![0.0f32; points.len()];
     for [a, b] in edges {
@@ -379,8 +602,8 @@ fn calm(points: &[Vec3], edges: &[[u32; 2]], ways: &mut [Vec3]) {
     }
 }
 
-/// The number of the cell of each place, and how many there are. Cells near each other have near numbers.
-fn weld(places: &[Vec3], cell: f32) -> (Vec<u32>, usize) {
+/// The number of the cell of each place, and the first place in each cell. Cells near each other have near numbers.
+fn weld(places: &[Vec3], cell: f32) -> (Vec<u32>, Vec<u32>) {
     let spread = |value: f32| {
         let mut bits = value as u64 & 0x1F_FFFF;
         for (shift, mask) in [
@@ -398,18 +621,20 @@ fn weld(places: &[Vec3], cell: f32) -> (Vec<u32>, usize) {
         .iter()
         .zip(0..)
         .map(|(place, index)| {
-            let at = (*place + 2.0) / cell;
+            let at = (*place + 8.0) / cell;
             (spread(at.x) | spread(at.y) << 1 | spread(at.z) << 2, index)
         })
         .collect();
     keys.sort_unstable();
     let mut of = vec![0; places.len()];
-    let mut count = 0;
+    let mut firsts = Vec::new();
     for (at, &(key, index)) in keys.iter().enumerate() {
-        count += usize::from(at == 0 || keys[at - 1].0 != key);
-        of[index as usize] = count as u32 - 1;
+        if at == 0 || keys[at - 1].0 != key {
+            firsts.push(index);
+        }
+        of[index as usize] = firsts.len() as u32 - 1;
     }
-    (of, count)
+    (of, firsts)
 }
 
 struct Hit {
@@ -426,6 +651,8 @@ struct Tree<'a> {
     boxes: Vec<(Vec3A, Vec3A)>,
     leaves: usize,
     facings: Vec<Vec3>,
+    /// The triangles that are not found.
+    left_out: Vec<bool>,
 }
 
 impl<'a> Tree<'a> {
@@ -447,7 +674,7 @@ impl<'a> Tree<'a> {
             .triangles
             .iter()
             .map(|t| {
-                let [a, b, c] = t.map(|v| shape.vertex_normals[v as usize]);
+                let [a, b, c] = t.map(|v| shape.normals[v as usize]);
                 (a + b + c).normalize_or_zero()
             })
             .collect();
@@ -456,6 +683,14 @@ impl<'a> Tree<'a> {
             boxes,
             leaves,
             facings,
+            left_out: vec![false; count],
+        }
+    }
+
+    /// The pieces whose points have a seat.
+    fn leave_out(&mut self, seats: &[Option<Seat>]) {
+        for (out, [corner, ..]) in self.left_out.iter_mut().zip(&self.shape.triangles) {
+            *out = seats[self.shape.of[*corner as usize] as usize].is_some();
         }
     }
 
@@ -479,8 +714,8 @@ impl<'a> Tree<'a> {
             }
             if index < self.leaves {
                 let (a, b) = (index * 2, index * 2 + 1);
-                let nearer_first = if away(a) < away(b) { [b, a] } else { [a, b] };
-                open[count..count + 2].copy_from_slice(&nearer_first);
+                let nearer_last = if away(a) < away(b) { [b, a] } else { [a, b] };
+                open[count..count + 2].copy_from_slice(&nearer_last);
                 count += 2;
                 continue;
             }
@@ -506,7 +741,7 @@ impl<'a> Tree<'a> {
             shares,
             place,
             // A triangle without an area gives no number.
-            cost: if cost.is_finite() {
+            cost: if cost.is_finite() && !self.left_out[triangle] {
                 cost
             } else {
                 f32::INFINITY
@@ -515,8 +750,7 @@ impl<'a> Tree<'a> {
     }
 
     fn normal(&self, hit: &Hit) -> Vec3 {
-        let [a, b, c] =
-            self.shape.triangles[hit.triangle].map(|v| self.shape.vertex_normals[v as usize]);
+        let [a, b, c] = self.shape.triangles[hit.triangle].map(|v| self.shape.normals[v as usize]);
         a * hit.shares.x + b * hit.shares.y + c * hit.shares.z
     }
 }

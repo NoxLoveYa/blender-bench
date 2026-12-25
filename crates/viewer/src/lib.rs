@@ -34,6 +34,7 @@
 //! ```
 
 mod camera;
+mod change;
 mod draw;
 mod error;
 mod glb;
