@@ -1,7 +1,8 @@
-//! Files that are broken, half-written or made to harm, and that a file is let go.
+//! Files that are broken, half-written or made to harm, that a file is let go, and how an update ends.
 
 use std::fs;
 use std::io::Cursor;
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -247,13 +248,14 @@ fn a_file_can_be_removed_while_it_is_shown() {
     let viewer = Viewer::start(move |event| {
         let _ = tell.send(event);
     });
-    let view = |id, model: &std::path::Path| View {
+    let view = |id, model: &Path| View {
         id,
         model: model.into(),
         width: 64,
         height: 48,
         camera: Camera::default(),
         pitches: Vec::new(),
+        update: None,
     };
     viewer.show(vec![view(1, &bad), view(2, &good)]);
     for _ in 0..2 {
@@ -280,4 +282,84 @@ fn a_file_can_be_removed_while_it_is_shown() {
     viewer.forget(&folder);
     fs::remove_dir_all(&folder).unwrap();
     assert!(!folder.exists());
+}
+
+#[test]
+fn an_update_ends_on_the_newest_model_that_can_be_shown() {
+    let folder = std::env::temp_dir().join(format!("viewer-update-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let [a, b, c, bad] = ["a", "b", "c", "bad"].map(|name| folder.join(name));
+    let (model, mut binary) = triangle();
+    for (path, height) in [(&a, 1.0f32), (&b, 0.4), (&c, 2.5)] {
+        binary[28..32].copy_from_slice(&height.to_le_bytes());
+        fs::write(path, glb(&model, &binary)).unwrap();
+    }
+    fs::write(&bad, b"glTF").unwrap();
+
+    let (tell, told) = mpsc::channel();
+    let viewer = Viewer::start(move |event| {
+        let _ = tell.send(event);
+    });
+    let show = |model: &Path, update| {
+        viewer.show(vec![View {
+            id: 1,
+            model: model.into(),
+            width: 64,
+            height: 48,
+            camera: Camera::default(),
+            pitches: Vec::new(),
+            update,
+        }]);
+    };
+    // The pictures and failures until the viewport is idle, which it has to be some time.
+    let rest = || {
+        let (mut pictures, mut failed) = (Vec::new(), Vec::new());
+        let mut patience = Duration::from_secs(60);
+        while let Ok(event) = told.recv_timeout(patience) {
+            match event {
+                Event::Drawn(drawn) => pictures.push(drawn.pixels),
+                Event::Failed { model, .. } => failed.push(model),
+                Event::Lost(error) => {
+                    println!("skipped, no graphics card: {}", error.detail());
+                    return None;
+                }
+            }
+            assert!(pictures.len() < 1000);
+            patience = Duration::from_secs(1);
+        }
+        Some((pictures, failed))
+    };
+    let plain = |model: &Path| {
+        show(model, None);
+        rest().map(|(pictures, _)| pictures.last().unwrap().clone())
+    };
+    let Some(plain_c) = plain(&c) else { return };
+    let (plain_b, plain_a) = (plain(&b).unwrap(), plain(&a).unwrap());
+    assert!(plain_a != plain_b && plain_b != plain_c);
+
+    let time = Some(Duration::from_millis(400));
+    show(&b, time);
+    let (pictures, _) = rest().unwrap();
+    assert!(pictures.len() > 3 && pictures[1..].iter().any(|p| *p != plain_a && *p != plain_b));
+    assert!(pictures.last() == Some(&plain_b));
+
+    show(&bad, time);
+    let (pictures, failed) = rest().unwrap();
+    assert_eq!(failed, [bad]);
+    assert!(pictures.iter().all(|picture| *picture == plain_b));
+
+    show(&a, time);
+    while told
+        .recv_timeout(Duration::from_secs(60))
+        .is_ok_and(|event| matches!(event, Event::Drawn(drawn) if drawn.pixels == plain_b))
+    {}
+    show(&c, time);
+    let (pictures, _) = rest().unwrap();
+    assert!(pictures.contains(&plain_a) && pictures.last() == Some(&plain_c));
+
+    show(&b, Some(Duration::ZERO));
+    let (pictures, _) = rest().unwrap();
+    assert!(pictures.iter().all(|p| *p == plain_c || *p == plain_b));
+    assert!(pictures.last() == Some(&plain_b));
+    fs::remove_dir_all(&folder).unwrap();
 }

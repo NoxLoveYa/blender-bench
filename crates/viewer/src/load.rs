@@ -10,7 +10,7 @@ use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use crate::error::{Error, Problem, Result, broken, too_large};
 use crate::glb::Glb;
-use crate::gpu::{self, Gpu, Ground};
+use crate::gpu::{self, Gpu, Ground, Lines};
 use crate::material::{Mode, SLOTS, Slot, Surface, surfaces};
 use crate::scene::{self, Part, Scene, Vertex};
 use crate::texture::{self, Kind};
@@ -36,6 +36,7 @@ pub struct Model {
     pub materials: Vec<Material>,
     pub ground: Ground,
     /// Of the bounding box, in the units of the file.
+    pub middle: Vec3,
     pub size: Vec3,
     /// How many of these units are 1 in `vertices`.
     pub radius: f32,
@@ -156,14 +157,14 @@ fn upload(
     };
     let vertices = buffer(
         bytemuck::cast_slice(&scene.vertices),
-        wgpu::BufferUsages::VERTEX,
+        wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC,
     );
     let indices = buffer(
         bytemuck::cast_slice(&scene.indices),
-        wgpu::BufferUsages::INDEX,
+        wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_SRC,
     );
     let low = lowest(&scene.vertices);
-    let (size, radius) = (scene.size, scene.radius);
+    let (middle, size, radius) = (scene.middle, scene.size, scene.radius);
     let parts = scene.parts;
     drop((scene.vertices, scene.indices));
 
@@ -218,7 +219,8 @@ fn upload(
         .collect::<Vec<_>>();
 
     let ground = gpu.ground(low, |pass| {
-        depth(gpu, pass, &vertices, &indices, &parts, &materials);
+        let lines = &gpu.pipelines.model;
+        depth(lines, pass, &vertices, &indices, &parts, &materials);
     });
     Ok(Model {
         vertices,
@@ -226,6 +228,7 @@ fn upload(
         parts,
         materials,
         ground,
+        middle,
         size,
         radius,
         bytes,
@@ -236,7 +239,7 @@ fn upload(
 
 /// Draws the depth of all that is solid.
 pub fn depth(
-    gpu: &Gpu,
+    lines: &Lines,
     pass: &mut wgpu::RenderPass,
     vertices: &wgpu::Buffer,
     indices: &wgpu::Buffer,
@@ -251,9 +254,9 @@ pub fn depth(
             continue;
         }
         if material.mode == Mode::Opaque {
-            pass.set_pipeline(&gpu.pipelines.depth);
+            pass.set_pipeline(&lines.depth);
         } else {
-            pass.set_pipeline(&gpu.pipelines.cutout);
+            pass.set_pipeline(&lines.cutout);
             pass.set_bind_group(1, &material.group, &[]);
         }
         pass.draw_indexed(part.indices.clone(), 0, 0..1);

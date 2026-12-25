@@ -19,6 +19,11 @@ struct View {
     turn: vec4f,
     // Width and height of the picture, its pixels for a length of 1, width of the ground.
     size: vec4f,
+    // While a model turns into another: where the middle of its own ball lies, and the radius.
+    place: vec4f,
+    // How far it is on the way to the shape of the other: all of it, and the pieces that only it has. Then which of the
+    // samples it covers, from and to.
+    change: vec4f,
 }
 
 struct Material {
@@ -236,6 +241,10 @@ fn vs_depth(in: Vertex) -> @builtin(position) vec4f {
 // For shadows and crevices: what is less than half there is not there.
 @fragment
 fn fs_cutout(in: Point) {
+    cut_out(in);
+}
+
+fn cut_out(in: Point) {
     let alpha = material.base.a * in.color.a * textureSample(base_map, base_sampler, uv_of(0u, in.uv)).a;
     if alpha < select(0.5, material.cutoff, material.mode == 1u) || material.transmission > 0.0 {
         discard;
@@ -458,6 +467,94 @@ fn fs_blend(in: Point, @builtin(front_facing) front: bool) -> @location(0) vec4f
         discard;
     }
     return vec4f(found.color, found.cover);
+}
+
+// ---------------------------------------------------------------------------------------------- one model into another
+
+struct Mate {
+    @location(5) place: vec3f,
+    // The last number is 1 in a piece that only this model has.
+    @location(6) normal: vec4f,
+}
+
+struct Moving {
+    @builtin(position) place: vec4f,
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) tangent: vec4f,
+    @location(3) uv: vec4f,
+    @location(4) color: vec4f,
+    @location(5) alone: f32,
+}
+
+fn moved(position: vec3f, mate: Mate) -> vec3f {
+    let far = mix(view.change.x, view.change.y, mate.normal.w);
+    return mix(position, mate.place, far) * view.place.w + view.place.xyz;
+}
+
+@vertex
+fn vs_morph(in: Vertex, mate: Mate) -> Moving {
+    let position = moved(in.position, mate);
+    let mixed = mix(in.normal.xyz, mate.normal.xyz, view.change.x);
+    let long = length(mixed);
+    let normal = select(in.normal.xyz, mixed / max(long, 1e-4), long > 0.05);
+    let place = view.clip * vec4f(position, 1.0);
+    return Moving(place, position, normal, in.tangent, in.uv, in.color, mate.normal.w);
+}
+
+@vertex
+fn vs_morph_depth(in: Vertex, mate: Mate) -> @builtin(position) vec4f {
+    return view.clip * vec4f(moved(in.position, mate), 1.0);
+}
+
+fn still(in: Moving) -> Point {
+    return Point(in.place, in.position, in.normal, in.tangent, in.uv, in.color);
+}
+
+@fragment
+fn fs_morph_cutout(in: Moving) {
+    cut_out(still(in));
+}
+
+// The samples that this model covers. The other one covers the rest, so that the two never fight for the same place.
+// Together with the 2 x 2 pixels that become one there are 16 steps, and the noise makes them finer.
+fn share(in: Moving) -> u32 {
+    let low = view.change.z * (1.0 - in.alone);
+    let high = max(view.change.w, in.alone);
+    let pixel = vec2u(in.place.xy);
+    let corner = f32((pixel.x & 1u) * 2u + ((pixel.x ^ pixel.y) & 1u)) + dither(floor(in.place.xy * 0.5));
+    let steps = (vec4f(0.0, 8.0, 12.0, 4.0) + corner) / 16.0;
+    let covered = vec4u(steps >= vec4f(low)) * vec4u(steps < vec4f(high));
+    return dot(covered, vec4u(1u, 2u, 4u, 8u));
+}
+
+struct Shared {
+    @location(0) color: vec4f,
+    @builtin(sample_mask) samples: u32,
+}
+
+// Where a triangle has turned around on its way, the normal knows better which side is seen.
+fn faces(in: Moving, front: bool) -> bool {
+    let looks = dot(normalize(in.normal), view.away.xyz);
+    return select(front, looks > 0.0, abs(looks) > 0.3);
+}
+
+@fragment
+fn fs_morph(in: Moving, @builtin(front_facing) front: bool) -> Shared {
+    let found = shade(still(in), faces(in, front));
+    if (material.mode == 1u && found.alpha < material.cutoff) || (material.mode == 2u && found.alpha < 0.99) {
+        discard;
+    }
+    return Shared(vec4f(found.color / max(found.alpha, 1e-3), 1.0), share(in));
+}
+
+@fragment
+fn fs_morph_blend(in: Moving, @builtin(front_facing) front: bool) -> Shared {
+    let found = shade(still(in), front);
+    if found.alpha >= 0.99 && material.transmission == 0.0 {
+        discard;
+    }
+    return Shared(vec4f(found.color, found.cover), share(in));
 }
 
 // ---------------------------------------------------------------------------------------------- crevices

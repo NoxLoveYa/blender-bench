@@ -407,6 +407,15 @@ Any other failure leaves the run `Built`, and the next start tries again.
   texture is at most about 3 times as wide as the shorter side of its viewport, times the zoom, and smaller if the share
   is too small. A model comes in the size for a small viewport and is loaded again when a large one or a zoom needs
   more.
+- **Updates**: a view that asks for another model with `update: Some(time)` says that it is a newer version of the one
+  shown there, in a file of its own. The old one stays until the new one is ready, also if that never happens, and then
+  turns into it. With `None` it is another model: plain swap; with a time of zero the new one takes over once it is
+  ready. An update during another waits for its end, and only the newest counts.
+  `matching.rs` finds for every vertex of each version its place on the other one, as they share no vertex and no name:
+  the nearest surface that looks the same way, smoothed so that neighbours stay together. Pieces far from all of the
+  other version grow out of it or shrink into it. `morph.rs` keeps the result on the card until the end. Both versions
+  are drawn in the same shape between the two, and one gives way to the other sample by sample, so nothing is
+  see-through that should not be. The caller gives the camera for the new model only; `Lens` derives that of the old.
 - **Files**: read whole and closed before anything in them is looked at, so a benchmark can be removed while its models
   are shown. `forget` also waits for one that is being read. Nothing in a file is trusted (`glb.rs`): each offset is
   checked, there are limits for the numbers, triangles and pixels in it, and a file that names another file is refused.
@@ -415,7 +424,7 @@ Any other failure leaves the run `Built`, and the next start tries again.
   nothing of the file and may stand in a blind ranking; `detail()` may name what is in it and must not.
 
 `cargo run --release -p viewer --example measure -- <folder> <a.glb> ...` writes pictures and prints times, without a
-window.
+window. `--example morph -- <folder> <a.glb> <b.glb> ...` does so for an update.
 
 ### Viewports in the window
 
