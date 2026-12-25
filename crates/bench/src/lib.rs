@@ -118,6 +118,12 @@ impl Store {
         store::experiment(self, id)
     }
 
+    /// `Experiment::hides_names` of the benchmark of this id, also of a damaged one: there only what can still be read
+    /// says that nothing is hidden, so one of which that cannot be told counts as blind. False where there is none.
+    pub fn hides_names(&self, id: &str) -> bool {
+        store::hides_names(self, id)
+    }
+
     /// What `create` would refuse, without making anything; else the case and the versions it would freeze.
     pub fn check(&self, new: &NewExperiment) -> Result<(Case, Vec<Version>)> {
         freeze::check(self, new)
