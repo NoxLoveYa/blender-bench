@@ -24,6 +24,7 @@ fn planned(store: &Store, args: &Args) -> Result<(NewExperiment, Value)> {
             .collect(),
         repeats: args.number("builds")?.ok_or("--builds is missing")?,
         parallel: args.number("parallel")?.unwrap_or(2),
+        minutes: None,
         by: args.get("by")?.unwrap_or_default().trim().into(),
         review: args.get("reviewer")?.map(review::reviewer),
         human_first: match args.get("human")? {

@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use bench::NewExperiment;
+use bench::{MOST_MINUTES, NewExperiment};
 use slint::{ComponentHandle as _, ModelRc, VecModel};
 
 use super::{first_reference, review, update};
@@ -35,6 +35,8 @@ struct Form {
     versions: Vec<String>,
     repeats: u32,
     parallel: u32,
+    /// As written; empty: those of the case.
+    minutes: String,
     /// Until the user writes one, it follows the choices.
     title: Option<String>,
     review: Reviewing,
@@ -49,6 +51,7 @@ impl Default for Form {
             versions: Vec::new(),
             repeats: 3,
             parallel: 2,
+            minutes: String::new(),
             title: None,
             review: Reviewing::default(),
             human_first: false,
@@ -64,7 +67,12 @@ pub fn connect(app: &App) {
     let this = app.clone();
     new.on_case_picked(move |i| {
         if let Some(id) = this.data(|d| d.cases.get(i as usize).map(|c| c.id.clone())) {
-            change(&this, |form| form.case = id);
+            change(&this, |form| {
+                if form.case != id {
+                    form.case = id;
+                    form.minutes.clear();
+                }
+            });
         }
     });
     let this = app.clone();
@@ -82,6 +90,8 @@ pub fn connect(app: &App) {
     new.on_repeats_picked(move |n| change(&this, |form| form.repeats = n as u32));
     let this = app.clone();
     new.on_parallel_picked(move |n| change(&this, |form| form.parallel = n as u32));
+    let this = app.clone();
+    new.on_minutes_edited(move |minutes| change(&this, |form| form.minutes = minutes.into()));
     let this = app.clone();
     new.on_title_edited(move |title| change(&this, |form| form.title = Some(title.into())));
     let this = app.clone();
@@ -110,6 +120,17 @@ pub fn connect(app: &App) {
             draw(&this);
         }
     });
+}
+
+/// The minutes the user wrote, if any; `Err` when they are no number of minutes.
+fn written_minutes(form: &Form) -> Result<Option<u32>, ()> {
+    match form.minutes.trim() {
+        "" => Ok(None),
+        text => match text.parse() {
+            Ok(minutes) if (1..=MOST_MINUTES).contains(&minutes) => Ok(Some(minutes)),
+            _ => Err(()),
+        },
+    }
 }
 
 fn change(app: &App, change: impl FnOnce(&mut Form)) {
@@ -191,13 +212,24 @@ pub fn draw(app: &App) {
     new.set_own(i32::from(form.human_first));
     new.set_own_line(words::when_to_rank(form.human_first).into());
 
-    let (at, minutes) = app.data(|data| {
+    let (at, of_case) = app.data(|data| {
         let at = data.cases.iter().position(|c| c.id == form.case);
         (at, at.map_or(0, |at| data.cases[at].minutes))
     });
     new.set_case(at.map_or(-1, |at| at as i32));
     new.set_repeats(form.repeats as i32);
     new.set_parallel(form.parallel as i32);
+    let written = written_minutes(&form);
+    let minutes = written.unwrap_or_default().unwrap_or(of_case);
+    if new.get_minutes() != form.minutes.as_str() {
+        new.set_minutes(form.minutes.as_str().into());
+    }
+    new.set_case_minutes(of_case.to_string().into());
+    new.set_minutes_line(match written {
+        Err(()) => format!("Write a number from 1 to {MOST_MINUTES}.").into(),
+        Ok(_) if at.is_none() => "".into(),
+        Ok(_) => format!("The case says {of_case}.").into(),
+    });
     let title = title(app, &form);
     if new.get_title() != title.as_str() {
         new.set_title(title.as_str().into());
@@ -211,6 +243,7 @@ pub fn draw(app: &App) {
     });
     new.set_longest(match builds {
         0 => "Choose one version or more.".into(),
+        _ if written.is_err() => "Correct the minutes first.".into(),
         _ => {
             // The PC runs no more than its limit, whatever is chosen.
             let limit = app.data(|data| data.limit);
@@ -240,6 +273,8 @@ pub fn draw(app: &App) {
         "Choose a case first"
     } else if builds == 0 {
         "Choose a version first"
+    } else if written.is_err() {
+        "Correct the minutes first"
     } else if title.trim().is_empty() {
         "Give the benchmark a title first"
     } else {
@@ -305,6 +340,8 @@ fn start(app: &App) {
             versions,
             repeats: form.repeats,
             parallel: form.parallel,
+            // Not ready with wrong ones.
+            minutes: written_minutes(&form).unwrap_or_default(),
             by: String::new(),
             review: (!form.review.off).then(|| form.review.reviewer.clone()),
             human_first: form.human_first,

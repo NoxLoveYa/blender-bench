@@ -61,6 +61,9 @@ pub struct SkillCommit {
     pub subject: String,
 }
 
+/// One day.
+pub const MOST_MINUTES: u32 = 24 * 60;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewExperiment {
     pub title: String,
@@ -70,6 +73,8 @@ pub struct NewExperiment {
     pub repeats: u32,
     /// Builds at the same time.
     pub parallel: u32,
+    /// For each build, in place of the case's own: 1 to `MOST_MINUTES`. The case itself keeps its number.
+    pub minutes: Option<u32>,
     /// Who asks for it, such as the name of an agent. Empty: the user, in the window.
     pub by: String,
     /// Reviewed by itself once all pictures are there. None: no review.

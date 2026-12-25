@@ -16,7 +16,7 @@ experiments/<id>/                          not tracked
   experiment.json                          title, created, parallel, order of the runs; written last
   lock                                     held by the runner at work, so there is only one; made with the experiment
   alive, starting, stop, stop.lock, stopped-at, worker.log      the background process: see below
-  case/                                    frozen copy of the case
+  case/                                    frozen copy of the case; its `minutes` may be the owner's for this benchmark
   versions/<id>/version.json, skills/, agent.md     frozen; no skills or agent.md for `none`
   runs/<version>-<n>/outcome.json, prompt.md, log.jsonl, stderr.log, photograph.log, work.txt,
                      session.txt, resume.md, log.<n>.jsonl and stderr.<n>.log (earlier parts of a resumed build),

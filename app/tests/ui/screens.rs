@@ -79,6 +79,23 @@ fn a_new_benchmark_starts_and_shows_its_runs() {
         "{}",
         new.get_longest()
     );
+
+    // Other minutes than the case's 30, until another case is picked.
+    for wrong in ["0", "1441", "ten", "-5"] {
+        new.invoke_minutes_edited(wrong.into());
+        assert!(!new.get_ready(), "{wrong}");
+    }
+    new.invoke_minutes_edited("60".into());
+    assert!(new.get_ready());
+    assert!(new.get_longest().contains("5 h of building"));
+    assert_eq!(new.get_minutes_line(), "The case says 30.");
+    new.invoke_case_picked(1);
+    assert_eq!(
+        (new.get_minutes(), new.get_case_minutes()),
+        ("".into(), "20".into())
+    );
+    new.invoke_case_picked(0);
+
     new.invoke_started();
     opened.settle();
     assert_eq!(window.global::<Nav>().get_screen(), Screen::Runs);

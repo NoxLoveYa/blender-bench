@@ -838,6 +838,7 @@ impl Source for Demo {
         let outcomes = vec![vec![waiting(""); new.repeats as usize]; versions.len()];
         let mut made = experiment(&id, &new.title, state.now, case, &versions, outcomes);
         made.parallel = new.parallel;
+        made.case.minutes = new.minutes.unwrap_or(made.case.minutes);
         made.human_first = new.human_first;
         if let Some(reviewer) = &new.review {
             made.reviews.push(reviews::asked(&made, reviewer.clone()));

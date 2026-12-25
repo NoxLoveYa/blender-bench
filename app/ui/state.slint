@@ -117,6 +117,10 @@ export global New {
     in property <int> case;
     in property <int> repeats;
     in property <int> parallel;
+    // As written; empty: those of the case.
+    in-out property <string> minutes;
+    in property <string> case-minutes;
+    in property <string> minutes-line;
     in-out property <string> title;
     in property <string> builds;
     in property <string> longest;
@@ -135,6 +139,7 @@ export global New {
     callback version-toggled(int);
     callback repeats-picked(int);
     callback parallel-picked(int);
+    callback minutes-edited(string);
     callback title-edited(string);
     callback started();
     callback folder-asked();

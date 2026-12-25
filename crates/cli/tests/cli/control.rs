@@ -141,6 +141,7 @@ pub fn created(bench: &Bench) -> (String, PathBuf) {
         versions: vec!["a".into()],
         repeats: 1,
         parallel: 1,
+        minutes: None,
         by: "test".into(),
         review: None,
         human_first: false,

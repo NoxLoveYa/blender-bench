@@ -10,8 +10,8 @@ use crate::files::{at, copy_dir, entries, is_link, patiently, write_json, write_
 use crate::places::state_dir;
 use crate::store::{self, ExperimentFile, check_id};
 use crate::{
-    Case, Experiment, NewExperiment, Outcome, Result, ReviewState, SkillCommit, Skills, Store,
-    Version,
+    Case, Experiment, MOST_MINUTES, NewExperiment, Outcome, Result, ReviewState, SkillCommit,
+    Skills, Store, Version,
 };
 use crate::{process, reviews};
 
@@ -104,7 +104,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
     process::output(Command::new("git").arg("-C").arg(repo).args(args))
 }
 
-/// Whether an experiment can be made as asked; gives its case and versions.
+/// Whether an experiment can be made as asked; gives its case, with the minutes it will have, and versions.
 pub fn check(store: &Store, new: &NewExperiment) -> Result<(Case, Vec<Version>)> {
     if !(1..=5).contains(&new.repeats) {
         return Err("each version is built 1 to 5 times".into());
@@ -118,7 +118,13 @@ pub fn check(store: &Store, new: &NewExperiment) -> Result<(Case, Vec<Version>)>
     if let Some(reviewer) = &new.review {
         reviews::check(reviewer)?;
     }
-    let case = store::case(store, &new.case)?;
+    let mut case = store::case(store, &new.case)?;
+    if let Some(minutes) = new.minutes {
+        if !(1..=MOST_MINUTES).contains(&minutes) {
+            return Err(format!("a build gets 1 to {MOST_MINUTES} minutes"));
+        }
+        case.minutes = minutes;
+    }
     check_case(&case, &store.case_dir(&case.id))?;
     let mut versions: Vec<Version> = Vec::new();
     for id in &new.versions {
@@ -267,6 +273,9 @@ fn fill(
 ) -> Result<()> {
     let case_dir = folder.join("case");
     copy_dir(&store.case_dir(&case.id), &case_dir)?;
+    if new.minutes.is_some() {
+        write_json(&case_dir.join("case.json"), case)?;
+    }
     for file in entries(&case_dir.join("refs"))? {
         if is_video(&file) {
             extract_frames(&file)?;
@@ -519,6 +528,7 @@ mod tests {
             versions: vec!["bare".into()],
             repeats: 6,
             parallel: 1,
+            minutes: None,
             by: String::new(),
             review: None,
             human_first: false,
@@ -542,6 +552,17 @@ mod tests {
             .collect();
         assert_eq!(runs, [("bare", 1), ("bare", 2)]);
         assert_eq!(store.experiments().unwrap().len(), 1);
+
+        // Other minutes are of that benchmark alone.
+        assert_eq!(experiment.case.minutes, 1);
+        new.minutes = Some(7);
+        let id = store.create(&new).unwrap();
+        assert_eq!(store.experiment(&id).unwrap().case.minutes, 7);
+        assert_eq!(store.cases().unwrap()[0].minutes, 1);
+        for wrong in [0, MOST_MINUTES + 1] {
+            new.minutes = Some(wrong);
+            assert!(store.create(&new).is_err());
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 }

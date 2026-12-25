@@ -245,6 +245,19 @@ export component NewScreen inherits PageScreen {
                     }
                 }
 
+                SettingRow {
+                    title: "Minutes for each build";
+                    text: New.minutes-line;
+
+                    Field {
+                        width: 72px;
+                        name: "Minutes for each build";
+                        hint: New.case-minutes;
+                        text <=> New.minutes;
+                        edited(text) => { New.minutes-edited(text); }
+                    }
+                }
+
                 ReviewerRows {
                     choice: New.review;
                     model-picked(i) => { New.reviewer-picked(i); }
