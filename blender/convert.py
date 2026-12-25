@@ -4,13 +4,14 @@ blender -b --factory-startup --disable-autoexec --offline-mode --python-exit-cod
     copy.blend out.glb <folder of the .blend> <work folder>
 
 What a render shows is written as plain meshes, as it stands: nothing is saved but the GLB. Textures that lie in the
-work folder are copied next to copy.blend first, and are never held open for longer than that takes.
+work folder are copied next to copy.blend first, and are never held open for longer than that takes. No other file
+is opened for a texture, and nothing that is linked from another .blend is exported.
 """
 import _winapi
+import ctypes
 import msvcrt
 import os
 import re
-import shutil
 import sys
 
 import bpy
@@ -19,7 +20,9 @@ from mathutils import Matrix
 
 SOLID = {"MESH", "CURVE", "SURFACE", "META", "FONT"}
 SMOOTHEST = 2  # subdivision levels beyond the viewport's: more costs memory that the build needs
-LARGEST = 256 << 20
+LARGEST = 256 << 20  # bytes of one texture that are copied
+TOGETHER = 512 << 20  # and of all of one conversion
+PIECE = 1 << 20
 FLOOR = re.compile(r"floor|ground|backdrop|back_drop|cyclorama|seamless|studio|shadow.?catcher", re.I)
 REFERENCE = re.compile(r"(^|[^a-z])(ref|refs|reference|references|blueprint)([^a-z]|$)", re.I)
 # A floor or backdrop is this many times wider than the whole model is large; a slab is this thin for its width.
@@ -119,20 +122,6 @@ def upstream(socket):
         waiting += [link.from_node for i in node.inputs for link in i.links]
 
 
-def pictures(materials):
-    """Every image that a material may show."""
-    found = set()
-    for material in materials:
-        trees = [material.node_tree] if material.node_tree else []
-        for tree in trees:
-            for node in tree.nodes:
-                if node.type == "TEX_IMAGE" and node.image:
-                    found.add(node.image)
-                elif node.type == "GROUP" and node.node_tree and node.node_tree not in trees:
-                    trees.append(node.node_tree)
-    return found
-
-
 def whereabouts(image, beside):
     path = image.filepath
     if path.startswith("//"):
@@ -140,36 +129,78 @@ def whereabouts(image, beside):
     return os.path.normpath(path)
 
 
-def is_within(path, folder):
-    path, folder = (os.path.normcase(os.path.realpath(p)) for p in (path, folder))
-    return path.startswith(folder + os.sep)
+def own_name(work):
+    """What the files of the work folder begin with. It, its parent and the work root are taken by their names: none of
+    them may be a link."""
+    above, names = work, []
+    for _ in range(3):
+        above, name = os.path.split(above)
+        names.insert(0, name)
+    return os.path.normcase(os.path.join(os.path.realpath(above), *names, ""))
 
 
-def copy_shared(path, to):
-    """Reads a file of the build in a way that lets it be written, renamed and deleted meanwhile."""
+def open_within(path, own):
+    """A file of the build, open in a way that lets it be written, renamed and deleted meanwhile; only if the open handle
+    says that it lies in the work folder: a link may lead anywhere, and be changed at any time."""
     handle = _winapi.CreateFile(path, _winapi.GENERIC_READ, 7, 0, _winapi.OPEN_EXISTING, 0, 0)
-    with open(msvcrt.open_osfhandle(handle, os.O_RDONLY), "rb") as file, open(to, "wb") as copy:
-        if os.fstat(file.fileno()).st_size <= LARGEST:
-            shutil.copyfileobj(file, copy)
+    file = open(msvcrt.open_osfhandle(handle, os.O_RDONLY), "rb")
+    name = ctypes.create_unicode_buffer(1 << 15)
+    ctypes.windll.kernel32.GetFinalPathNameByHandleW(ctypes.c_void_p(handle), name, len(name), 0)
+    if os.path.normcase(name.value.removeprefix("\\\\?\\")).startswith(own):
+        return file
+    file.close()
+    return None
+
+
+def copy_texture(path, to, own, most):
+    """Copies a texture that lies in the work folder, `most` bytes at most. Gives how many it read, and whether `to`
+    holds all of it."""
+    read = 0
+    try:
+        file = open_within(path, own)
+        if not file:
+            return read, False
+        with file, open(to, "wb") as copy:
+            if os.fstat(file.fileno()).st_size > most:
+                return read, False
+            while part := file.read(PIECE):
+                read += len(part)
+                if read > most:
+                    return read, False  # it grew
+                copy.write(part)
+        return read, True
+    except OSError:
+        return read, False  # it is not there: the material shows without it
 
 
 def bring(images, beside, work, room):
-    """Points every image at a file that is not the build's own."""
+    """Copies the textures that lie in the work folder and points their images at the copies. Every other image loses its
+    path, so that neither Blender nor the exporter opens a file for it. Gives the images of reference pictures."""
+    own, left = own_name(work), TOGETHER
+    refs = os.path.normcase(os.path.join(work, "refs", ""))
+    references = set()
     for number, image in enumerate(images):
-        if image.packed_file or image.library or image.source not in {"FILE", "TILED"} or not image.filepath:
+        if not image.filepath:
             continue
+        # Told by where it is, before it is pointed elsewhere.
         path = whereabouts(image, beside)
+        if os.path.normcase(path).startswith(refs):
+            references.add(image)
+        image.filepath_raw = ""
+        if image.packed_file or image.source not in {"FILE", "TILED"}:
+            continue
         if image.source == "TILED":
             path = path.replace("<UDIM>", "1001")
+        # Told by the text alone: a share or a device is not even looked at.
+        if not re.match(r"[a-z]:\\", path, re.I):
+            continue
+        copy = os.path.join(room, f"{number}{os.path.splitext(path)[1]}")
+        read, whole = copy_texture(path, copy, own, min(LARGEST, left))
+        left -= read
+        if whole:
+            image.filepath_raw = copy
             image.source = "FILE"
-        if is_within(path, work):
-            copy = os.path.join(room, f"{number}{os.path.splitext(path)[1]}")
-            try:
-                copy_shared(path, copy)
-            except OSError:
-                pass  # it is not there: the material shows without it
-            path = copy
-        image.filepath = path
+    return references
 
 
 def is_usable(image):
@@ -334,15 +365,11 @@ def export(parts, path):
 def main():
     blend, glb, beside, work = sys.argv[sys.argv.index("--") + 1 :]
     bpy.ops.wm.open_mainfile(filepath=blend, load_ui=False)
-    shown = stage()
-    parts = gather(shown)
-    materials = {m for _, mesh, _ in parts for m in mesh.materials if m}
-    images = pictures(materials)
-    # Told by where they are, before they are pointed elsewhere.
-    refs = os.path.join(work, "refs")
-    references = {i for i in images if i.filepath and is_within(whereabouts(i, beside), refs)}
-    bring(images, beside, work, os.path.dirname(blend))
-    parts = of_model(parts, references)
+    # What is linked from other files could be anything of this PC: it goes, with all that came with it.
+    bpy.data.batch_remove(bpy.data.libraries)
+    # Before anything is evaluated, which may read a texture.
+    references = bring(bpy.data.images, beside, work, os.path.dirname(blend))
+    parts = of_model(gather(stage()), references)
     for material in {m for _, mesh, _ in parts for m in mesh.materials if m}:
         simplify(material)
     export(parts, glb)

@@ -3,8 +3,9 @@
 //! reads could tell whose it is.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{self, Read as _};
+use std::fs::{self, File};
+use std::hash::{BuildHasher as _, RandomState};
+use std::io::Read as _;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,10 +16,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::Snapshots;
 use crate::files::remove_whole;
+use crate::lent::{Lent, copy_until};
 use crate::models::{any_name, whole};
 use crate::process::{Ended, Tree};
 use crate::written::{Stamp, open_within};
 
+/// Of this program, so that it always fits it, whatever store the app works with.
+const SCRIPT: &str = include_str!("../../../blender/convert.py");
 /// Of all of Blender: one that needs more fails, and the build keeps the memory.
 const MEMORY: usize = 4 << 30;
 
@@ -74,6 +78,8 @@ struct State {
     past: HashMap<Key, Past>,
     /// The build at work on, the time of its `.blend`, and what ends it.
     running: Option<(Key, SystemTime, Arc<AtomicBool>)>,
+    /// Orders builds that are alike, so that their order says nothing of the runs.
+    lot: RandomState,
 }
 
 impl State {
@@ -99,14 +105,15 @@ impl State {
         {
             return None;
         }
-        let first = ready.into_iter().min_by_key(|(_, (want, _))| want.shown)?;
+        let turn =
+            |(key, (want, _)): &(&Key, &(Want, Instant))| (want.shown, self.lot.hash_one(key));
+        let first = ready.into_iter().min_by_key(turn)?;
         Some((first.0.clone(), first.1.0.clone()))
     }
 }
 
 struct Tools {
     blender: PathBuf,
-    script: PathBuf,
     snapshots: Arc<Snapshots>,
 }
 
@@ -136,13 +143,9 @@ pub struct Converter {
 
 impl Converter {
     /// It works in folders of `snapshots`, which must be closed after it.
-    pub fn new(blender: PathBuf, script: PathBuf, snapshots: Arc<Snapshots>, pace: Pace) -> Self {
+    pub fn new(blender: PathBuf, snapshots: Arc<Snapshots>, pace: Pace) -> Self {
         let shared = Arc::new(Shared::default());
-        let tools = Tools {
-            blender,
-            script,
-            snapshots,
-        };
+        let tools = Tools { blender, snapshots };
         let theirs = shared.clone();
         let thread = thread::spawn(move || work(&theirs, &tools, &pace));
         Self {
@@ -207,6 +210,7 @@ impl Converter {
         }
         state.wants.retain(|key, _| is_there(key));
         state.done.retain(|key, _| is_there(key));
+        state.past.retain(|key, _| is_there(key));
     }
 
     /// For good: waits until no Blender runs and its files are gone.
@@ -276,7 +280,12 @@ fn work(shared: &Shared, tools: &Tools, pace: &Pace) {
             Made::Failed if !cancel.load(Ordering::SeqCst) => {
                 state.past.entry(key).or_default().failed = Some(want.stamp);
             }
-            _ => state.past.entry(key).or_default().started = before,
+            // Not for a build that is over, which `keep` has forgotten.
+            _ => {
+                if let Some(past) = state.past.get_mut(&key) {
+                    past.started = before;
+                }
+            }
         }
     }
 }
@@ -302,7 +311,8 @@ fn convert_in(
     let Some(beside) = want.blend.parent() else {
         return Made::Nothing;
     };
-    if !copy_still(want, &copy) || cancel.load(Ordering::SeqCst) {
+    let script = room.join("convert.py");
+    if fs::write(&script, SCRIPT).is_err() || !copy_still(want, &copy, cancel) {
         return Made::Nothing;
     }
     let glb = room.join(any_name()).with_extension("glb");
@@ -320,7 +330,7 @@ fn convert_in(
             "1",
             "--python",
         ])
-        .arg(&tools.script)
+        .arg(&script)
         .arg("--")
         .args([&copy, &glb])
         .args([beside, &want.folder])
@@ -335,21 +345,27 @@ fn convert_in(
     match ended {
         Ok((Ended::Stopped, _)) => Made::Nothing,
         Ok((Ended::Exit(status), _)) if status.success() => {
-            whole(room, &glb).map_or(Made::Failed, Made::Glb)
+            whole(room, &glb, cancel).map_or(Made::Failed, Made::Glb)
         }
         _ => Made::Failed,
     }
 }
 
-/// Copies the `.blend` as it was found, and lets it go.
-fn copy_still(want: &Want, to: &Path) -> bool {
-    let Some(file) = open_within(&want.folder, &want.blend) else {
+/// Copies the `.blend` as it was found, and lets it go: at once when the build needs it or `cancel` says so.
+fn copy_still(want: &Want, to: &Path, cancel: &AtomicBool) -> bool {
+    let Some(mut file) = open_within(&want.folder, &want.blend) else {
         return false;
     };
-    let is_same = || {
-        let data = file.metadata();
+    let is_same = |file: &Lent| {
+        let data = file.file.metadata();
         data.is_ok_and(|d| d.modified().is_ok_and(|at| (at, d.len()) == want.stamp))
     };
-    let copy = || io::copy(&mut (&file).take(want.stamp.1), &mut File::create(to)?);
-    is_same() && copy().is_ok_and(|length| length == want.stamp.1) && is_same()
+    if !is_same(&file) {
+        return false;
+    }
+    let Ok(mut copy) = File::create(to) else {
+        return false;
+    };
+    let copied = copy_until(cancel, &mut (&mut file).take(want.stamp.1), &mut copy);
+    copied == Some(want.stamp.1) && is_same(&file)
 }

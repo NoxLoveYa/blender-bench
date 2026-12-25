@@ -18,6 +18,7 @@ pub mod figures;
 mod files;
 mod freeze;
 mod judgement;
+mod lent;
 mod letters;
 mod live;
 mod model;
