@@ -1482,7 +1482,11 @@ fn the_owner_ranks_blind_and_agents_read_it_after() {
 
     // A draft is saved as the owner types: still hidden.
     let mut judgement = store.judge(&id).unwrap();
-    judgement.order = vec![vec!["b-1".into()]];
+    let grade = |run: &str, grade| bench::Grade {
+        run: run.into(),
+        grade,
+    };
+    judgement.grades = vec![grade("b-1", 9)];
     judgement.overall = "The lid decides".into();
     judgement.runs = vec![bench::RunNote {
         run: "a-1".into(),
@@ -1494,8 +1498,9 @@ fn the_owner_ranks_blind_and_agents_read_it_after() {
         better: "Clean joins".into(),
         worse: String::new(),
     }];
-    let judgement = store.save_judgement(&id, &judgement).unwrap();
+    let mut judgement = store.save_judgement(&id, &judgement).unwrap();
     assert_eq!(bench.run(&["notes", &id]).0, 1);
+    judgement.grades.push(grade("a-1", 4));
 
     store.submit_ranking(&id, &judgement).unwrap();
     assert_eq!(bench.run(&["wait", &id]).0, 0);
@@ -1513,21 +1518,25 @@ fn the_owner_ranks_blind_and_agents_read_it_after() {
     assert_eq!(notes["blind"], true, "{notes}");
     assert_eq!(
         notes["ranking"][0],
-        serde_json::json!({ "place": 1, "version": "b", "title": "b", "wins": 100.0 })
+        serde_json::json!({ "place": 1, "version": "b", "title": "b", "wins": 100.0, "mean_grade": 9.0 })
     );
-    assert_eq!(notes["order"], serde_json::json!([["b-1"]]));
+    assert_eq!(notes["order"], serde_json::json!([["b-1"], ["a-1"]]));
+    for letter in notes["letters"].as_array().unwrap() {
+        let grade = if letter["run"] == "b-1" { 9 } else { 4 };
+        assert_eq!(letter["grade"], grade, "{notes}");
+    }
     assert_eq!(notes["overall"], "The lid decides");
     assert_eq!(notes["runs"][0]["worse"], "No lid");
     assert_eq!(notes["runs"][0]["version"], "a");
     assert_eq!(notes["versions"][0]["better"], "Clean joins");
     assert_eq!(notes["letters"].as_array().unwrap().len(), 2);
 
-    // `later`, the default: notes are read without a ranking, a drafted order is not.
+    // `later`, the default: notes are read without a ranking, drafted grades are not.
     let id = bench.start("a,b", "1");
     assert_eq!(bench.run(&["wait", &id]).0, 0);
     assert_eq!(bench.ok(&["show", &id])["human"], "none");
     let mut judgement = store.judge(&id).unwrap();
-    judgement.order = vec![vec!["a-1".into()]];
+    judgement.grades = vec![grade("a-1", 6)];
     judgement.overall = "Later".into();
     store.save_judgement(&id, &judgement).unwrap();
     let notes = bench.ok(&["notes", &id]);
@@ -1540,4 +1549,6 @@ fn the_owner_ranks_blind_and_agents_read_it_after() {
         (&notes["order"], &notes["ranking"]),
         (&serde_json::json!([]), &serde_json::json!([]))
     );
+    let letters = notes["letters"].as_array().unwrap();
+    assert!(letters.iter().all(|l| l["grade"].is_null()), "{notes}");
 }

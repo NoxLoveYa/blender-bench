@@ -173,9 +173,9 @@ are too close to call. `--quality 100` ranks by quality alone.
 
 ## The owner's ranking
 
-The owner ranks the results in the window, where they are letters (A, B, ...), and writes what is better and worse
-about each result, each version and the whole. Only the owner writes it; `bbench` only reads it. It stands beside the
-model's `ranking` and is never mixed into it.
+The owner grades each result from 1 to 10 in the window, where they are letters (A, B, ...), and writes what is better
+and worse about each result, each version and the whole. Only the owner writes it; `bbench` only reads it. It stands
+beside the model's `ranking` and is never mixed into it. Rankings made before there were grades have only an order.
 
 `start --human` picks one of two modes:
 
@@ -188,8 +188,8 @@ model's `ranking` and is never mixed into it.
 Waiting is only a state on disk: no process runs and no place is taken. Builds, pictures and a review asked for go on
 as usual.
 
-`human`, in `list`, `show` and every summary: `waiting` (names are hidden: the owner has yet to rank), `none`, `draft` (notes or an order, not
-submitted), `ranked`, `skipped` (they chose to see the names without ranking).
+`human`, in `list`, `show` and every summary: `waiting` (names are hidden: the owner has yet to rank), `none`, `draft` (notes, grades or
+an order, not submitted), `ranked`, `skipped` (they chose to see the names without ranking).
 
 While `human` is `waiting` (from the start with `--human first`, until the owner has ranked or skipped):
 
@@ -206,11 +206,13 @@ Read the notes only when the owner asks you to.
 ```json
 { "id": "...", "title": "Do the new skills make a better crate?", "human": "ranked",
   "ranked": 1798103000, "blind": true, "skipped": null,
-  "ranking": [ { "place": 1, "version": "try-working", "title": "Sonnet 5.6, skills as they are now", "wins": 100.0 },
-               { "place": 2, "version": "try-committed", "title": "Opus 5.6, committed skills", "wins": 0.0 } ],
-  "order": [ [ "try-working-1" ] ],
-  "letters": [ { "letter": "A", "run": "try-working-1", "version": "try-working" },
-               { "letter": "B", "run": "try-committed-1", "version": "try-committed" } ],
+  "ranking": [ { "place": 1, "version": "try-working", "title": "Sonnet 5.6, skills as they are now", "wins": 100.0,
+                 "mean_grade": 8.0 },
+               { "place": 2, "version": "try-committed", "title": "Opus 5.6, committed skills", "wins": 0.0,
+                 "mean_grade": 5.0 } ],
+  "order": [ [ "try-working-1" ], [ "try-committed-1" ] ],
+  "letters": [ { "letter": "A", "run": "try-working-1", "version": "try-working", "grade": 8 },
+               { "letter": "B", "run": "try-committed-1", "version": "try-committed", "grade": 5 } ],
   "overall": "B has no grain, A does.",
   "versions": [ { "version": "try-working", "title": "Sonnet 5.6, skills as they are now",
                   "better": "Clean joins.", "worse": "" } ],
@@ -218,16 +220,21 @@ Read the notes only when the owner asks you to.
               "title": "Opus 5.6, committed skills", "better": "", "worse": "The lid stands proud of the box." } ] }
 ```
 
-- `order`: run ids, the best first, one list for each place (two in a list are a tie). Runs left out share the place
-  below the last one named.
-- `ranking[]`: `wins` is 0 to 100, the share of comparisons that the version's results won against results of other
-  versions; a tie counts half, and a failed run loses to every result that has pictures. Equal wins share a `place`. A
-  `left-out` run is in no comparison, and a version with no other is not listed.
-- `letters[]`: what the owner saw under which letter; their notes may use the letters.
+- `order`: run ids, the best first, one list for each place (two in a list are a tie). With grades it follows from
+  them, the same grade being a tie. In a ranking without grades, runs left out of it share the place below the last one
+  named.
+- `ranking[]`, best first: `mean_grade` is the mean of the grades of the version's results, a failed run counting 0 (so
+  it can be below 1); `null` in a ranking without grades. `wins` is 0 to 100, the share of comparisons that the
+  version's results won against results of other versions; a tie counts half, and a failed run loses to every result
+  that has pictures. With grades the higher `mean_grade` goes first and `wins` breaks a tie, so a version can stand
+  above one with more wins; equal in both, they share a `place`. Without grades `wins` alone decides. A `left-out` run
+  counts nowhere, and a version with no other is not listed.
+- `letters[]`: what the owner saw under which letter; their notes may use the letters. `grade` is the owner's grade of
+  that result, 1 to 10, or `null` in a ranking without grades.
 - `overall`, `versions[]` and `runs[]` hold the notes; only those with text are listed. `title` is the version's.
 - `blind`: the ranking was made while the names were hidden.
-- An order that is not submitted is never shown: `order` and `ranking` are empty then. Saved notes are shown after a
-  ranking or a skip, and in `later` mode also without one.
+- Grades and an order that are not submitted are never shown: `order` and `ranking` are empty then, and every `grade`
+  is `null`. Saved notes are shown after a ranking or a skip, and in `later` mode also without one.
 
 ## Commands
 

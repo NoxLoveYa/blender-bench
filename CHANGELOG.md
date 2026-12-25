@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The owner's ranking can hold a grade from 1 to 10 for each result: the order and the ranking of the versions follow
+  from the grades, and `bbench notes` shows them. Rankings made before stay as they are.
+
 ## 0.1.1 - 2026-12-25
 
 - A benchmark that is not running can be removed from the list: its results, pictures, ranking and notes, its work

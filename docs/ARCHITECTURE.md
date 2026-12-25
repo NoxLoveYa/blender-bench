@@ -397,8 +397,17 @@ only reads (`notes`).
   the same ones. It needs every run ended.
 - Every write takes `judgement.lock` and gives a greater `changed` (Unix milliseconds). A save that was read before
   the last write is refused, so that one window cannot drop the text of another.
-- `save_judgement` keeps `ranked`, `blind` and `skipped` as stored. After `submit_ranking` the order and the letters
-  are fixed; notes stay editable. `skip_ranking` shows the names without a ranking.
+- `grades` holds the owner's grade of each graded result: `run` and `grade`, a whole number from 1 to 10 (`GRADES`), in
+  the order of the letters. A save refuses another number, a run without a letter and a run named twice. A grade can
+  be changed or taken back until the ranking is submitted.
+- With grades the store derives `order` from them at each write (highest first, the same grade a tie) and does not use
+  the given one, and `submit_ranking` needs a grade for every lettered result. A draft with only an order, made before
+  there were grades, is taken over by its first grade: places are not turned into grades. Taking back the last grade
+  leaves no order.
+- A judgement without grades, such as one made before (the field is then missing), keeps its `order`: it is saved,
+  submitted and ranked as before, and takes no grades once submitted.
+- `save_judgement` keeps `ranked`, `blind` and `skipped` as stored. After `submit_ranking` the grades, the order and the
+  letters are fixed; notes stay editable. `skip_ranking` shows the names without a ranking.
 - `NewExperiment.human_first` (in `experiment.json`): `Experiment::hides_names` is true from the start, as the first
   pictures come early, until the owner ranked or skipped; both need all pictures. The window and `bbench` then hide who
   is who, and the review's scores. No process waits for the owner: it is only this state. When every build failed,
@@ -413,8 +422,9 @@ only reads (`notes`).
   saved first, `rank/merge.rs` joins both; a text that both changed waits for the owner's choice, and nothing is
   written over before. While the order waits for that choice, or is not the one the owner said yes to, it cannot be
   submitted. Texts that could not be saved are kept for each benchmark until its ranking is opened again.
-- `figures::human_ranking` counts the wins of each version's results over those of the others. The rules are in
-  `docs/AGENT-GUIDE.md`, "notes". It is never mixed with `figures::ranking`.
+- `figures::human_ranking` orders the versions by their mean grade and then by the wins of their results over those of
+  the others; without grades by the wins alone. The rules are in `docs/AGENT-GUIDE.md`, "notes". It is never mixed with
+  `figures::ranking`.
 
 ## Removing a benchmark
 

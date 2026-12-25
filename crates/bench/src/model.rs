@@ -1,5 +1,6 @@
 //! What is on disk, as types. The UI and the runner share only this file and `lib.rs`.
 
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -174,8 +175,13 @@ pub struct Judgement {
     /// Run ids in a random order drawn once and kept: the first is shown as `letter(0)`, "A". Only runs with pictures.
     pub labels: Vec<String>,
     /// Run ids, the best first; one inner list is a tie. The runs left out share the place below the last one named.
+    /// With `grades`, the store derives it from them at each write.
     #[serde(default)]
     pub order: Vec<Vec<String>>,
+    /// The owner's grades of single results, one for each graded run; the store keeps them in the order of `labels`.
+    /// Empty in a judgement made before there were grades, which has only its `order`.
+    #[serde(default)]
+    pub grades: Vec<Grade>,
     /// Notes on single results.
     #[serde(default)]
     pub runs: Vec<RunNote>,
@@ -185,7 +191,7 @@ pub struct Judgement {
     /// About the whole comparison.
     #[serde(default)]
     pub overall: String,
-    /// Unix seconds, when the ranking was submitted. From then on `order`, `labels` and `blind` are fixed.
+    /// Unix seconds, when the ranking was submitted. From then on `order`, `grades`, `labels` and `blind` are fixed.
     #[serde(default)]
     pub ranked: Option<u64>,
     /// Unix milliseconds of the last write; every write gives a greater one. A save with an older one is refused.
@@ -197,6 +203,18 @@ pub struct Judgement {
     /// Unix seconds, when the owner chose to see the names without ranking.
     #[serde(default)]
     pub skipped: Option<u64>,
+}
+
+/// The grades the owner can give, the higher the better.
+pub const GRADES: RangeInclusive<u8> = 1..=10;
+
+/// The owner's grade of one result.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grade {
+    /// The id of the run.
+    pub run: String,
+    /// One of `GRADES`.
+    pub grade: u8,
 }
 
 /// What is better and what is worse about one result; either may be empty.
