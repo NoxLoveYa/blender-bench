@@ -148,9 +148,16 @@ fn each_result_turns_on_its_own_until_they_turn_together() {
     let before = cameras();
     drag(0);
     assert_eq!(turned(&before), [0]);
-    // An angle is for all, and is marked only while all are there.
+    // An angle is for all, each at its own zoom and place, and is marked only while all are there. The zoom of a camera
+    // also has what fills the viewport from there: the place is what tells.
+    let before = cameras();
     viewports.invoke_angle_picked(1);
     opened.settle();
+    for (now, was) in cameras().iter().zip(&before) {
+        let ((x, y), (was_x, was_y)) = (now.middle((900, 900)), was.middle((900, 900)));
+        assert!((x - was_x).abs() < 0.5 && (y - was_y).abs() < 0.5);
+        assert!(was_x.abs() > 1.0);
+    }
     assert!(cameras().iter().all(|c| (c.yaw, c.pitch) == (0.0, 0.0)));
     assert_eq!(viewports.get_angle(), 1);
     drag(0);

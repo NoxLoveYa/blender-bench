@@ -507,8 +507,9 @@ Its `.slint` side is `Viewport { arranged, slot }` (`app/ui/viewport.slint`), wi
 - **A camera for each run**, kept by its folder while its benchmark is open, so it stays between tiles and the large
   view, between results, and when a newer model takes over. Drag, wheel and double click move the camera of that model;
   the keys that of the one used last (else the first in sight), which the reference and its flat pictures follow. The
-  angle buttons and Home set all that show. On Compare and in the ranking with several results, `Turn together` gives all
-  the angle of the one used last and turns them as one; zoom and place stay each one's own. It holds while the app runs.
+  angle buttons turn all that show, each at its own zoom and place, and Home takes all back to the start. On Compare and
+  in the ranking with several results, `Turn together` gives all the angle of the one used last and turns them as one;
+  zoom and place stay each one's own. It holds while the app runs.
 - **What a camera keeps**: angle, zoom (from where the model fills its own viewport, so large and small show the same
   part of it) and where the middle of the model is in the picture. So a turn leaves the middle where it is, wherever a
   drag or a zoom at the pointer put it. Zooming out brings it back to the middle, and it is there again when the model

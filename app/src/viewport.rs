@@ -563,7 +563,14 @@ pub fn connect(app: &App) {
         let state = this.viewport();
         let picked = ANGLES.get((i - 1) as usize);
         let look = picked.map_or(state.first.get(), |a| Look::at((a.1, a.2)));
-        look_from(&this, &state.runs(), look);
+        // Each keeps its own zoom and place.
+        let runs = state.runs().into_iter();
+        let looks = runs.map(|run| {
+            let own = state.look(&run).turned_to(look.angle());
+            (run, own)
+        });
+        state.common.set(Some(look.angle()));
+        see(&this, looks.collect());
     });
     let this = app.clone();
     viewports.on_together_toggled(move || turn_together(&this));
@@ -964,6 +971,12 @@ fn look_from(app: &App, runs: &[PathBuf], look: Look) {
             (run, own)
         }));
     }
+    see(app, looked);
+}
+
+/// Each of these runs is looked at from there now.
+fn see(app: &App, looked: Vec<(PathBuf, Look)>) {
+    let state = app.viewport();
     let had_picture = state.picture.take().is_some();
     let changed = had_picture || looked.iter().any(|(run, look)| state.look(run) != *look);
     state.looks.borrow_mut().extend(looked);
