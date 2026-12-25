@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-25
+
+New:
 
 - You rank results by giving each one a grade from 1 to 10, one large model after the other, instead of sorting them in
   a dock. Side by side compares two, Overview shows all. The order and the ranking of the versions follow from the
@@ -10,11 +12,21 @@
 - Compare shows the results as live 3D models too, as many as you choose, with the reference beside them. The buttons
   for the angles show the pictures a reviewer sees.
 - While a blind benchmark runs, every build has its place on the page from the start. Its model stands there in 3D as
-  soon as it has written one, marked "So far", and turns into each newer one: a wave climbs through what changed, only
-  through the surface if just that did. With "Animation effects" off in Windows it changes at once. When the build is
-  finished its final model stands there, and a click opens it large.
-- A model with a texture that cannot be used now shows without that texture instead of not at all.
+  soon as it has written one, marked "So far". When the build is finished its final model takes over, and a click opens
+  it large.
+- When a build writes a newer model, the one on the page turns into it: a wave climbs through what changed, and only
+  through the surface if just that did. With "Animation effects" off in Windows it changes at once.
+
+Changed:
+
+- A model with a texture that cannot be used shows without that texture.
 - In narrow windows the angles of a model are in one menu, so that they no longer cover it.
+
+Known limits:
+
+- 3D needs a graphics card with DirectX 12.
+- A build shows in 3D while it runs only once it has written a `.glb`; until then its renders show.
+- Many very detailed models that turn while they change can be less smooth.
 
 ## 0.1.1 - 2026-12-25
 
