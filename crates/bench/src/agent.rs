@@ -10,10 +10,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::files::{is_link, patiently, plain, real_path, remove_empty, remove_whole};
+use crate::files::{patiently, plain, real_path, remove_empty, remove_whole};
 use crate::places::testing;
 use crate::providers::provider_of;
 use crate::result::Verdict;
+use crate::runner::check_links;
 use crate::{Provider, Result, Reviewer, Version, claude, codex, result};
 
 const BLENDER: &str = r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe";
@@ -301,11 +302,13 @@ pub enum Records {
     Ours(Vec<PathBuf>),
 }
 
-/// An error is a record that cannot be read now, which says nothing either way.
+/// An error is a record that cannot be read now, which says nothing either way, or a link on the way to the work
+/// folder, which would make another folder's record pass for one of it.
 pub fn records(model: &str, id: &str, folder: &Path) -> Result<Records> {
     if !is_session_id(id) {
         return Err(format!("\"{id}\" is not a session id"));
     }
+    check_links(folder)?;
     type FolderOf = fn(&Path) -> io::Result<Option<String>>;
     let (found, folder_of): (_, FolderOf) = match provider_of(model)? {
         Provider::Claude => (claude::records(id)?, claude::folder_of),
@@ -335,10 +338,17 @@ pub fn records(model: &str, id: &str, folder: &Path) -> Result<Records> {
 /// Whether a record's folder is that one, however the way to it is written: with `\\?\`, other slashes, in another
 /// case or with short names. The work folder may be gone by now.
 fn same_work(said: &str, folder: &Path) -> bool {
-    // A link in the place of the work folder would make another folder's record pass for one of it.
-    let linked = is_link(folder) || folder.parent().is_some_and(is_link);
     let said = plain(said);
-    !linked && Path::new(&said).is_absolute() && real_path(Path::new(&said)) == real_path(folder)
+    Path::new(&said).is_absolute() && real_path(Path::new(&said)) == real_path(folder)
+}
+
+/// The folder of a program that a record of it is in.
+pub fn root_of(record: &Path) -> Option<PathBuf> {
+    let codex = codex::kept().map(|(folder, _)| folder);
+    [claude::projects()]
+        .into_iter()
+        .chain(codex)
+        .find(|root| record.starts_with(root))
 }
 
 /// What the programs keep of sessions, to be removed.

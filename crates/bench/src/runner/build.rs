@@ -12,7 +12,7 @@ use super::session::{self, Fate, Held, How};
 use super::stagger::{Lead, Turn};
 use super::{STOPPED, Work};
 use crate::agent::{Records, Session};
-use crate::files::{at, copy_dir, entries, is_link, move_dir, patiently};
+use crate::files::{at, copy_dir, entries, is_link, move_dir, patiently, write_durable};
 use crate::freeze::{frames_dir, is_video, now};
 use crate::process::Ended;
 use crate::providers::provider_of;
@@ -23,6 +23,9 @@ use crate::{
 
 /// The file in a run or a review that says where its work folder is: the two random names under the work root.
 pub(super) const WORK_NOTE: &str = "work.txt";
+/// Why a run is lost whose work folder a record gives to another.
+pub(super) const NOT_OURS: &str = "its work folder is not recorded as this benchmark's, as after a copy, a restore \
+                                   from a backup or a move to another drive";
 
 pub fn work_root() -> PathBuf {
     places::state_dir().join("work")
@@ -57,12 +60,12 @@ pub fn named(root: &Path, note: &str) -> Option<PathBuf> {
 
 /// Notes in `dir` where the work folder of its session is, once a record says whose it is. Before it is made.
 pub fn note_work(dir: &Path, folder: &Path) -> Result<()> {
+    check_links(folder)?;
     let names = folder
         .strip_prefix(work_root())
         .map_err(|e| format!("{}: {e}", folder.display()))?;
     owned::record(folder, dir)?;
-    let note = dir.join(WORK_NOTE);
-    fs::write(&note, names.to_string_lossy().as_bytes()).map_err(at(&note))
+    write_durable(&dir.join(WORK_NOTE), &names.to_string_lossy())
 }
 
 /// The work folder that the note in `dir` names, whoever's it is; none without a note, or with one that names none.
@@ -92,10 +95,15 @@ pub fn clear_work(dir: &Path) {
     }
 }
 
-/// Once the work folder and what was kept of its session are gone, so is its record.
+/// Once the work folder and what was kept of its sessions are gone, so is its record.
 pub fn release(folder: &Path) {
     let parent = folder.parent().map(Path::try_exists);
-    if matches!(parent, Some(Ok(false))) {
+    let transcripts = || session::files_of(&owned::sessions(folder)?, folder);
+    // Gone, and not only out of sight behind a link.
+    if check_links(folder).is_ok()
+        && matches!(parent, Some(Ok(false)))
+        && transcripts().is_ok_and(|kept| kept.files.is_empty())
+    {
         owned::clear(folder);
     }
 }
@@ -108,29 +116,22 @@ pub fn discard(folder: &Path) {
     release(folder);
 }
 
-/// A junction or symlink among these leads to what is not ours.
-fn check_no_link(parts: &[Option<&Path>]) -> Result<()> {
-    match parts.iter().flatten().find(|part| is_link(part)) {
+/// A junction or symlink on the way to a work folder, from the work root on, leads to what is not ours: nothing is
+/// made, gone on with, collected or removed through it.
+pub fn check_links(folder: &Path) -> Result<()> {
+    let parent = folder.parent();
+    let way = [parent.and_then(Path::parent), parent, Some(folder)];
+    match way.into_iter().flatten().find(|part| is_link(part)) {
         Some(link) => Err(format!(
-            "{} is a link to another folder: it is left as it is",
+            "{} is a link to another folder, so nothing is done through it",
             link.display()
         )),
         None => Ok(()),
     }
 }
 
-/// On the way to a work folder, from its private parent on.
-fn check_links(folder: &Path) -> Result<()> {
-    check_no_link(&[folder.parent(), Some(folder)])
-}
-
-/// Why a work folder is not removed: for that, `work` itself must be no link either.
-pub fn check_removable(root: &Path, folder: &Path) -> Result<()> {
-    check_no_link(&[Some(root), folder.parent(), Some(folder)])
-}
-
 /// Removes a work folder and its private parent, and nothing that is not one.
-pub fn remove_work(folder: &Path) -> Result<()> {
+fn remove_work(folder: &Path) -> Result<()> {
     remove_under(&work_root(), folder)
 }
 
@@ -140,7 +141,7 @@ fn remove_under(root: &Path, folder: &Path) -> Result<()> {
     let Some(parent) = folder.parent().filter(|_| ours) else {
         return Err(format!("{} is no work folder", folder.display()));
     };
-    check_removable(root, folder)?;
+    check_links(folder)?;
     // It removes the links that the model left, not what is behind them.
     match fs::remove_dir_all(parent) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(parent)(e)),
@@ -169,10 +170,18 @@ fn next(model: &str, run: &Run) -> Result<Next> {
     let Some(id) = session::id(model, &run.dir)? else {
         return Ok(Next::Lost("its id was not saved"));
     };
-    let folder = noted_work(&run.dir)?.filter(|f| f.is_dir() && check_links(f).is_ok());
-    let Some(folder) = folder else {
-        return Ok(Next::Lost("its work folder is gone"));
+    let gone = Next::Lost("its work folder is gone");
+    let Some(folder) = read_note(&run.dir)? else {
+        return Ok(gone);
     };
+    if !owned::allows(&folder, &run.dir)? {
+        return Ok(Next::Lost(NOT_OURS));
+    }
+    // An error leaves the run waiting, and its session as it is, until the link is gone.
+    check_links(&folder)?;
+    if !folder.is_dir() {
+        return Ok(gone);
+    }
     Ok(match agent::records(model, &id, &folder)? {
         Records::Ours(_) => Next::Resume {
             id,

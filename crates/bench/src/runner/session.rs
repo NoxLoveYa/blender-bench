@@ -8,8 +8,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::build;
 use crate::agent::Kept;
-use crate::files::{at, entries, patiently, write_text};
-use crate::{MODELS, Outcome, Provider, Result, agent};
+use crate::files::{at, entries, patiently, write_durable};
+use crate::{MODELS, Outcome, Provider, Result, agent, owned};
 
 const NOTE: &str = "session.txt";
 /// In place of the id: nothing is owed, so the run is built afresh. It is on disk before anything else of a try, and
@@ -103,12 +103,23 @@ pub fn given_up(run: &Path) -> bool {
     note(run).is_ok_and(|note| note.is_some_and(|note| note.spent_nothing()))
 }
 
+/// Still there after a power cut: before a program is launched, the note that says so must be.
 pub fn write_note(run: &Path, id: &str, used: f64) -> Result<()> {
-    write_text(&run.join(NOTE), &format!("{id}\n{used}\n"))
+    write_durable(&run.join(NOTE), &format!("{id}\n{used}\n"))
 }
 
 pub fn note_nothing_spent(run: &Path) -> Result<()> {
+    // The id that the old note names is kept before it goes; those of the logs, before they go (`clear`).
+    keep(run, noted_id(run)?)?;
     write_note(run, NOTHING, 0.0)
+}
+
+/// Keeps these sessions of the run with the record of its work folder, by which a removal finds their transcripts.
+fn keep(run: &Path, ids: Vec<String>) -> Result<()> {
+    match build::read_note(run)? {
+        Some(folder) => owned::remember(&folder, run, ids),
+        None => Ok(()),
+    }
 }
 
 /// Empty when there is no file. One that cannot be read must not pass for empty.
@@ -210,6 +221,7 @@ pub fn put_aside(run: &Path) -> Result<()> {
 
 /// Removes what earlier tries left, but the note: it says that nothing of this is owed.
 pub fn clear(run: &Path) -> Result<()> {
+    keep(run, logged_ids(run)?)?;
     for path in traces(run)? {
         let gone = if path.is_dir() {
             fs::remove_dir_all(&path)
@@ -270,27 +282,48 @@ pub fn forget_transcript(model: &str, (id, folder): &(String, PathBuf)) {
     }
 }
 
-/// What the programs still keep of sessions of the run in `dir`, one of whose work folders is `folder`. For a removal:
-/// also where the note is damaged or the version unknown, as each only counts on the proof that it is of that folder.
-pub fn kept(dir: &Path, folder: &Path) -> Result<Kept> {
-    let noted = note_text(dir)?.and_then(|text| Some(text.lines().next()?.to_string()));
-    let logs = logs(dir)?;
+/// A model of each provider: any of it says which program's records and logs these are.
+fn of_each_provider() -> impl Iterator<Item = &'static str> {
+    [Provider::Claude, Provider::OpenAi]
+        .into_iter()
+        .filter_map(|provider| MODELS.iter().find(|model| model.provider == provider))
+        .map(|model| model.id)
+}
+
+/// The id that the note names, also where it is damaged.
+fn noted_id(run: &Path) -> Result<Vec<String>> {
+    let noted = note_text(run)?.and_then(|text| Some(text.lines().next()?.to_string()));
+    Ok(noted
+        .into_iter()
+        .filter(|id| agent::is_session_id(id))
+        .collect())
+}
+
+/// The ids that the logs of the run name, also where the version is unknown.
+fn logged_ids(run: &Path) -> Result<Vec<String>> {
+    let logs = logs(run)?;
+    Ok(of_each_provider()
+        .filter_map(|model| agent::session_in(model, &logs))
+        .collect())
+}
+
+/// What the programs keep of these sessions of work in `folder`: each counts only on the proof that it is of it.
+pub fn files_of(ids: &[String], folder: &Path) -> Result<Kept> {
     let mut kept = Kept::default();
-    for provider in [Provider::Claude, Provider::OpenAi] {
-        // Any model of the provider says which program's records and logs these are.
-        let Some(model) = MODELS.iter().find(|model| model.provider == provider) else {
-            continue;
-        };
-        let said = agent::session_in(model.id, &logs);
-        for id in noted
-            .iter()
-            .chain(&said)
-            .filter(|id| agent::is_session_id(id))
-        {
-            kept.add(agent::session_files(model.id, id, folder)?);
+    for model in of_each_provider() {
+        for id in ids.iter().filter(|id| agent::is_session_id(id)) {
+            kept.add(agent::session_files(model, id, folder)?);
         }
     }
     Ok(kept)
+}
+
+/// What the programs still keep of sessions of the run in `dir`, one of whose work folders is `folder`, with those that
+/// its record kept. For a removal.
+pub fn kept(dir: &Path, folder: &Path, mut recorded: Vec<String>) -> Result<Kept> {
+    recorded.extend(noted_id(dir)?);
+    recorded.extend(logged_ids(dir)?);
+    files_of(&recorded, folder)
 }
 
 /// The transcript that the program keeps of the run's session.

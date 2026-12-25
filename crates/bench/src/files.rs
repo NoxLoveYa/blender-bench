@@ -1,8 +1,11 @@
 //! JSON and folders on disk.
 
-use std::fs;
-use std::io;
-use std::os::windows::fs::MetadataExt;
+use std::ffi::c_void;
+use std::fs::{self, File};
+use std::io::{self, Write as _};
+use std::os::windows::ffi::OsStrExt as _;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt as _};
+use std::os::windows::io::AsRawHandle as _;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -11,6 +14,72 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::Result;
+
+unsafe extern "system" {
+    fn GetFileInformationByHandleEx(
+        file: *mut c_void,
+        class: i32,
+        information: *mut c_void,
+        size: u32,
+    ) -> i32;
+    fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+}
+
+/// Flags of `MoveFileExW`.
+const REPLACE: u32 = 1;
+const WRITE_THROUGH: u32 = 8;
+
+/// Tells a file or folder from every other one, also from one that takes its place: the serial number of its volume and
+/// its number there. A rename keeps it; a copy, a restored backup and a move to another drive do not.
+pub type FileId = [u64; 3];
+
+pub fn file_id(path: &Path) -> io::Result<FileId> {
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_ID_INFO: i32 = 18;
+    // No right asked for, so that nobody who has it open is in the way.
+    let file = File::options()
+        .access_mode(0)
+        .custom_flags(BACKUP_SEMANTICS)
+        .open(path)?;
+    let mut id = FileId::default();
+    let size = size_of::<FileId>() as u32;
+    // SAFETY: an open handle, and room of the size that is said.
+    let done = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_ID_INFO,
+            id.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    match done {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(id),
+    }
+}
+
+/// A rename that returns once it is on disk.
+fn move_through(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
+    // By the real name of its folder, so that a long path works.
+    let wide = |path: &Path| -> io::Result<Vec<u16>> {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let full = fs::canonicalize(folder)?.join(name);
+        Ok(full.as_os_str().encode_wide().chain([0]).collect())
+    };
+    let (from, to) = (wide(from)?, wide(to)?);
+    // SAFETY: both end with a 0.
+    match unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags | WRITE_THROUGH) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// Renames a file or folder, never over one that is there, and returns once that is on disk.
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    move_through(from, to, 0)
+}
 
 /// For `map_err`: an error that names the file or folder.
 pub fn at(path: &Path) -> impl Fn(io::Error) -> String + '_ {
@@ -44,11 +113,33 @@ pub fn write_new_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 
 /// Writes under another name, then renames, so that a reader never sees half a file.
 pub fn write_text(path: &Path, text: &str) -> Result<()> {
+    write(path, text, false)
+}
+
+/// `write_text` that also a power cut right after it does not undo: for what a later start must not be without.
+pub fn write_durable(path: &Path, text: &str) -> Result<()> {
+    write(path, text, true)
+}
+
+pub fn write_durable_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    write_durable(path, &json(path, value)?)
+}
+
+fn write(path: &Path, text: &str, durable: bool) -> Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&temporary, text).map_err(at(&temporary))?;
+    File::create(&temporary)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            if durable { file.sync_all() } else { Ok(()) }
+        })
+        .map_err(at(&temporary))?;
     let mut tries = 0;
     loop {
-        match fs::rename(&temporary, path) {
+        let renamed = match durable {
+            true => move_through(&temporary, path, REPLACE),
+            false => fs::rename(&temporary, path),
+        };
+        match renamed {
             Ok(()) => return Ok(()),
             // A virus scanner can hold the old file for a moment.
             Err(e) if tries == 20 => return Err(at(path)(e)),

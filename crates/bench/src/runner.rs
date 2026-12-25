@@ -7,7 +7,7 @@ mod review;
 pub(crate) mod session;
 mod stagger;
 
-pub use build::{check_removable, named, noted_work, read_note, remove_work, work_root};
+pub use build::{check_links, named, noted_work, read_note, work_root};
 pub use review::may_have_answer;
 
 use std::collections::VecDeque;
@@ -353,6 +353,10 @@ fn forget_session(experiment: &mut Experiment, run: &str) -> Result<()> {
     let at = with_session(experiment, run)?;
     let run = &mut experiment.runs[at];
     let model = recover::model(&experiment.versions, run);
+    // Not given up while its work folder cannot be removed with it.
+    if let Some(folder) = read_note(&run.dir)? {
+        check_links(&folder)?;
+    }
     // Read while the note still names it.
     let transcript = model.and_then(|model| session::transcript(model, &run.dir));
     // This gives the old session up: nothing of it is removed before, and nothing after is an error.
