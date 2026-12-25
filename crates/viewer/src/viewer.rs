@@ -7,17 +7,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
 };
 
 use crate::camera::Camera;
-use crate::draw::{Ask, Renderer};
+use crate::draw::{Ask, Renderer, Turning};
 use crate::error::{Error, Problem, Result, broken};
 use crate::gpu::Gpu;
 use crate::load::{self, Limits, Model};
+use crate::morph::{self, Bridge, Lens, Morph};
 
 /// What all models may take on the graphics card. Those shown share it equally; the others stay while there is room.
 const BUDGET: usize = 2 << 30;
@@ -27,6 +28,12 @@ const LONGEST_SIDE: u32 = 4096;
 const BATCH: u32 = 32 << 20;
 /// After so long without a picture, the memory that only drawing needs is let go.
 const REST: Duration = Duration::from_secs(5);
+/// How long a model takes to turn into its newer version, if you have no other wish.
+pub const MORPH: Duration = Duration::from_millis(1200);
+/// From one picture of that to the next.
+const FRAME: Duration = Duration::from_micros(16_600);
+/// How long the thread sleeps at a time until then. Windows wakes from the wait of a lock only every 16 ms.
+const NAP: Duration = Duration::from_micros(500);
 
 /// A viewport: what it should show now.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +47,12 @@ pub struct View {
     pub camera: Camera,
     /// Of the views of the case, which `photograph.py` counts in its framing.
     pub pitches: Vec<f32>,
+    /// Counts when `model` changes while a model is drawn in this viewport: the other one is a newer version of it, in
+    /// a file of its own. The old one stays, and follows `camera`, until the new one is ready; then it turns into it in
+    /// about this time, or changes at once if it is zero. With None nothing is drawn until the other model is ready.
+    ///
+    /// `camera` is always that for `model`. What it changes together with `model` is not seen as a jump.
+    pub update: Option<Duration>,
 }
 
 /// A finished picture.
@@ -95,6 +108,64 @@ struct Wanted {
     view: View,
     /// Its picture is not drawn yet.
     due: bool,
+    /// What is drawn. After an update that is an older version until the wanted one is ready.
+    drawn: Option<Version>,
+    /// What it turns into just now. An update that comes meanwhile goes on top of it, so there may be two.
+    turns: Vec<Turn>,
+    /// When the last picture of that was due.
+    moved: Instant,
+    /// From the last of these to the wanted model.
+    next: Next,
+}
+
+struct Version {
+    model: PathBuf,
+    lens: Lens,
+}
+
+struct Turn {
+    to: Version,
+    morph: Arc<Morph>,
+    /// Over the turn before this one, if that was not over.
+    bridge: Option<Arc<Bridge>>,
+    begun: Instant,
+    time: Duration,
+}
+
+impl Turn {
+    /// How much of the time is over. It follows the clock, so a late picture is not a slower turn.
+    fn part(&self, now: Instant) -> f32 {
+        (now - self.begun).as_secs_f32() / self.time.as_secs_f32().max(1e-3)
+    }
+}
+
+enum Next {
+    Open,
+    Making,
+    Morph(Arc<Morph>, Option<Arc<Bridge>>),
+    /// The two cannot be matched, or look the same.
+    Swap,
+}
+
+/// Two versions that are to be matched for a viewport.
+struct Pair {
+    id: u64,
+    paths: [PathBuf; 2],
+    models: [Arc<Model>; 2],
+    /// How the old one is still being made of the one before it.
+    before: Option<Arc<Morph>>,
+}
+
+impl Pair {
+    fn matched(&self, gpu: &Arc<Gpu>) -> Result<(Morph, Option<Bridge>)> {
+        let [old, new] = &self.models;
+        let morph = Morph::new(gpu, old, new)?;
+        let bridge = match &self.before {
+            Some(before) => Some(Bridge::new(gpu, before, &morph)?),
+            None => None,
+        };
+        Ok((morph, bridge))
+    }
 }
 
 #[derive(Default)]
@@ -138,10 +209,10 @@ impl Viewer {
                 view.width = view.width.min(LONGEST_SIDE);
                 view.height = view.height.min(LONGEST_SIDE);
                 view.camera = view.camera.sane();
-                let due = old
-                    .remove(&view.id)
-                    .is_none_or(|old| old.due || old.view != view);
-                Wanted { view, due }
+                match old.remove(&view.id) {
+                    Some(old) => old.with(view),
+                    None => Wanted::new(view),
+                }
             })
             .collect();
         state.clock += 1;
@@ -156,6 +227,11 @@ impl Viewer {
     pub fn forget(&self, path: &Path) {
         let mut state = self.shared.lock();
         state.views.retain(|w| !w.view.model.starts_with(path));
+        for wanted in &mut state.views {
+            if wanted.paths().any(|model| model.starts_with(path)) {
+                *wanted = Wanted::new(wanted.view.clone());
+            }
+        }
         state.failures.retain(|(model, _)| !model.starts_with(path));
         state.tidy();
         while state
@@ -198,13 +274,258 @@ impl Shared {
     }
 }
 
+impl Wanted {
+    fn new(view: View) -> Self {
+        Self {
+            view,
+            due: true,
+            drawn: None,
+            turns: Vec::new(),
+            moved: Instant::now(),
+            next: Next::Open,
+        }
+    }
+
+    /// The same viewport with another wish.
+    fn with(mut self, mut view: View) -> Self {
+        if self.view.model == view.model {
+            view.update = view.update.or(self.view.update);
+            self.view.update = view.update;
+            self.due |= self.view != view;
+        } else if view.update.is_some() && self.drawn.is_some() {
+            let lens = Lens::between(view.camera, self.view.camera);
+            let turns = self.turns.iter_mut().map(|turn| &mut turn.to);
+            for version in self.drawn.iter_mut().chain(turns) {
+                version.lens = version.lens.after(lens);
+            }
+            self.next = Next::Open;
+            self.due = true;
+        } else {
+            return Self::new(view);
+        }
+        self.view = view;
+        self
+    }
+
+    /// All models that it needs.
+    fn paths(&self) -> impl Iterator<Item = &Path> {
+        let turns = self.turns.iter().map(|turn| &turn.to);
+        let versions = self
+            .drawn
+            .iter()
+            .chain(turns)
+            .map(|version| &*version.model);
+        versions.chain([&*self.view.model])
+    }
+
+    /// What is drawn once nothing turns any more, if that is not the wanted model.
+    fn behind(&self) -> Option<&Path> {
+        let last = self.turns.last().map(|turn| &turn.to);
+        let last = last.or(self.drawn.as_ref()).map(|version| &*version.model);
+        last.filter(|model| *model != self.view.model)
+    }
+
+    /// Goes on with an update. True when an older version is not drawn any more.
+    fn step(&mut self, is_there: impl Fn(&Path) -> bool, now: Instant) -> bool {
+        let over = self.turns.iter().rposition(|turn| turn.part(now) >= 1.0);
+        if let Some(over) = over {
+            self.drawn = self.turns.drain(..=over).next_back().map(|turn| turn.to);
+            self.due = true;
+        }
+        if self.behind().is_none() || !is_there(&self.view.model) {
+            return over.is_some();
+        }
+        let whole = self.view.update.unwrap_or(MORPH);
+        let ready = match &self.next {
+            _ if whole.is_zero() => true,
+            Next::Open | Next::Making => false,
+            Next::Swap => self.turns.is_empty(),
+            Next::Morph(_, bridge) => {
+                self.turns.is_empty() || (self.turns.len() == 1 && bridge.is_some())
+            }
+        };
+        if !ready {
+            return over.is_some();
+        }
+        let wanted = Version {
+            model: self.view.model.clone(),
+            lens: Lens::SAME,
+        };
+        self.due = true;
+        match mem::replace(&mut self.next, Next::Open) {
+            Next::Morph(morph, bridge) if !whole.is_zero() => {
+                self.turns.push(Turn {
+                    to: wanted,
+                    time: morph.time(whole),
+                    morph,
+                    bridge,
+                    begun: now,
+                });
+                over.is_some()
+            }
+            _ => {
+                self.turns.clear();
+                self.drawn = Some(wanted);
+                true
+            }
+        }
+    }
+
+    /// What to draw now, if it is loaded.
+    fn picture(&mut self, models: &HashMap<PathBuf, Entry>, now: Instant) -> Option<Picture> {
+        let model = |path: &Path| models.get(path)?.model.clone();
+        let camera = |version: &Version| {
+            if version.model == self.view.model {
+                self.view.camera
+            } else {
+                version.lens.camera(self.view.camera)
+            }
+        };
+        let Some(drawn) = &self.drawn else {
+            let model = model(&self.view.model)?;
+            self.drawn = Some(Version {
+                model: self.view.model.clone(),
+                lens: Lens::SAME,
+            });
+            return Some(Picture {
+                camera: self.view.camera,
+                view: self.view.clone(),
+                model,
+                turns: Vec::new(),
+            });
+        };
+        let mut picture = Picture {
+            view: self.view.clone(),
+            model: model(&drawn.model)?,
+            camera: camera(drawn),
+            turns: Vec::new(),
+        };
+        let mut before = picture.model.clone();
+        for (index, turn) in self.turns.iter().enumerate() {
+            let to = model(&turn.to.model)?;
+            let [old, new] = &turn.morph.mates;
+            if !morph::fits(old, &before) || !morph::fits(new, &to) {
+                break;
+            }
+            before = to.clone();
+            picture.turns.push(Step {
+                to,
+                camera: camera(&turn.to),
+                morph: turn.morph.clone(),
+                // Without the turn before it there is nothing to go over.
+                bridge: turn.bridge.clone().filter(|_| index > 0),
+                part: turn.part(now).min(1.0),
+            });
+        }
+        Some(picture)
+    }
+}
+
 impl State {
     fn bytes(&self) -> usize {
-        self.models
-            .values()
-            .filter_map(|entry| entry.model.as_ref())
-            .map(|model| model.bytes)
-            .sum()
+        let models = self.models.values().filter_map(|e| e.model.as_ref());
+        let turns = self.views.iter().flat_map(|w| &w.turns);
+        let next = self.views.iter().filter_map(|w| match &w.next {
+            Next::Morph(morph, bridge) => Some((morph, bridge)),
+            _ => None,
+        });
+        let morphs = turns.map(|turn| (&turn.morph, &turn.bridge)).chain(next);
+        let morphs = morphs
+            .map(|(morph, bridge)| morph.bytes + bridge.as_ref().map_or(0, |bridge| bridge.bytes));
+        models.map(|model| model.bytes).sum::<usize>() + morphs.sum::<usize>()
+    }
+
+    /// The paths of all models that a view needs.
+    fn shown(&self) -> HashSet<&Path> {
+        self.views.iter().flat_map(Wanted::paths).collect()
+    }
+
+    /// Goes on with the updates, and lets go of the versions that are over.
+    fn step(&mut self, now: Instant) {
+        let State { views, models, .. } = self;
+        let is_there = |path: &Path| models.get(path).is_some_and(|e| e.model.is_some());
+        let mut before: HashSet<PathBuf> = HashSet::new();
+        for wanted in views.iter_mut() {
+            let drawn = wanted.drawn.as_ref().map(|version| version.model.clone());
+            if wanted.step(is_there, now) {
+                before.extend(drawn);
+            }
+        }
+        // If one of them needs its next picture, those that soon do too are drawn with it.
+        let mut turning: Vec<_> = views.iter_mut().filter(|w| !w.turns.is_empty()).collect();
+        if turning.iter().any(|w| now - w.moved >= FRAME) {
+            for wanted in &mut turning {
+                let late = now - wanted.moved;
+                if late < FRAME / 2 {
+                    continue;
+                }
+                wanted.moved = if late < FRAME * 2 {
+                    wanted.moved + FRAME
+                } else {
+                    now
+                };
+                wanted.due = true;
+            }
+        }
+        if before.is_empty() {
+            return;
+        }
+        for path in self.shown() {
+            before.remove(path);
+        }
+        for path in before {
+            if let Some(entry) = self.models.get_mut(&path) {
+                entry.model = None;
+            }
+        }
+        self.tidy();
+    }
+
+    /// The next two versions to match.
+    fn pair(&mut self) -> Option<Pair> {
+        let State { views, models, .. } = self;
+        let model = |path: &Path| models.get(path)?.model.clone();
+        views.iter_mut().find_map(|wanted| {
+            let at_once = wanted.view.update.is_some_and(|time| time.is_zero());
+            if at_once || !matches!(wanted.next, Next::Open) {
+                return None;
+            }
+            let old = wanted.behind()?.to_path_buf();
+            let new = wanted.view.model.clone();
+            let models = [model(&old)?, model(&new)?];
+            let before = wanted.turns.last().map(|turn| turn.morph.clone());
+            wanted.next = Next::Making;
+            Some(Pair {
+                id: wanted.view.id,
+                paths: [old, new],
+                models,
+                before,
+            })
+        })
+    }
+
+    fn paired(
+        &mut self,
+        id: u64,
+        [old, new]: [PathBuf; 2],
+        result: Result<(Morph, Option<Bridge>)>,
+    ) {
+        let next = match result {
+            Ok((morph, bridge)) if morph.change.is_seen() => {
+                Next::Morph(Arc::new(morph), bridge.map(Arc::new))
+            }
+            Err(error) if error.problem == Problem::Graphics => {
+                self.lost.get_or_insert(error);
+                return;
+            }
+            Ok(_) | Err(_) => Next::Swap,
+        };
+        let wanted = self.views.iter_mut().find(|wanted| {
+            wanted.view.id == id && wanted.view.model == new && wanted.behind() == Some(&*old)
+        });
+        if let Some(wanted) = wanted {
+            wanted.next = next;
+        }
     }
 
     /// Brings the models in line with the views.
@@ -215,7 +536,7 @@ impl State {
                     .insert(wanted.view.model.clone(), Entry::default());
             }
         }
-        let shown: HashSet<&Path> = self.views.iter().map(|w| &*w.view.model).collect();
+        let shown: HashSet<&Path> = self.views.iter().flat_map(Wanted::paths).collect();
         self.models.retain(|path, entry| {
             if shown.contains(&**path) {
                 entry.used = self.clock;
@@ -246,8 +567,7 @@ impl State {
 
     /// The next model to load, those of the first views first, and for what.
     fn next(&self) -> Option<(PathBuf, Limits)> {
-        let shown: HashSet<&Path> = self.views.iter().map(|w| &*w.view.model).collect();
-        let share = BUDGET / shown.len().max(1);
+        let share = BUDGET / self.shown().len().max(1);
         let crowded = self.bytes() > BUDGET;
         let find = |again: bool| {
             self.views.iter().find_map(|wanted| {
@@ -343,17 +663,29 @@ fn draw_until_over(shared: &Arc<Shared>, tell: &mut impl FnMut(Event)) -> Result
         }
         let asks: Vec<_> = batch
             .iter()
-            .map(|(view, model)| Ask {
-                model,
-                camera: view.camera,
-                width: view.width,
-                height: view.height,
-                pitches: &view.pitches,
+            .map(|picture| Ask {
+                model: &picture.model,
+                camera: picture.camera,
+                width: picture.view.width,
+                height: picture.view.height,
+                pitches: &picture.view.pitches,
+                turns: picture
+                    .turns
+                    .iter()
+                    .map(|step| Turning {
+                        to: &step.to,
+                        camera: step.camera,
+                        morph: &step.morph,
+                        bridge: step.bridge.as_deref(),
+                        part: step.part,
+                    })
+                    .collect(),
+                only: None,
             })
             .collect();
         let pictures = renderer.draw(&asks)?;
         drop(asks);
-        for ((view, _), pixels) in batch.into_iter().zip(pictures) {
+        for (Picture { view, .. }, pixels) in batch.into_iter().zip(pictures) {
             // Its viewport may have changed meanwhile. An older camera is still good: it is a step of the drag.
             let fits = shared.lock().views.iter().any(|wanted| {
                 let now = &wanted.view;
@@ -373,7 +705,25 @@ fn draw_until_over(shared: &Arc<Shared>, tell: &mut impl FnMut(Event)) -> Result
     }
 }
 
-type Work = (Vec<(PathBuf, Error)>, Vec<(View, Arc<Model>)>);
+/// A picture that is to be drawn, and what stands in it.
+struct Picture {
+    view: View,
+    model: Arc<Model>,
+    /// For this model, which may be an older one than the view wants.
+    camera: Camera,
+    turns: Vec<Step>,
+}
+
+/// `Turning`, kept for as long as the picture is drawn.
+struct Step {
+    to: Arc<Model>,
+    camera: Camera,
+    morph: Arc<Morph>,
+    bridge: Option<Arc<Bridge>>,
+    part: f32,
+}
+
+type Work = (Vec<(PathBuf, Error)>, Vec<Picture>);
 
 /// The next thing to do for the thread that draws. None when the viewer is dropped.
 fn wait(shared: &Shared, renderer: &mut Renderer) -> Result<Option<Work>> {
@@ -387,25 +737,29 @@ fn wait(shared: &Shared, renderer: &mut Renderer) -> Result<Option<Work>> {
             return Err(error);
         }
         let failures = mem::take(&mut state.failures);
+        let now = Instant::now();
+        state.step(now);
         let State { views, models, .. } = &mut *state;
         let mut batch = Vec::new();
         let mut pixels = 0;
         for wanted in views.iter_mut().filter(|wanted| wanted.due) {
-            let Some(model) = models
-                .get(&wanted.view.model)
-                .and_then(|entry| entry.model.clone())
-            else {
-                continue;
-            };
             pixels += wanted.view.width * wanted.view.height;
             if pixels > BATCH && !batch.is_empty() {
                 break;
             }
-            wanted.due = false;
-            batch.push((wanted.view.clone(), model));
+            if let Some(picture) = wanted.picture(models, now) {
+                wanted.due = false;
+                batch.push(picture);
+            }
         }
         if !failures.is_empty() || !batch.is_empty() {
             return Ok(Some((failures, batch)));
+        }
+        if views.iter().any(|wanted| !wanted.turns.is_empty()) {
+            drop(state);
+            thread::sleep(NAP);
+            state = shared.lock();
+            continue;
         }
         if rested {
             state = shared.draw.wait(state).unwrap_or_else(|e| e.into_inner());
@@ -423,14 +777,33 @@ fn wait(shared: &Shared, renderer: &mut Renderer) -> Result<Option<Work>> {
         }
     }
 }
-fn load(shared: &Shared, gpu: &Gpu) {
+
+fn load(shared: &Shared, gpu: &Arc<Gpu>) {
     // SAFETY: the handle of the own thread is always valid. If it fails, the thread is as urgent as others.
     unsafe {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
     }
+    let mut ready = false;
     let mut state = shared.lock();
     while !state.over {
+        if let Some(pair) = state.pair() {
+            drop(state);
+            let result = guarded(|| pair.matched(gpu), Problem::Broken);
+            let Pair { id, paths, .. } = pair;
+            state = shared.lock();
+            state.paired(id, paths, result);
+            shared.draw.notify_one();
+            continue;
+        }
         let Some((path, limits)) = state.next() else {
+            // While there is time, so that the first update need not wait for it.
+            if !ready && state.views.iter().any(|w| w.view.update.is_some()) {
+                drop(state);
+                gpu.morphing();
+                ready = true;
+                state = shared.lock();
+                continue;
+            }
             state = shared.load.wait(state).unwrap_or_else(|e| e.into_inner());
             continue;
         };
@@ -498,7 +871,8 @@ impl State {
                 entry.model = Some(Arc::new(model));
                 entry.limits = Some(limits);
                 for wanted in &mut self.views {
-                    wanted.due |= wanted.view.model == path;
+                    let drawn = wanted.drawn.as_ref().map(|version| &version.model);
+                    wanted.due |= drawn.unwrap_or(&wanted.view.model) == path;
                 }
             }
             Err(error) if error.problem == Problem::Graphics => {

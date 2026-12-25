@@ -29,6 +29,19 @@ pub struct Vertex {
     color: [u16; 4],
 }
 
+impl Vertex {
+    pub fn normal(&self) -> Vec3 {
+        let [x, y, z, _] = self.normal.map(f32::from);
+        Vec3::new(x, y, z) / 32767.0
+    }
+}
+
+/// A direction and a number from -1 to 1, as the graphics card reads them.
+pub fn short(v: Vec3, w: f32) -> [i16; 4] {
+    let v = v.normalize_or(Vec3::Z).extend(w);
+    v.to_array().map(|v| (v * 32767.0) as i16)
+}
+
 /// Triangles that are drawn at once.
 pub struct Part {
     pub material: usize,
@@ -41,6 +54,7 @@ pub struct Scene {
     pub indices: Vec<u32>,
     pub parts: Vec<Part>,
     /// Of the bounding box, in the units of the file.
+    pub middle: Vec3,
     pub size: Vec3,
     /// How many of these units became 1.
     pub radius: f32,
@@ -147,6 +161,7 @@ fn join(piles: Vec<(usize, Pile)>, vertices: usize, indices: usize) -> Result<Sc
         vertices: Vec::with_capacity(vertices),
         indices: Vec::with_capacity(indices),
         parts: Vec::with_capacity(piles.len()),
+        middle,
         size,
         radius,
     };
@@ -491,10 +506,6 @@ impl Soup {
     fn pour(self, pile: &mut Pile) {
         let first = pile.vertices.len() as u32;
         pile.indices.extend(self.indices.iter().map(|i| first + i));
-        let short = |v: Vec3, w: f32| {
-            let v = v.normalize_or(Vec3::Z).extend(w);
-            v.to_array().map(|v| (v * 32767.0) as i16)
-        };
         pile.vertices.extend((0..self.positions.len()).map(|i| {
             let normal = self.normals[i];
             let tangent = self.tangents.get(i);

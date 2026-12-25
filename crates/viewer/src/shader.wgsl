@@ -19,6 +19,17 @@ struct View {
     turn: vec4f,
     // Width and height of the picture, its pixels for a length of 1, width of the ground.
     size: vec4f,
+    // While a model turns into another, by lengths in the ball of the newest one: the middle and the radius of the ball
+    // of this model, and of the ball that is drawn.
+    own: vec4f,
+    room: vec4f,
+    // Of up to two changes at once, the second on top of the first: how much of the time is over, how much of it the wave
+    // takes, the lowest place that it goes through, and from there to the highest.
+    waves: array<vec4f, 2>,
+    // Between which parts of its own time a place gets the new surface, and how bright the edge of that is.
+    fronts: array<vec4f, 2>,
+    // Which of the versions this is, 0 is the oldest, and whether it is drawn by itself. Then the middle of the ground.
+    part: vec4f,
 }
 
 struct Material {
@@ -236,6 +247,10 @@ fn vs_depth(in: Vertex) -> @builtin(position) vec4f {
 // For shadows and crevices: what is less than half there is not there.
 @fragment
 fn fs_cutout(in: Point) {
+    cut_out(in);
+}
+
+fn cut_out(in: Point) {
     let alpha = material.base.a * in.color.a * textureSample(base_map, base_sampler, uv_of(0u, in.uv)).a;
     if alpha < select(0.5, material.cutoff, material.mode == 1u) || material.transmission > 0.0 {
         discard;
@@ -460,6 +475,222 @@ fn fs_blend(in: Point, @builtin(front_facing) front: bool) -> @location(0) vec4f
     return vec4f(found.color, found.cover);
 }
 
+// ---------------------------------------------------------------------------------------------- one model into another
+
+// `Wave` in `morph.rs` has the same numbers.
+const GONE = 0.6;
+const GROWS = 0.3;
+// How far a newer version is drawn in front of where it is, as depth, so that it wins over the one below.
+const BEFORE = 0.015;
+
+struct Mates {
+    // From the own place to that in the next version, or in the one before for the newest. Then the other one. The last
+    // number of a normal is 1 in a piece that has nothing like it there.
+    @location(5) shift: vec3f,
+    @location(6) normal: vec4f,
+    @location(7) far_shift: vec3f,
+    @location(8) far_normal: vec4f,
+}
+
+struct Moving {
+    @builtin(position) place: vec4f,
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) tangent: vec4f,
+    @location(3) uv: vec4f,
+    @location(4) color: vec4f,
+    // For each change.
+    @location(5) alone: vec2f,
+}
+
+struct Moved {
+    position: vec3f,
+    normal: vec3f,
+    alone: vec2f,
+}
+
+fn ease(x: f32) -> f32 {
+    // Not 0, whose root is no number on some cards.
+    let left = max(1.0 - x, 1e-4);
+    let y = 1.0 - left * sqrt(left);
+    return y * y * (3.0 - 2.0 * y);
+}
+
+// The part of its own time that is over for a place of this height.
+fn local(wave: vec4f, height: f32) -> f32 {
+    let at = clamp((height - wave.z) / wave.w, 0.0, 1.0);
+    return clamp((wave.x - wave.y * at) / (1.0 - wave.y), 0.0, 1.0);
+}
+
+// How far a vertex is on the way from its place in one version to that in the next.
+fn way(change: u32, from_: vec3f, to: vec3f, alone: f32, is_old: bool) -> f32 {
+    let wave = view.waves[change];
+    if alone < 0.5 {
+        return ease(local(wave, (from_.z + to.z) * 0.5));
+    }
+    // A piece goes as one, when the wave is where it sits.
+    if is_old {
+        return ease(min(local(wave, to.z) / GONE, 1.0));
+    }
+    return ease(max(local(wave, from_.z) - GROWS, 0.0) / (1.0 - GROWS));
+}
+
+fn moved(in: Vertex, mates: Mates) -> Moved {
+    let role = view.part.x;
+    let own = in.position * view.own.w + view.own.xyz;
+    let near = (in.position + mates.shift) * view.own.w + view.own.xyz;
+    let far = (in.position + mates.far_shift) * view.own.w + view.own.xyz;
+    let n = in.normal.xyz;
+    // Its place in the oldest version, the next and the newest.
+    var places = array(own, near, far);
+    var normals = array(n, mates.normal.xyz, mates.far_normal.xyz);
+    var alone = vec2f(mates.normal.w, mates.far_normal.w);
+    if role == 1.0 {
+        places = array(near, own, far);
+        normals = array(mates.normal.xyz, n, mates.far_normal.xyz);
+    } else if role == 2.0 {
+        places = array(far, near, own);
+        normals = array(mates.far_normal.xyz, mates.normal.xyz, n);
+        alone = alone.yx;
+    }
+    let first = way(0u, places[0], places[1], alone.x, role == 0.0);
+    let second = way(1u, places[1], places[2], alone.y, role < 2.0);
+    let place = mix(mix(places[0], places[1], first), places[2], second);
+    let mixed = mix(mix(normals[0], normals[1], first), normals[2], second);
+    let long = length(mixed);
+    return Moved(
+        (place - view.room.xyz) / view.room.w,
+        select(n, mixed / max(long, 1e-4), long > 0.05),
+        alone,
+    );
+}
+
+@vertex
+fn vs_morph(in: Vertex, mates: Mates) -> Moving {
+    let now = moved(in, mates);
+    var place = view.clip * vec4f(now.position, 1.0);
+    place.z -= view.part.x * BEFORE;
+    return Moving(place, now.position, now.normal, in.tangent, in.uv, in.color, now.alone);
+}
+
+@vertex
+fn vs_morph_depth(in: Vertex, mates: Mates) -> @builtin(position) vec4f {
+    return view.clip * vec4f(moved(in, mates).position, 1.0);
+}
+
+fn still(in: Moving) -> Point {
+    let place = in.place + vec4f(0.0, 0.0, view.part.x * BEFORE, 0.0);
+    return Point(place, in.position, in.normal, in.tangent, in.uv, in.color);
+}
+
+@fragment
+fn fs_morph_cutout(in: Moving) {
+    cut_out(still(in));
+}
+
+fn random(at: vec3f) -> f32 {
+    let p = fract(at * vec3f(0.1031, 0.1030, 0.0973));
+    let q = p + dot(p, p.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+// Soft hills from 0 to 1.
+fn hills(at: vec3f) -> f32 {
+    let cell = floor(at);
+    let part = at - cell;
+    let soft = part * part * (3.0 - 2.0 * part);
+    var sum = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let corner = vec3f(f32(i & 1), f32((i >> 1) & 1), f32(i >> 2));
+        let share = mix(1.0 - soft, soft, corner);
+        sum += random(cell + corner + 50.0) * share.x * share.y * share.z;
+    }
+    return sum;
+}
+
+// How much of the next version's surface is here already.
+fn given(change: u32, place: vec3f) -> f32 {
+    let wave = view.waves[change];
+    // A straight edge would look like a scanner.
+    let height = place.z + (hills(place * 3.5) - 0.5) * 0.45 * wave.w;
+    return smoothstep(view.fronts[change].x, view.fronts[change].y, local(wave, height));
+}
+
+// The samples of a picture that this much covers: 16 steps for each of its pixels, made finer by noise.
+fn samples(cover: f32, place: vec2f) -> u32 {
+    let pixel = vec2u(place);
+    let corner = f32((pixel.x & 1u) * 2u + ((pixel.x ^ pixel.y) & 1u)) + dither(floor(place * 0.5));
+    let steps = (vec4f(0.0, 8.0, 12.0, 4.0) + corner) / 16.0;
+    return dot(vec4u(steps < vec4f(cover)), vec4u(1u, 2u, 4u, 8u));
+}
+
+struct Share {
+    samples: u32,
+    sheen: f32,
+}
+
+// The samples that this version covers. The new surface comes over the old one, which goes only when it is hidden: so
+// nothing is ever seen through.
+fn share(in: Moving) -> Share {
+    if view.part.y == 1.0 {
+        return Share(15u, 0.0);
+    }
+    let role = view.part.x;
+    let place = in.position * view.room.w + view.room.xyz;
+    let gave = vec2f(given(0u, place), given(1u, place));
+    let comes = min(gave * 2.0, vec2f(1.0));
+    let goes = min(2.0 - gave * 2.0, vec2f(1.0));
+    let edges = 4.0 * comes * (1.0 - comes) * vec2f(view.fronts[0].z, view.fronts[1].z);
+    var covers = select(goes, comes, vec2<bool>(role > 0.0, role > 1.0));
+    // What only one version has is all there while it grows or shrinks.
+    covers = select(covers, vec2f(1.0), in.alone > vec2f(0.5));
+    if role == 2.0 {
+        covers.x = 1.0;
+    }
+    return Share(samples(covers.x * covers.y, in.place.xy), max(edges.x, edges.y));
+}
+
+struct Shared {
+    @location(0) color: vec4f,
+    @builtin(sample_mask) samples: u32,
+}
+
+// Where a triangle has turned around on its way, the normal knows better which side is seen.
+fn faces(in: Moving, front: bool) -> bool {
+    let looks = dot(normalize(in.normal), view.away.xyz);
+    return select(front, looks > 0.0, abs(looks) > 0.3);
+}
+
+fn shone(color: vec3f, sheen: f32) -> vec3f {
+    // By its own colour: grey light on dark wood would look as if one saw through it.
+    return color + (1.0 - color) * (0.012 + 0.6 * color) * sheen;
+}
+
+@fragment
+fn fs_morph(in: Moving, @builtin(front_facing) front: bool) -> Shared {
+    let found = shade(still(in), faces(in, front));
+    let sharp = fwidth(found.alpha);
+    let mine = share(in);
+    var covered = mine.samples;
+    if material.mode == 1u {
+        let cover = clamp((found.alpha - material.cutoff) / max(sharp, 1e-4) + 0.5, 0.0, 1.0);
+        covered &= samples(cover, in.place.yx);
+    } else if material.mode == 2u && found.alpha < 0.99 {
+        discard;
+    }
+    return Shared(vec4f(shone(found.color / max(found.alpha, 1e-3), mine.sheen), 1.0), covered);
+}
+
+@fragment
+fn fs_morph_blend(in: Moving, @builtin(front_facing) front: bool) -> Shared {
+    let found = shade(still(in), front);
+    if found.alpha >= 0.99 && material.transmission == 0.0 {
+        discard;
+    }
+    let mine = share(in);
+    return Shared(vec4f(found.color, found.cover), mine.samples);
+}
+
 // ---------------------------------------------------------------------------------------------- crevices
 
 @group(1) @binding(0) var depth_map: texture_depth_2d;
@@ -568,7 +799,7 @@ struct Ground {
 fn vs_ground(@builtin(vertex_index) i: u32) -> Ground {
     let corner = vec2f(f32(i & 1u), f32(i >> 1u));
     let half = view.size.w;
-    let position = vec3f((corner * 2.0 - 1.0) * half, view.turn.w);
+    let position = vec3f(view.part.zw + (corner * 2.0 - 1.0) * half, view.turn.w);
     var place = view.clip * vec4f(position, 1.0);
     // Behind everything, also where it leaves the ball.
     place.z = 1.0;

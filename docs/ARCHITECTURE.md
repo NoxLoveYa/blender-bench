@@ -430,6 +430,25 @@ Any other failure leaves the run `Built`, and the next start tries again.
   texture is at most about 3 times as wide as the shorter side of its viewport, times the zoom, and smaller if the share
   is too small. A model comes in the size for a small viewport and is loaded again when a large one or a zoom needs
   more.
+- **Updates**: a view that asks for another model with `update: Some(time)` says that it is a newer version of the one
+  shown there, in a file of its own. The old one stays until the new one is ready, also if that never happens, and then
+  turns into it. With `None` it is another model: plain swap; with a time of zero the new one takes over once it is
+  ready. An update during another goes on from what is on the screen: two turns at most run at once, a third waits for
+  the first to end, and only the newest counts. The caller gives the camera for the new model only; `Lens` derives that
+  of the old.
+  - **One movement for all**: a wave runs up through what changed (`Wave` in `morph.rs`, repeated in `shader.wgsl`:
+    change both together). Where it passes the shape changes, and the new surface comes close behind it, over the old
+    one, which goes only when it is hidden: so nothing is see-through that should not be. If only the surface changed
+    the model stands still and just the surface comes, a little faster. What did not change does not move.
+  - **What changed** is judged by what is seen (`change.rs`): the old surface in the new shape is drawn beside the new
+    one from six sides, and the two are compared by the means of small squares. Another order of the vertices, names or
+    another encoding of a picture are no change, and the new version then takes over without a movement.
+  - **Places**: `matching.rs` finds for every vertex of each version its place on the other one, as they share no vertex
+    and no name: the nearest surface that looks the same way, smoothed so that neighbours stay together. A piece that
+    fits elsewhere after a shift goes there as a whole. One that has nothing like it in the other version grows out of
+    it or shrinks into it, solid all the time; if it is far from it, it goes with the piece that it touches.
+  - **Pace**: how far it is follows from the clock alone, so a late picture is never a slower movement. Matching runs on
+    a thread that loads, and what it made is let go at the end.
 - **Files**: read whole and closed before anything in them is looked at, so a benchmark can be removed while its models
   are shown. `forget` also waits for one that is being read. Nothing in a file is trusted (`glb.rs`): each offset is
   checked, there are limits for the numbers, triangles and pixels in it, and no file that it names is opened: with
@@ -439,7 +458,7 @@ Any other failure leaves the run `Built`, and the next start tries again.
   nothing of the file and may stand in a blind ranking; `detail()` may name what is in it and must not.
 
 `cargo run --release -p viewer --example measure -- <folder> <a.glb> ...` writes pictures and prints times, without a
-window.
+window. `--example morph -- <folder> <a.glb> <b.glb> ...` does so for an update.
 
 ### Viewports in the window
 

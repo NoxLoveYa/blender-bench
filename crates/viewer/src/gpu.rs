@@ -3,9 +3,10 @@
 use std::num::NonZeroU64;
 use std::panic::resume_unwind;
 use std::pin::pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::task::{Context, Poll, Waker};
 use std::thread::{self, ScopedJoinHandle};
+use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec4};
@@ -13,6 +14,7 @@ use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use crate::error::{Result, graphics};
 use crate::material::{Sampling, Wrap};
+use crate::morph::Mate;
 use crate::scene::Vertex;
 
 /// The light that a surface mirrors: a cube of this side, rougher in each smaller level.
@@ -32,6 +34,8 @@ const GROUND_HALF: f32 = 1.7;
 pub const SAMPLES: u32 = 4;
 /// From one block of numbers for the shader to the next.
 pub const STRIDE: u64 = 512;
+/// A card that says nothing for so long has hung.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// `View` of the shader.
 #[repr(C)]
@@ -43,6 +47,11 @@ pub struct View {
     pub away: Vec4,
     pub turn: Vec4,
     pub size: Vec4,
+    pub own: Vec4,
+    pub room: Vec4,
+    pub waves: [Vec4; 2],
+    pub fronts: [Vec4; 2],
+    pub part: Vec4,
 }
 
 #[repr(C)]
@@ -71,7 +80,8 @@ pub struct Layouts {
     pub ground: wgpu::BindGroupLayout,
 }
 
-pub struct Pipelines {
+/// What draws a model.
+pub struct Lines {
     /// Depth alone, for shadows and crevices: solid, and with holes.
     pub depth: wgpu::RenderPipeline,
     pub cutout: wgpu::RenderPipeline,
@@ -80,6 +90,10 @@ pub struct Pipelines {
     pub holed: [wgpu::RenderPipeline; 2],
     /// The far side of a see-through surface, then its near side.
     pub blend: [wgpu::RenderPipeline; 2],
+}
+
+pub struct Pipelines {
+    pub model: Lines,
     pub ground: wgpu::RenderPipeline,
     pub crevice: wgpu::RenderPipeline,
     pub smooth: wgpu::RenderPipeline,
@@ -101,6 +115,9 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     pub layouts: Layouts,
     pub pipelines: Pipelines,
+    shader: wgpu::ShaderModule,
+    /// Made when they are first needed.
+    morphing: OnceLock<Lines>,
     pub studio: Studio,
     /// A texture of one white texel, and one of a flat normal.
     pub white: wgpu::TextureView,
@@ -178,6 +195,8 @@ impl Gpu {
         let gpu = Self {
             layouts,
             pipelines,
+            shader,
+            morphing: OnceLock::new(),
             studio,
             white,
             flat,
@@ -193,6 +212,46 @@ impl Gpu {
     pub fn check(&self) -> Result<()> {
         let trouble = self.trouble.lock().unwrap_or_else(|e| e.into_inner());
         trouble.as_ref().map_or(Ok(()), |text| Err(graphics(text)))
+    }
+
+    /// What draws a model that turns into another.
+    pub fn morphing(&self) -> &Lines {
+        self.morphing
+            .get_or_init(|| morphing(&self.device, &self.shader, &self.layouts))
+    }
+
+    /// Waits for `work`, which wrote into this buffer, and gives its first bytes to `take`.
+    pub fn read_back<T>(
+        &self,
+        buffer: &wgpu::Buffer,
+        size: u64,
+        work: Option<wgpu::SubmissionIndex>,
+        take: impl FnOnce(&[u8]) -> T,
+    ) -> Result<T> {
+        let (tell, told) = mpsc::channel();
+        buffer
+            .slice(..size)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tell.send(r);
+            });
+        self.device
+            .poll(wgpu::PollType::Wait {
+                // Not for what is being loaded meanwhile.
+                submission_index: work,
+                timeout: Some(PATIENCE),
+            })
+            .map_err(graphics)?;
+        // Another thread that waits for the card may be the one that tells.
+        told.recv_timeout(PATIENCE)
+            .map_err(graphics)?
+            .map_err(graphics)?;
+        self.check()?;
+        let taken = {
+            let bytes = buffer.slice(..size).get_mapped_range().map_err(graphics)?;
+            take(&bytes)
+        };
+        buffer.unmap();
+        Ok(taken)
     }
 
     pub fn sampler(&self, sampling: Sampling) -> wgpu::Sampler {
@@ -496,14 +555,31 @@ fn pipeline(
         bind_group_layouts: plan.groups,
         ..Default::default()
     });
-    let vertices = [Some(wgpu::VertexBufferLayout {
+    let vertex = Some(wgpu::VertexBufferLayout {
         array_stride: size_of::<Vertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &wgpu::vertex_attr_array![
             0 => Float32x3, 1 => Snorm16x4, 2 => Snorm16x4, 3 => Float32x4, 4 => Unorm16x4
         ],
-    })];
-    let meshes = matches!(plan.vertex, "vs_model" | "vs_depth");
+    });
+    let [near, far] = [
+        wgpu::vertex_attr_array![5 => Float32x3, 6 => Snorm16x4],
+        wgpu::vertex_attr_array![7 => Float32x3, 8 => Snorm16x4],
+    ];
+    let mates = [&near, &far].map(|attributes| {
+        Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<Mate>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes,
+        })
+    });
+    let [near, far] = mates;
+    let vertices = [vertex, near, far];
+    let buffers = match plan.vertex {
+        "vs_model" | "vs_depth" => 1,
+        "vs_morph" | "vs_morph_depth" => 3,
+        _ => 0,
+    };
     let targets: Vec<_> = plan
         .fragment
         .iter()
@@ -523,7 +599,7 @@ fn pipeline(
             module: shader,
             entry_point: Some(plan.vertex),
             compilation_options: Default::default(),
-            buffers: if meshes { &vertices } else { &[] },
+            buffers: &vertices[..buffers],
         },
         primitive: wgpu::PrimitiveState {
             topology: if plan.strip {
@@ -605,7 +681,7 @@ fn pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layouts: &Layou
         let blend = [wgpu::Face::Front, wgpu::Face::Back].map(blend);
         (joined(solid), joined(holed), blend)
     });
-    Pipelines {
+    let lines = Lines {
         depth: make(Plan {
             groups: &[view],
             vertex: "vs_depth",
@@ -622,6 +698,9 @@ fn pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layouts: &Layou
         solid,
         holed,
         blend,
+    };
+    Pipelines {
+        model: lines,
         ground: make(Plan {
             groups: &[view, Some(&layouts.ground)],
             vertex: "vs_ground",
@@ -635,6 +714,49 @@ fn pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layouts: &Layou
         smooth: screen(&layouts.picture, "fs_smooth", CREVICE),
         picture: screen(&layouts.picture, "fs_picture", PICTURE),
         ground_bake: screen(&layouts.depth, "fs_ground_bake", GROUND),
+    }
+}
+
+fn morphing(device: &wgpu::Device, shader: &wgpu::ShaderModule, layouts: &Layouts) -> Lines {
+    let (view, material) = (Some(&layouts.view), Some(&layouts.material));
+    let model = [view, material, Some(&layouts.studio)];
+    let make = |plan: Plan| pipeline(device, shader, plan);
+    let shaded = |fragment, blend, cull| {
+        make(Plan {
+            groups: &model,
+            vertex: "vs_morph",
+            fragment: Some((fragment, PICTURE, blend)),
+            cull,
+            depth: Some(blend.is_none()),
+            samples: SAMPLES,
+            ..Default::default()
+        })
+    };
+    let back = [Some(wgpu::Face::Back), None];
+    let (solid, blend) = thread::scope(|scope| {
+        let solid = scope.spawn(|| back.map(|cull| shaded("fs_morph", None, cull)));
+        let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let blend = [wgpu::Face::Front, wgpu::Face::Back]
+            .map(|cull| shaded("fs_morph_blend", over, Some(cull)));
+        (joined(solid), blend)
+    });
+    Lines {
+        depth: make(Plan {
+            groups: &[view],
+            vertex: "vs_morph_depth",
+            depth: Some(true),
+            ..Default::default()
+        }),
+        cutout: make(Plan {
+            groups: &[view, material],
+            vertex: "vs_morph",
+            fragment: Some(("fs_morph_cutout", DEPTH, None)),
+            depth: Some(true),
+            ..Default::default()
+        }),
+        holed: solid.clone(),
+        solid,
+        blend,
     }
 }
 

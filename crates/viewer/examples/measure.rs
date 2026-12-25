@@ -57,6 +57,7 @@ fn view(id: usize, model: &Path, (width, height): (u32, u32), camera: Camera) ->
         height,
         camera,
         pitches: PITCHES.to_vec(),
+        update: None,
     }
 }
 

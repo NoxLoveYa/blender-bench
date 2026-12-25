@@ -1,15 +1,19 @@
-//! Files that are broken, half-written or made to harm, and that a file is let go.
+//! Files that are broken, half-written or made to harm, that a file is let go, what changed in an update and how it ends.
 
 use std::fs;
 use std::io::Cursor;
-use std::sync::mpsc;
+use std::path::Path;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::error::{Error, Problem, Result};
 use crate::glb::Glb;
+use crate::gpu::Gpu;
+use crate::load::Limits;
 use crate::material::{Surface, surfaces};
+use crate::morph::Morph;
 use crate::texture::{self, Kind};
 use crate::{Camera, Event, View, Viewer, load, scene};
 
@@ -375,13 +379,14 @@ fn a_file_can_be_removed_while_it_is_shown() {
     let viewer = Viewer::start(move |event| {
         let _ = tell.send(event);
     });
-    let view = |id, model: &std::path::Path| View {
+    let view = |id, model: &Path| View {
         id,
         model: model.into(),
         width: 64,
         height: 48,
         camera: Camera::default(),
         pitches: Vec::new(),
+        update: None,
     };
     viewer.show(vec![view(1, &bad), view(2, &good)]);
     for _ in 0..2 {
@@ -408,4 +413,195 @@ fn a_file_can_be_removed_while_it_is_shown() {
     viewer.forget(&folder);
     fs::remove_dir_all(&folder).unwrap();
     assert!(!folder.exists());
+}
+
+#[test]
+fn an_update_ends_on_the_newest_model_that_can_be_shown() {
+    let folder = std::env::temp_dir().join(format!("viewer-update-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let [a, b, c, bad] = ["a", "b", "c", "bad"].map(|name| folder.join(name));
+    let (model, mut binary) = triangle();
+    for (path, height) in [(&a, 1.0f32), (&b, 0.4), (&c, 2.5)] {
+        binary[28..32].copy_from_slice(&height.to_le_bytes());
+        fs::write(path, glb(&model, &binary)).unwrap();
+    }
+    fs::write(&bad, b"glTF").unwrap();
+
+    let (tell, told) = mpsc::channel();
+    let viewer = Viewer::start(move |event| {
+        let _ = tell.send(event);
+    });
+    let show = |model: &Path, update| {
+        viewer.show(vec![View {
+            id: 1,
+            model: model.into(),
+            width: 64,
+            height: 48,
+            camera: Camera::default(),
+            pitches: Vec::new(),
+            update,
+        }]);
+    };
+    // The pictures and failures until the viewport is idle, which it has to be some time.
+    let rest = || {
+        let (mut pictures, mut failed) = (Vec::new(), Vec::new());
+        let mut patience = Duration::from_secs(60);
+        while let Ok(event) = told.recv_timeout(patience) {
+            match event {
+                Event::Drawn(drawn) => pictures.push(drawn.pixels),
+                Event::Failed { model, .. } => failed.push(model),
+                Event::Lost(error) => {
+                    println!("skipped, no graphics card: {}", error.detail());
+                    return None;
+                }
+            }
+            assert!(pictures.len() < 1000);
+            patience = Duration::from_secs(1);
+        }
+        Some((pictures, failed))
+    };
+    let plain = |model: &Path| {
+        show(model, None);
+        rest().map(|(pictures, _)| pictures.last().unwrap().clone())
+    };
+    let Some(plain_c) = plain(&c) else { return };
+    let (plain_b, plain_a) = (plain(&b).unwrap(), plain(&a).unwrap());
+    assert!(plain_a != plain_b && plain_b != plain_c);
+
+    let time = Some(Duration::from_millis(400));
+    show(&b, time);
+    let (pictures, _) = rest().unwrap();
+    assert!(pictures.len() > 3 && pictures[1..].iter().any(|p| *p != plain_a && *p != plain_b));
+    assert!(pictures.last() == Some(&plain_b));
+
+    show(&bad, time);
+    let (pictures, failed) = rest().unwrap();
+    assert_eq!(failed, [bad]);
+    assert!(pictures.iter().all(|picture| *picture == plain_b));
+
+    show(&a, time);
+    while told
+        .recv_timeout(Duration::from_secs(60))
+        .is_ok_and(|event| matches!(event, Event::Drawn(drawn) if drawn.pixels == plain_b))
+    {}
+    show(&c, time);
+    let (pictures, _) = rest().unwrap();
+    assert!(pictures.len() > 3 && pictures.last() == Some(&plain_c));
+
+    show(&b, Some(Duration::ZERO));
+    let (pictures, _) = rest().unwrap();
+    assert!(pictures.iter().all(|p| *p == plain_c || *p == plain_b));
+    assert!(pictures.last() == Some(&plain_b));
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+type Triangle = [[f32; 3]; 3];
+
+/// The twelve triangles of a box.
+fn block(low: [f32; 3], high: [f32; 3]) -> Vec<Triangle> {
+    let mut triangles = Vec::new();
+    for axis in 0..3 {
+        for (side, far) in [low, high].into_iter().enumerate() {
+            let corner = |right: bool, up: bool| {
+                let mut place = low;
+                place[axis] = far[axis];
+                let (x, y) = ((axis + 1) % 3, (axis + 2) % 3);
+                place[x] = if right { high[x] } else { low[x] };
+                place[y] = if up { high[y] } else { low[y] };
+                place
+            };
+            let [a, b, c, d] = [(false, false), (true, false), (true, true), (false, true)]
+                .map(|(right, up)| corner(right, up));
+            triangles.extend(if side == 1 {
+                [[a, b, c], [a, c, d]]
+            } else {
+                [[a, c, b], [a, d, c]]
+            });
+        }
+    }
+    triangles
+}
+
+fn painted(triangles: &[Triangle], color: [u8; 3], format: image::ImageFormat) -> Vec<u8> {
+    let mut binary: Vec<u8> = triangles
+        .iter()
+        .flatten()
+        .flatten()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let places = binary.len();
+    let mut picture = Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(8, 8, image::Rgb(color))
+        .write_to(&mut picture, format)
+        .unwrap();
+    binary.extend(picture.into_inner());
+    let model = json!({
+        "asset": { "version": "2.0" },
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 }, "material": 0 }] }],
+        "materials": [{ "pbrMetallicRoughness": {
+            "baseColorTexture": { "index": 0 }, "metallicFactor": 0,
+        } }],
+        "textures": [{ "source": 0 }],
+        "images": [{ "bufferView": 1, "mimeType": format.to_mime_type() }],
+        "accessors": [{
+            "bufferView": 0, "componentType": 5126, "count": triangles.len() * 3, "type": "VEC3",
+        }],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": places },
+            { "buffer": 0, "byteOffset": places, "byteLength": binary.len() - places },
+        ],
+        "buffers": [{ "byteLength": binary.len() }],
+    });
+    glb(&model, &binary)
+}
+
+#[test]
+fn an_update_knows_what_changed_as_it_is_seen() {
+    let gpu = match Gpu::new() {
+        Ok(gpu) => Arc::new(gpu),
+        Err(error) => return println!("skipped, no graphics card: {}", error.detail()),
+    };
+    const RED: [u8; 3] = [180, 40, 40];
+    const GREEN: [u8; 3] = [40, 140, 60];
+    const PNG: image::ImageFormat = image::ImageFormat::Png;
+    let load = |triangles: &[Triangle], color, format| {
+        let limits = Limits {
+            cap: 256,
+            share: 1 << 28,
+        };
+        load::load(&gpu, &painted(triangles, color, format), limits, &|| false).unwrap()
+    };
+    let body = block([-1.0, -1.0, 0.0], [1.0, 1.0, 2.0]);
+    let low = block([-1.0, -1.0, 0.0], [1.0, 1.0, 1.2]);
+    let mut more = body.clone();
+    more.extend(block([-0.2, -0.2, 2.0], [0.2, 0.2, 2.8]));
+    // As another export writes it: the triangles in another order, rounded, and the picture as a JPEG.
+    let mut again = body.clone();
+    again.reverse();
+    for triangle in &mut again {
+        triangle.rotate_left(1);
+        triangle.iter_mut().flatten().for_each(|v| *v += 1e-5);
+    }
+
+    let old = load(&body, RED, PNG);
+    let change = |triangles: &[Triangle], color, format| {
+        let morph = Morph::new(&gpu, &old, &load(triangles, color, format)).unwrap();
+        (morph.change.shape, morph.change.surface, morph.ways)
+    };
+    let kind = |triangles: &[Triangle], color, format| {
+        let (shape, surface, _) = change(triangles, color, format);
+        (shape, surface)
+    };
+    assert_eq!(kind(&body, GREEN, PNG), (false, true));
+    assert_eq!(kind(&low, RED, PNG), (true, false));
+    assert_eq!(kind(&low, GREEN, PNG), (true, true));
+    assert_eq!(kind(&again, RED, image::ImageFormat::Jpeg), (false, false));
+
+    let (shape, surface, [olds, news]) = change(&more, RED, PNG);
+    assert_eq!((shape, surface), (true, false));
+    assert!(olds.iter().all(|way| way.is_still()));
+    assert!(news.iter().any(|way| way.alone) && news.iter().any(|way| way.is_still()));
+    assert!(news.iter().all(|way| way.alone || way.is_still()));
 }

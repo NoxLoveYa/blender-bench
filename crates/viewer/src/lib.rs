@@ -18,6 +18,7 @@
 //!         height: 260,
 //!         camera,
 //!         pitches: vec![0.0, 90.0, 25.0],
+//!         update: None,
 //!     };
 //!     [(1, "a.glb"), (2, "b.glb")].map(view).to_vec()
 //! };
@@ -25,15 +26,23 @@
 //! // At each move of a drag: all viewports turn together.
 //! camera.turn(12.0, 3.0);
 //! viewer.show(views(camera));
+//! // A newer version of the model in the first viewport, in a file of its own: the old one turns into it.
+//! let mut newer = views(camera);
+//! newer[0].model = "a-2.glb".into();
+//! newer[0].update = Some(viewer::MORPH);
+//! viewer.show(newer);
 //! ```
 
 mod camera;
+mod change;
 mod draw;
 mod error;
 mod glb;
 mod gpu;
 mod load;
+mod matching;
 mod material;
+mod morph;
 mod outline;
 mod scene;
 #[cfg(test)]
@@ -44,4 +53,4 @@ mod viewer;
 pub use camera::{Camera, TURN_PITCH};
 pub use error::{Error, Problem};
 pub use outline::Outline;
-pub use viewer::{Drawn, Event, View, Viewer};
+pub use viewer::{Drawn, Event, MORPH, View, Viewer};
