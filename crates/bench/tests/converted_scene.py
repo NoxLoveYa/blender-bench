@@ -2,7 +2,9 @@
 
 blender -b --factory-startup -P converted_scene.py -- <work folder> <file that no script of the .blend may make>
 """
+import _winapi
 import math
+import os
 import sys
 
 import bpy
@@ -122,6 +124,34 @@ other = bpy.data.scenes.new("Other")
 junk = bpy.data.objects.new("Junk", bpy.data.objects["Body"].data.copy())
 other.collection.objects.link(junk)
 
+# What lies outside the work folder stays there: a texture by its path, by the path of a device and through a junction,
+# and an object that is linked from a file there.
+outside = os.path.join(os.path.dirname(work), "outside")
+os.makedirs(outside)
+secret = os.path.join(outside, "secret.png")
+image.filepath_raw = secret
+image.save()
+image.filepath_raw = work + "/out/textures/skin.png"
+_winapi.CreateJunction(outside, os.path.join(work, "out", "linked"))
+for name, path in (
+    ("Tray", secret),
+    ("Stand", "\\\\?\\" + secret),
+    ("Badge", os.path.join(work, "out", "linked", "secret.png")),
+):
+    stolen, tree, shader = material("stolen " + name)
+    texture = tree.nodes.new("ShaderNodeTexImage")
+    texture.image = bpy.data.images.load(secret, check_existing=False)
+    texture.image.filepath = path
+    tree.links.new(texture.outputs["Color"], shader.inputs["Base Color"])
+    bpy.data.objects[name].data.materials.append(stolen)
+
+library = os.path.join(outside, "library.blend")
+bpy.data.libraries.write(library, {add("Linked", at=(0, 1, 1), size=(0.3, 0.3, 0.3), material=stolen)})
+bpy.data.meshes.remove(bpy.data.meshes["Linked"])
+with bpy.data.libraries.load(library, link=True) as (_, linked):
+    linked.objects = ["Linked"]
+scene.collection.objects.link(linked.objects[0])
+
 text = bpy.data.texts.new("evil.py")
 text.write(f"open({marker!r}, 'w').close()")
 text.use_module = True
@@ -131,4 +161,6 @@ bpy.ops.object.mode_set(mode="EDIT")
 bpy.ops.wm.save_as_mainfile(filepath=work + "/out/model.blend")
 # As an agent saves it: with the textures beside it.
 image.filepath = "//textures/skin.png"
+# By its whole path, which the save before made relative: from where the copy is converted only this one is found.
+bpy.data.libraries[0].filepath = library
 bpy.ops.wm.save_mainfile()

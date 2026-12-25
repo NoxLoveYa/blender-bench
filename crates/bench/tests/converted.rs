@@ -35,12 +35,7 @@ fn a_conversion_keeps_the_model_and_leaves_the_rest_out() {
     let data = fs::metadata(&blend).unwrap();
 
     let snapshots = Snapshots::new(&root.join("copies")).unwrap();
-    let converter = Converter::new(
-        bench::blender(),
-        here.join("../../blender/convert.py"),
-        Arc::new(snapshots),
-        Pace::default(),
-    );
+    let converter = Converter::new(bench::blender(), Arc::new(snapshots), Pace::default());
     converter.allow(true);
     let key = (work.clone(), None);
     let want = Want {

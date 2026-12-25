@@ -111,20 +111,19 @@ pub fn protect(store: &Store) -> Result<()> {
         if !is_bare {
             continue;
         }
-        let protected = opened(store, &id).and_then(|(_lock, folder, experiment)| {
-            let judgement = experiment.judgement.as_ref();
-            judgement.map_or(Ok(()), |j| store_file(&folder, j))
-        });
-        if let Err(e) = protected {
-            aside!("{e}");
+        // Nothing else of the benchmark is read, and no reason is passed on: both could name a run or a version while
+        // the names are hidden.
+        let protected = locked(store, &id)
+            .and_then(|(_lock, folder)| read(&folder)?.map_or(Ok(()), |j| store_file(&folder, &j)));
+        if protected.is_err() {
+            aside!("The grades of \"{id}\" could not be protected from programs before 0.2.0.");
         }
     }
     Ok(())
 }
 
-/// A finished experiment as it is while no other process writes its judgement or removes it; that lasts as long as the
-/// files.
-fn opened(store: &Store, id: &str) -> Result<([File; 2], PathBuf, Experiment)> {
+/// The folder of a benchmark while no other process writes its judgement or removes it; that lasts as long as the files.
+fn locked(store: &Store, id: &str) -> Result<([File; 2], PathBuf)> {
     check_id(id)?;
     let folder = store.experiment_dir(id);
     if !folder.join("experiment.json").is_file() {
@@ -139,13 +138,19 @@ fn opened(store: &Store, id: &str) -> Result<([File; 2], PathBuf, Experiment)> {
         .open(&path)
         .map_err(at(&path))?;
     lock.lock().map_err(at(&path))?;
+    Ok(([hold, lock], folder))
+}
+
+/// A finished experiment, locked as `locked` does.
+fn opened(store: &Store, id: &str) -> Result<([File; 2], PathBuf, Experiment)> {
+    let (lock, folder) = locked(store, id)?;
     let experiment = store.experiment(id)?;
     if !Counts::of(&experiment).is_finished() {
         return Err(format!(
             "\"{id}\" is not finished: a ranking needs all its pictures"
         ));
     }
-    Ok(([hold, lock], folder, experiment))
+    Ok((lock, folder, experiment))
 }
 
 /// The stored one, else a new one with its letters drawn.
@@ -592,8 +597,13 @@ mod tests {
         fs::write(&file, preview).unwrap();
         let read = scratch.1.judge("e").unwrap();
         assert_eq!((read.grade("a-1"), read.changed), (Some(9), 5));
+        // Nothing else of the benchmark is read: what is damaged there does not leave the grades unprotected.
+        let outcome = scratch.0.join("experiments/e/runs/a-1/outcome.json");
+        let sound = fs::read_to_string(&outcome).unwrap();
+        fs::write(&outcome, "{").unwrap();
         scratch.1.protect_grades().unwrap();
         assert!(old_read(&scratch).is_err());
+        fs::write(&outcome, sound).unwrap();
         assert_eq!(scratch.1.judge("e").unwrap(), read);
     }
 

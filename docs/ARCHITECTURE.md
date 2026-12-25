@@ -12,7 +12,7 @@ window (native-ui-kit), `crates/cli` is `bbench`, the same for agents (`docs/AGE
 cases/<id>/case.json, prompt.md, refs/     tracked
 versions/<id>.json                         tracked
 blender/photograph.py                      checks and renders one result
-blender/convert.py                         makes a `.glb` of the `.blend` of a build at work: see "What a build does now"
+blender/convert.py                         makes a `.glb` of the `.blend` of a build at work; built into the app
 experiments/.holds/<id>.hold               against a removal: see "Removing a benchmark"
 experiments/<id>/                          not tracked
   experiment.json                          title, created, parallel, order of the runs; written last
@@ -387,10 +387,15 @@ is whose. A command runs Blender if it names the program and gives it an argumen
 script of its own counts as another command.
 
 What it renders and models is read from its work folder, once a file has not changed for 1 s, and nothing there is held
-open (`written.rs`). No link leads out of it: a file or folder is read only if its open handle says that it lies in the
-work folder (`open_within`), as a link may have taken its place since it was found. `Renders` gives its latest render.
-`Models` gives its model so far: `out/model.glb`, else the newest other `.glb`, 256 MB at most, and only a whole one, as
-long as its head says, or the one made of its `.blend` when that is newer (below). The same bytes again are no new model. A session that goes on has the same folder, so what it had
+open longer than it is read (`written.rs`). No link leads out of it: a file or folder is read only if its open handle
+says that it lies in the work folder (`open_within`), as a link may have taken its place since it was found. Sharing
+all is not enough to stay out of the build's way: an open file keeps Blender from saving over it without a backup, and
+the folders above from being renamed. So each is opened with an opportunistic lock (`lent.rs`): when the build needs it,
+Windows holds the build until the app, which looks between two pieces of 1 MB, has closed it, and that read is dropped.
+Where none is granted, it is read without one. `Renders` gives its latest render. `Models` gives its model so far:
+`out/model.glb`, else the newest other `.glb`, 256 MB at most, and only a whole one, as long as its head says, or the
+one made of its `.blend` when that is newer (below). A `.glb` that cannot be shown does not count there, nor against a
+`.blend`. The same bytes again are no new model. A session that goes on has the same folder, so what it had
 written shows again. The app copies each model into a folder of its own in the temp folder, `blender-bench-models`, under
 random names (`Snapshots`), and reads only that copy. A copy is removed when nothing shows it, all of them when the page
 is left, the graphics card is lost or the app ends, and what a crash left at a later start. These reads run on a thread of
@@ -399,22 +404,29 @@ their own, so a long log or a large file holds up nothing that the user asks for
 ### A `.glb` of the `.blend`
 
 Agents save the `.blend` long before they export a `.glb`, so the app converts it (`convert.rs`, `blender/convert.py`).
+The script is part of the program (`include_str!`) and written out for each conversion, so that the two always fit.
 
 - **Which**: `out/model.blend`, else the newest `.blend`, 256 MB at most, not changed for 10 s, and saved more than 20 s
-  after the `.glb` that shows was written, as agents save the one and export the other just after. A newer `.glb` ends
-  a conversion, and what is older than the model that shows never comes back.
+  after the `.glb` that shows was written, as agents save the one and export the other just after. A newer `.glb` that
+  can be shown ends a conversion, and what is older than the model that shows never comes back.
 - **When**: only while a page shows these models in 3D (`Source::allow_converting`); a build that is over, a page that
-  is left, another benchmark that opens, a stop and the end of the app end it at once. At most one a minute per build,
-  one Blender at a time for all windows (`blender.lock`), a build without a model first, then the one with the oldest.
+  is left, another benchmark that opens, a stop and the end of the app end it at once, also while a file is copied. At
+  most one a minute per build, one Blender at a time for all windows (`blender.lock`), a build without a model first,
+  then the one with the oldest. Builds that are alike come in an order that is drawn anew by each app, so that it says
+  nothing of the runs.
 - **The build does not notice it**: a copy is converted, in a folder of the app, by a Blender at idle priority with 2
   threads, no window, no graphics card and at most 4 GB, in a job object. A conversion that fails, gives nothing or
   takes 3 minutes is not tried again until the file changes, and nothing tells of it.
 - **A `.blend` is not trusted**: `--factory-startup --disable-autoexec --offline-mode`, so none of its scripts runs.
-  Textures that lie in the work folder are copied first; the files of the build are only ever read, and shared.
+  Textures that lie in the work folder are copied first, 256 MB of one and 512 MB of all at most; the files of the
+  build are only ever read, and shared. Every other texture loses its path before anything is evaluated, so that nothing
+  opens it: one outside the work folder, also through a link (the open handle tells), or a share or a device (the path
+  tells). What is linked from other `.blend` files is removed. Blender itself reads linked libraries while it opens the
+  file, and this is no sandbox: what else a `.blend` makes Blender read, as a font or a cache, is not looked at.
 - **What is in it**: what a render shows, as plain meshes. Left out: cameras, lights, hidden and not rendered objects,
   reference pictures, and a floor or backdrop (a flat or so named part many times wider than the rest). Nothing is
-  baked: a material made of nodes shows a texture, its vertex colours or a plain colour of its own. Linked libraries
-  and hair curves are not in it.
+  baked: a material made of nodes shows a texture, its vertex colours or a plain colour of its own. What is linked
+  from other files and hair curves are not in it.
 
 ## Pictures
 
@@ -613,7 +625,8 @@ only reads (`notes`).
 - `labels` is the list of the letters. In a file with grades it is at `letters`, and `labels` is a text that says to
   open it with 0.2.0: 0.1.0 and 0.1.1 drop what they do not know when they write, but cannot read a text there, so they
   show the benchmark as damaged and write nothing. A file with grades and a list at `labels` is read too (a preview of
-  0.2.0 wrote it); the window writes such files anew when it first looks at the store (`Store::protect_grades`).
+  0.2.0 wrote it); the window writes such files anew when it first looks at the store (`Store::protect_grades`), which
+  reads nothing else of the benchmark and names no run or version when it cannot.
 - `grades` holds the owner's grade of each graded result: `run` and `grade`, a whole number from 1 to 10 (`GRADES`), in
   the order of the letters. A save refuses another number, a run without a letter and a run named twice. A grade can
   be changed or taken back until the ranking is submitted.

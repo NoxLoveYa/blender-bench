@@ -271,10 +271,9 @@ impl Source for Disk {
     fn allow_converting(&self, allowed: bool) {
         if allowed {
             self.converter.get_or_init(|| {
-                let script = self.store().ok()?.root().join("blender/convert.py");
                 let snapshots = self.snapshots()?.clone();
                 let blender = bench::blender();
-                Some(Converter::new(blender, script, snapshots, Pace::default()))
+                Some(Converter::new(blender, snapshots, Pace::default()))
             });
         }
         if let Some(converter) = self.converter() {
