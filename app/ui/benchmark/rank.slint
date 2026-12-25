@@ -128,8 +128,20 @@ component GradeKeys inherits Rectangle {
     accessible-role: radio-group;
     accessible-label: "Grade of result " + root.tile.letter;
 
+    // Has the focus after a click on a grade: the keys go on from here, and Tab goes to the grades.
+    rest := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+    }
+
     for n in 10: Control {
         property <bool> chosen: root.tile.grade == n + 1;
+        // Left on the button, the focus would show its ring at the next arrow, by then on another result: it would look
+        // like a grade of that one.
+        property <bool> by-pointer: self.has-focus && !FocusMode.keyboard;
+        changed by-pointer => {
+            if (self.by-pointer) { rest.focus(); }
+        }
 
         x: n * (root.cell + root.gap);
         width: root.cell;
