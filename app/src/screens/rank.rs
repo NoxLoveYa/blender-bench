@@ -1021,8 +1021,8 @@ pub fn of_run(experiment: &Experiment, run: &Run) -> OfRun {
     }
 }
 
-/// How the other screens tell of one that is still blind.
-pub fn draw_hidden(app: &App, experiment: &Experiment, running: bool) {
+/// How the other screens tell of one that is still blind and does not run. While it runs, `live` does.
+pub fn draw_hidden(app: &App, experiment: &Experiment) {
     let window = app.window();
     let benchmark = window.global::<Benchmark>();
     let hidden = experiment.hides_names();
@@ -1032,13 +1032,8 @@ pub fn draw_hidden(app: &App, experiment: &Experiment, running: bool) {
     benchmark.set_own(if hidden { "" } else { way(experiment) }.into());
     benchmark.set_hidden_share(counts.share());
     benchmark.set_hidden_count(words::progress(counts).into());
-    let now = match counts.building {
-        n if running && n > 0 => format!("{n} building"),
-        _ => String::new(),
-    };
-    benchmark.set_hidden_now(now.into());
     if hidden {
-        let (title, text) = words::hidden(experiment, running);
+        let (title, text) = words::hidden(experiment);
         benchmark.set_hidden_title(title.into());
         benchmark.set_hidden_text(text.into());
     }

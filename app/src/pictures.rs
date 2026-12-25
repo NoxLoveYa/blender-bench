@@ -36,41 +36,75 @@ pub struct Shown {
     pub ground: Color,
 }
 
+impl From<Loaded> for Shown {
+    fn from(loaded: Loaded) -> Self {
+        Self {
+            image: Image::from_rgba8(loaded.pixels),
+            ground: loaded.ground,
+        }
+    }
+}
+
 /// `None` for a picture that is not there or cannot be read.
 pub fn load(source: &dyn Source, want: &Want) -> Option<Loaded> {
     let picture = source
         .picture(&want.path, want.width.min(want.height))
         .ok()?;
+    let picture = scaled(picture, want.width, want.height, 1.0)?;
+    if !want.padded {
+        return Some(loaded(&picture));
+    }
+    let corner = *picture.get_pixel(0, 0);
+    let mut whole = RgbaImage::from_pixel(want.width, want.height, corner);
+    let middle = |all: u32, part: u32| i64::from(all.saturating_sub(part) / 2);
+    let at = (
+        middle(want.width, picture.width()),
+        middle(want.height, picture.height()),
+    );
+    imageops::overlay(&mut whole, &picture, at.0, at.1);
+    Some(loaded(&whole))
+}
+
+/// Behind a render without a ground: that of the real pictures.
+const GREY: u8 = 124;
+
+/// The whole picture as large as it fits, a small one too, with a ground. `None` for an empty one.
+pub fn fitted(mut picture: RgbaImage, width: u32, height: u32) -> Option<Loaded> {
+    for pixel in picture.pixels_mut().filter(|p| p.0[3] < 255) {
+        let [colour @ .., alpha] = pixel.0.map(u32::from);
+        let [r, g, b] = colour.map(|c| ((c * alpha + u32::from(GREY) * (255 - alpha)) / 255) as u8);
+        pixel.0 = [r, g, b, 255];
+    }
+    Some(loaded(&scaled(picture, width, height, f32::INFINITY)?))
+}
+
+/// At most `most` times its size.
+fn scaled(picture: RgbaImage, to_width: u32, to_height: u32, most: f32) -> Option<RgbaImage> {
     let (width, height) = picture.dimensions();
     if width == 0 || height == 0 {
         return None;
     }
-    let scale = (want.width as f32 / width as f32).min(want.height as f32 / height as f32);
-    let picture = if scale < 1.0 {
-        let to = |side: u32| ((side as f32 * scale).round() as u32).max(1);
-        imageops::resize(&picture, to(width), to(height), FilterType::Triangle)
-    } else {
-        picture
-    };
-    let corner = *picture.get_pixel(0, 0);
-    let picture = if want.padded {
-        let mut whole = RgbaImage::from_pixel(want.width, want.height, corner);
-        let middle = |all: u32, part: u32| i64::from(all.saturating_sub(part) / 2);
-        let at = (
-            middle(want.width, picture.width()),
-            middle(want.height, picture.height()),
-        );
-        imageops::overlay(&mut whole, &picture, at.0, at.1);
-        whole
-    } else {
-        picture
-    };
-    let [r, g, b, a] = corner.0;
+    let scale = (to_width as f32 / width as f32).min(to_height as f32 / height as f32);
+    let scale = scale.min(most);
+    if scale == 1.0 {
+        return Some(picture);
+    }
+    let to = |side: u32| ((side as f32 * scale).round() as u32).max(1);
+    Some(imageops::resize(
+        &picture,
+        to(width),
+        to(height),
+        FilterType::Triangle,
+    ))
+}
+
+fn loaded(picture: &RgbaImage) -> Loaded {
+    let [r, g, b, a] = picture.get_pixel(0, 0).0;
     let (width, height) = picture.dimensions();
-    Some(Loaded {
+    Loaded {
         pixels: SharedPixelBuffer::clone_from_slice(picture.as_raw(), width, height),
         ground: Color::from_argb_u8(a, r, g, b),
-    })
+    }
 }
 
 struct Kept {
@@ -104,10 +138,7 @@ impl Cache {
     pub fn put(&mut self, want: Want, loaded: Option<Loaded>) {
         self.uses += 1;
         let bytes = loaded.as_ref().map_or(0, |l| l.pixels.as_bytes().len());
-        let shown = loaded.map(|l| Shown {
-            image: Image::from_rgba8(l.pixels),
-            ground: l.ground,
-        });
+        let shown = loaded.map(Shown::from);
         self.bytes += bytes;
         if let Some(old) = self.kept.insert(
             want,

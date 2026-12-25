@@ -1,12 +1,14 @@
 //! A store on disk for the tests, in which nothing is ever built or reviewed.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use bench::{
-    Case, Experiment, Judgement, NewExperiment, Result, Reviewer, Run, SkillCommit, Version,
+    Activity, Case, Experiment, Judgement, NewExperiment, Result, Reviewer, Run, SkillCommit,
+    Version,
 };
 use blender_bench::source::{Disk, Source};
 use image::RgbaImage;
@@ -26,6 +28,10 @@ pub struct Bench {
     pub left_out: Mutex<Vec<(String, String)>>,
     /// The experiments that were read.
     pub read: Mutex<Vec<String>>,
+    /// The benchmarks whose agents were looked at.
+    pub looked: Mutex<Vec<String>>,
+    /// What a build at work rendered since the last look, by its run.
+    pub renders: Mutex<HashMap<String, RgbaImage>>,
     /// Why nothing can be saved, started, stopped or given up now; "" when it can.
     pub refuses: Mutex<&'static str>,
 }
@@ -43,6 +49,8 @@ impl Bench {
             built_again: Mutex::default(),
             left_out: Mutex::default(),
             read: Mutex::default(),
+            looked: Mutex::default(),
+            renders: Mutex::default(),
             refuses: Mutex::default(),
         })
     }
@@ -221,6 +229,13 @@ impl Source for Bench {
     }
     fn is_running(&self, id: &str) -> bool {
         self.running.lock().unwrap().iter().any(|r| r == id)
+    }
+    fn activity(&self, experiment: &Experiment) -> HashMap<String, Activity> {
+        self.looked.lock().unwrap().push(experiment.id.clone());
+        self.disk.activity(experiment)
+    }
+    fn render(&self, run: &Run, _anew: bool, _side: u32) -> Option<RgbaImage> {
+        self.renders.lock().unwrap().remove(&run.id)
     }
     fn limit(&self) -> u32 {
         bench::DEFAULT_LIMIT

@@ -3,6 +3,7 @@ import { Benchmark, Nav, Screen } from "../state.slint";
 import { BenchmarkHead } from "head.slint";
 
 // In place of what would tell who made a result, until the user has ranked: how far it is, and the way to the ranking.
+// While the benchmark runs, `LiveScreen` stands here.
 export component HiddenScreen inherits PageScreen {
     entered => { head.focus-back(); }
 
@@ -41,7 +42,6 @@ export component HiddenScreen inherits PageScreen {
                     Progress {
                         value: Benchmark.hidden-share;
                         label: Benchmark.hidden-count;
-                        text: Benchmark.hidden-now;
                     }
                 }
 

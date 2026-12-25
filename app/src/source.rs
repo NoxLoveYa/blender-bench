@@ -3,11 +3,13 @@
 mod demo;
 mod store;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use bench::{
-    Case, Experiment, Judgement, NewExperiment, Result, Reviewer, Run, SkillCommit, Version,
+    Activity, Case, Experiment, Judgement, NewExperiment, Result, Reviewer, Run, SkillCommit,
+    Version,
 };
 use image::RgbaImage;
 
@@ -59,6 +61,12 @@ pub trait Source: Send + Sync {
     fn stop(&self, id: &str) -> Result<()>;
     /// Quick.
     fn is_running(&self, id: &str) -> bool;
+    /// What each build at work of this benchmark does now, by the id of its run. A window that shows it asks once a
+    /// second.
+    fn activity(&self, experiment: &Experiment) -> HashMap<String, Activity>;
+    /// The latest render that this build at work made for itself, only when it is another than at the last call; with
+    /// `anew` in any case. Right after an `activity` that had the build. `side` as in `picture`.
+    fn render(&self, run: &Run, anew: bool, side: u32) -> Option<RgbaImage>;
     /// How many jobs may run at once on this PC.
     fn limit(&self) -> u32;
     /// `side` is how large it will be shown, for a source that draws it.

@@ -191,15 +191,50 @@ export global Benchmark {
     in property <string> hidden-title;
     in property <string> hidden-text;
     in property <float> hidden-share;
-    // "7 of 9 done", "2 building"
+    // "7 of 9 done"
     in property <string> hidden-count;
-    in property <string> hidden-now;
     // The way to the user's own ranking, once nothing is hidden: "Rank yourself".
     in property <string> own;
     callback stopped();
     callback continued();
     callback again-asked();
     callback leave-asked();
+}
+
+// A place for an agent on the page of a blind benchmark. Nothing in it may tell which run or version it is.
+export struct LiveAgent {
+    // "Agent 2": the number of the place.
+    name: string,
+    // Said where it has no render.
+    empty: string,
+    // "Running Blender"; "" until it is known.
+    now: string,
+    // "No sign for 4 min"; "" while it is short.
+    silence: string,
+    // "4 min 22 s", "of 10 min"; "" while nobody is in the place.
+    time: string,
+    limit: string,
+    // Two layers, the second over the first: the latest render is in the second when it is `turned`, and the one before
+    // in the other, so that one fades into the other.
+    first: image,
+    second: image,
+    turned: bool,
+}
+
+// A blind benchmark while it runs. It names no version.
+export global Live {
+    in property <[LiveAgent]> agents;
+    // What goes on while no agent is at work.
+    in property <string> pause;
+    in property <string> pause-text;
+    in property <float> share;
+    // "7 of 18 builds finished", "2 building, 9 waiting, 1 failed"
+    in property <string> finished;
+    in property <string> left;
+    in property <string> note;
+    in-out property <length> at;
+    // The place of a render, in pixels of the screen. All are of one size.
+    callback sized(int, int);
 }
 
 export struct RunItem {

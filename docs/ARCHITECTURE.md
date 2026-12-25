@@ -104,6 +104,24 @@ new review". A run that was cut and may still go on has the same two only in its
 (`bench::may_give_up`, read when these open or the benchmark changed). A start takes the time of the click that asked for
 it, so that a stop after the click wins.
 
+While a blind benchmark runs, `LiveScreen` (`app/src/screens/live.rs`) stands where its results would be: for each agent
+at work the latest render of its model, what it does now and its time so far, and under them how far the whole benchmark
+is. The window asks `Source::activity` and `Source::render` for it once a second, one look at a time, off the UI thread,
+and only while it is visible and that page or Runs is open. `Disk` keeps a `bench::Follower` and a `bench::Renders` for
+each build at work, which only read, so the agent notices nothing. A render is decoded and scaled there too, and the
+window holds it only in the size of its place. Nothing on the page moves but the short fade to a new render, as builds
+are timed on the same PC. When the benchmark does not run, `HiddenScreen` stands there.
+
+This page shows what the agents render, and the owner ranks these models later, so nothing on it may tell whose one is.
+It never names a version, model, effort, build, run, file or path, shows no word of an agent, and tells no triangles,
+size or cost, nor the time of a build that ended. Reading, writing and other commands are all "Working on files", as how
+often a model does which could tell it (`words::blind_step`; Runs of a benchmark with names has the finer words).
+
+"Agent 2" is a place on the page, not a run. A build that starts gets any free place, drawn by chance so that it does not
+follow the order of the runs, and keeps it until it ends; then its render leaves with it. Places are only in the memory of
+the window (`live::Places`). They are kept by run and start, so a look that comes back after its build ended is dropped,
+also when the same run is built again. A place no build is left for closes, and the others keep their numbers.
+
 What the engine says of an error can name a run or a version. While the names of a benchmark are hidden, or it does not
 read, the window tells its own words instead (`App::told`), and `stderr` has the rest. The list does not say of which
 build a damaged file is either.
@@ -389,7 +407,8 @@ only reads (`notes`).
   builds seen are not those of the first versions. A round still has every version once and is begun before the next.
   `Experiment.runs` is in that order; `bbench` lists runs round by round with the versions in their own order.
 - The screen is `app/src/screens/rank.rs` (`--screen rank`). While names are hidden, every screen that would tell
-  them reads `Data::revealed`, which is empty then, and `HiddenScreen` stands in its place.
+  them reads `Data::revealed`, which is empty then. In its place stands `LiveScreen` while the benchmark runs, which
+  shows the agents without names ("Windows"), else `HiddenScreen`.
 - Notes save themselves 0.8 s after the last key and when the screen is left (`rank/keep.rs`). When another window
   saved first, `rank/merge.rs` joins both; a text that both changed waits for the owner's choice, and nothing is
   written over before. While the order waits for that choice, or is not the one the owner said yes to, it cannot be

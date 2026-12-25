@@ -1,36 +1,46 @@
 //! The real thing: the store of `bench` on disk.
 
+use std::collections::HashMap;
 use std::fs::{self, Metadata};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 use bench::{
-    Case, Experiment, Judgement, NewExperiment, Result, Reviewer, Run, SkillCommit, Store, Version,
+    Activity, Case, Experiment, Follower, Judgement, NewExperiment, Renders, Result, Reviewer, Run,
+    SkillCommit, State, Store, Version,
 };
-use image::{ImageReader, RgbaImage};
+use image::{ImageFormat, ImageReader, RgbaImage};
 
 use super::Source;
 
 /// How many commits the picker of a version offers.
 const COMMITS: usize = 40;
 
+/// A folder and a start: a run that is built again is another one.
+type Build = (PathBuf, Option<u64>);
+
 pub struct Disk {
     /// Why there is none, else.
     store: Result<Store>,
+    /// Of the builds at work that were asked for last.
+    followers: Mutex<HashMap<Build, (Follower, Renders)>>,
 }
 
 impl Disk {
     pub fn open() -> Self {
         Self {
             store: Store::find(),
+            followers: Mutex::default(),
         }
     }
 
     pub fn at(root: &Path) -> Self {
         Self {
             store: Store::open(root),
+            followers: Mutex::default(),
         }
     }
 
@@ -163,6 +173,39 @@ impl Source for Disk {
 
     fn is_running(&self, id: &str) -> bool {
         self.store().is_ok_and(|store| store.is_running(id))
+    }
+
+    fn activity(&self, experiment: &Experiment) -> HashMap<String, Activity> {
+        let mut followers = self.followers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut before = std::mem::take(&mut *followers);
+        let runs = experiment.runs.iter();
+        let at_work = runs.filter(|r| r.outcome.state == State::Building);
+        let look = |run: &Run| {
+            let key = (run.dir.clone(), run.outcome.started);
+            let (mut follower, renders) = before.remove(&key).unwrap_or_else(|| {
+                let mut versions = experiment.versions.iter();
+                let version = versions.find(|v| v.id == run.version);
+                let follower = Follower::new(run, version.map_or("", |v| &v.model));
+                (follower, Renders::new(run))
+            });
+            let activity = follower.look();
+            followers.insert(key, (follower, renders));
+            (run.id.clone(), activity)
+        };
+        at_work.map(look).collect()
+    }
+
+    fn render(&self, run: &Run, anew: bool, _side: u32) -> Option<RgbaImage> {
+        let bytes = {
+            let mut followers = self.followers.lock().unwrap_or_else(|e| e.into_inner());
+            let (_, renders) = followers.get_mut(&(run.dir.clone(), run.outcome.started))?;
+            if anew {
+                *renders = Renders::new(run);
+            }
+            renders.look()?
+        };
+        let picture = image::load_from_memory_with_format(&bytes, ImageFormat::Png);
+        Some(picture.ok()?.into_rgba8())
     }
 
     fn limit(&self) -> u32 {

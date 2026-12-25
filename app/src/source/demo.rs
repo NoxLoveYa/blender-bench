@@ -3,20 +3,21 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use bench::figures::Counts;
 use bench::{
-    Case, Checks, Experiment, Judgement, MOST_SESSIONS, NewExperiment, Outcome, Result, Review,
-    ReviewState, Reviewer, Run, SkillCommit, Skills, State, Version, View,
+    Activity, Case, Checks, Experiment, Judgement, MOST_SESSIONS, NewExperiment, Outcome, Result,
+    Review, ReviewState, Reviewer, Run, SkillCommit, Skills, State, Step, Version, View,
 };
-use image::RgbaImage;
+use image::{RgbaImage, imageops};
 
 use super::Source;
 use crate::art::{self, Look, Thing};
 
 mod judgements;
 mod reviews;
+mod work;
 
 /// The grey behind the real pictures, and the paper of a reference.
 const GREY: [f32; 3] = [0.486; 3];
@@ -39,6 +40,10 @@ struct Data {
     stopped: HashMap<String, SystemTime>,
     changes: u64,
     now: u64,
+    /// The work of the agents goes on from here.
+    opened: Instant,
+    /// How many renders of a build at work were there at the last look, by its folder.
+    rendered: HashMap<PathBuf, usize>,
 }
 
 fn view(name: &str, yaw: f32, pitch: f32, has_reference: bool) -> View {
@@ -622,6 +627,8 @@ impl Demo {
                 stopped: HashMap::new(),
                 changes: 0,
                 now,
+                opened: Instant::now(),
+                rendered: HashMap::new(),
             }),
         }
     }
@@ -632,6 +639,19 @@ impl Demo {
         demo.state().experiments.clear();
         demo.state().damaged.clear();
         demo.state().running.clear();
+        demo
+    }
+
+    /// Only blind ones that run, in every stage: "one", "usual" with two, "four", "many",
+    /// "first", "pictures" and "review".
+    pub fn blind_at_work(now: u64) -> Self {
+        let demo = Self::new(now);
+        let mut state = demo.state();
+        let stages = work::stages(now, &state.cases[0], &state.versions);
+        state.running = stages.iter().map(|e| e.id.clone()).collect();
+        state.experiments = stages;
+        state.damaged.clear();
+        drop(state);
         demo
     }
 
@@ -989,6 +1009,30 @@ impl Source for Demo {
         self.state().running.iter().any(|r| r == id)
     }
 
+    fn activity(&self, experiment: &Experiment) -> HashMap<String, Activity> {
+        let state = self.state();
+        let now = state.now + state.opened.elapsed().as_secs();
+        let runs = experiment.runs.iter();
+        let at_work = runs.filter(|r| r.outcome.state == State::Building);
+        let look = |run: &Run| {
+            let started = run.outcome.started.unwrap_or(now);
+            let activity = work::of(&run.id, started, now.saturating_sub(started));
+            (run.id.clone(), activity)
+        };
+        at_work.map(look).collect()
+    }
+
+    fn render(&self, run: &Run, anew: bool, side: u32) -> Option<RgbaImage> {
+        let mut state = self.state();
+        let now = state.now + state.opened.elapsed().as_secs();
+        let started = run.outcome.started.unwrap_or(now);
+        let steps = work::of(&run.id, started, now.saturating_sub(started)).steps;
+        let count = steps.iter().filter(|s| **s == Step::Blender).count();
+        let before = state.rendered.insert(run.dir.clone(), count);
+        drop(state);
+        (count > 0 && (anew || before != Some(count))).then(|| draw_work(run, count, side))
+    }
+
     fn picture(&self, path: &Path, side: u32) -> Result<RgbaImage> {
         draw(path, side).ok_or_else(|| format!("{} is not a picture of the demo.", path.display()))
     }
@@ -996,6 +1040,42 @@ impl Source for Demo {
     fn open_folder(&self, _folder: &Path) -> Result<()> {
         Err("The demo has no folders.".into())
     }
+}
+
+/// What a build at work made of itself so far: every agent has its own angle, ground and shape of picture.
+fn draw_work(run: &Run, count: usize, side: u32) -> RgbaImage {
+    let is_stool = run
+        .dir
+        .iter()
+        .any(|p| p.to_string_lossy().contains("stool"));
+    let thing = if is_stool { Thing::Stool } else { Thing::Crate };
+    let done = look(&run.id);
+    let look = Look {
+        // It begins with a plain block.
+        boards: done.boards.min(count as u32 + 1),
+        braces: done.braces.min(count as u32 / 4),
+        metal: done.metal && count > 5,
+        ..done
+    };
+    let seed = run.id.bytes().map(usize::from).sum::<usize>();
+    let (wide, tall, ground) = [
+        (16, 9, [0.09, 0.09, 0.1]),
+        (1, 1, GREY),
+        (3, 4, [0.95, 0.95, 0.94]),
+        (4, 3, [0.24, 0.25, 0.28]),
+    ][seed % 4];
+    let yaw = 25.0 + (seed % 5) as f32 * 14.0 + (count % 3) as f32 * 40.0;
+    let picture = art::draw(thing, look, yaw, 20.0, side, ground);
+    let short = wide.min(tall);
+    let (width, height) = (
+        picture.width() * wide / short,
+        picture.height() * tall / short,
+    );
+    let mut whole = RgbaImage::from_pixel(width, height, *picture.get_pixel(0, 0));
+    let at = |all: u32, part: u32| i64::from((all - part) / 2);
+    let at = (at(width, picture.width()), at(height, picture.height()));
+    imageops::overlay(&mut whole, &picture, at.0, at.1);
+    whole
 }
 
 fn draw(path: &Path, side: u32) -> Option<RgbaImage> {

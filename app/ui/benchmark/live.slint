@@ -1,0 +1,305 @@
+import { Button, ButtonKind, Curve, H2, Label, PageBody, PageScreen, Progress, Soft, Tokens, Words } from "@nuk/nuk.slint";
+import { Benchmark, Live, LiveAgent, Nav, Screen } from "../state.slint";
+import { BenchmarkHead } from "head.slint";
+
+global Sizes {
+    // Between two agents, and between the agents and what is under them.
+    out property <length> gap: Tokens.gap-large;
+    // How far the whole benchmark is.
+    out property <length> whole: Tokens.narrow ? 88px : 44px;
+    // Round a render on its field.
+    out property <length> inset: 10px;
+    // Lower than this a render says little: then the page scrolls.
+    out property <length> lowest: 190px;
+    // All that is free under the head. The two paddings are those of `PageBody`.
+    out property <length> free: Tokens.window-height - Tokens.notices-height - Tokens.bar - Tokens.head-page - 5px - 32px;
+}
+
+// One render, always whole, with the field beside it. Nothing lies under the picture: the renderer fades each item for
+// itself, and a field there would show in the middle of a fade.
+component Layer inherits Rectangle {
+    in property <image> picture;
+
+    property <float> scale: min(root.width / 1px / max(1, root.picture.width), root.height / 1px / max(1, root.picture.height));
+    // What is free on each side of it. The picture lies over the last pixel, so that there is no seam.
+    property <length> beside: max(0px, (root.width - root.picture.width * root.scale * 1px) / 2);
+    property <length> above: max(0px, (root.height - root.picture.height * root.scale * 1px) / 2);
+
+    for end in root.picture.width > 0 ? [0, 1] : []: Rectangle {
+        property <bool> is-wide: root.above > root.beside;
+        x: end * (root.width - self.width);
+        y: end * (root.height - self.height);
+        width: self.is-wide ? root.width : root.beside == 0px ? 0px : root.beside + 1px;
+        height: self.is-wide ? root.above + 1px : root.height;
+        background: Tokens.sheet;
+    }
+
+    if root.picture.width > 0: Image {
+        width: 100%;
+        height: 100%;
+        source: root.picture;
+        image-fit: contain;
+    }
+}
+
+// The latest render of an agent. A new one fades in over the one before; nothing moves.
+component Viewport inherits Rectangle {
+    in property <LiveAgent> it;
+    // It tells its size in pixels of the screen, now and when it changes.
+    in property <bool> tells;
+
+    property <int> px-width: floor((root.width - 2 * Sizes.inset) / 1phx + 0.5);
+    property <int> px-height: floor((root.height - 2 * Sizes.inset) / 1phx + 0.5);
+    function tell() {
+        if (root.tells && root.px-width > 0 && root.px-height > 0) { Live.sized(root.px-width, root.px-height); }
+    }
+    init => { root.tell(); }
+    changed px-width => { root.tell(); }
+    changed px-height => { root.tell(); }
+    changed tells => { root.tell(); }
+
+    border-radius: Tokens.radius-sheet;
+    background: Tokens.sheet;
+
+    Layer {
+        x: Sizes.inset;
+        y: Sizes.inset;
+        width: root.width - 2 * Sizes.inset;
+        height: root.height - 2 * Sizes.inset;
+        picture: root.it.first;
+    }
+
+    if root.it.first.width == 0: Soft {
+        width: parent.width - 32px;
+        height: 100%;
+        horizontal-alignment: center;
+        text: root.it.empty;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
+    Layer {
+        x: Sizes.inset;
+        y: Sizes.inset;
+        width: root.width - 2 * Sizes.inset;
+        height: root.height - 2 * Sizes.inset;
+        picture: root.it.second;
+        opacity: root.it.turned ? 1 : 0;
+        animate opacity { duration: Tokens.dur-slow; easing: Curve.ease-out; }
+    }
+}
+
+component Agent inherits Rectangle {
+    in property <LiveAgent> it;
+    in property <int> index;
+    // The words are on two lines.
+    in property <bool> tight;
+    in property <length> words;
+
+    accessible-role: list-item;
+    accessible-item-index: root.index;
+    accessible-label: root.it.name + ". " + (root.it.now != "" ? root.it.now + ". " : "")
+        + (root.it.silence != "" ? root.it.silence + ". " : "")
+        + (root.it.time != "" ? root.it.time + " " + root.it.limit + ". " : "")
+        + (root.it.first.width > 0 || root.it.second.width > 0 ? "Its latest render shows." : root.it.empty + ".");
+
+    Viewport {
+        y: 0px;
+        height: root.height - root.words;
+        it: root.it;
+        tells: root.index == 0;
+    }
+
+    VerticalLayout {
+        y: root.height - root.words;
+        height: root.words;
+        padding-top: 8px;
+        padding-left: 4px;
+        padding-right: 4px;
+
+        HorizontalLayout {
+            height: 22px;
+            spacing: 10px;
+
+            Words {
+                horizontal-stretch: 0;
+                text: root.it.name;
+                font-weight: Tokens.weight-title;
+                accessible-role: none;
+            }
+
+            Soft {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.tight ? "" : root.it.now + (root.it.silence != "" ? ". " + root.it.silence : "");
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: 5px;
+
+                Words {
+                    text: root.it.time;
+                    accessible-role: none;
+                }
+
+                Soft {
+                    text: root.it.limit;
+                    accessible-role: none;
+                }
+            }
+        }
+
+        if root.tight: Soft {
+            height: 20px;
+            min-width: 0px;
+            text: root.it.now + (root.it.silence != "" ? ". " + root.it.silence : "");
+            font-size: Tokens.text-small;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
+
+// All agents at work, as large as the window allows.
+component Agents inherits Rectangle {
+    property <int> count: Live.agents.length;
+    property <int> columns: root.count < 2 ? 1 : root.count <= 4 || Tokens.narrow ? 2 : root.count <= 6 ? 3 : 4;
+    property <int> rows: ceil(root.count / root.columns);
+    property <length> wide: (root.width - (root.columns - 1) * Sizes.gap) / root.columns;
+    property <bool> tight: root.wide < 480px;
+    property <length> words: root.tight ? 50px : 30px;
+    // Between two rows: the words are above it already.
+    property <length> between: 16px;
+    property <length> free: Sizes.free - Sizes.gap - Sizes.whole;
+    property <length> fits: (root.free - (root.rows - 1) * root.between) / root.rows - root.words;
+    property <length> high: root.fits >= Sizes.lowest ? root.fits : max(Sizes.lowest, min(root.wide * 0.72, root.free - root.words));
+
+    accessible-role: list;
+    accessible-label: "Agents at work";
+    accessible-item-count: root.count;
+    height: root.rows * (root.high + root.words + root.between) - root.between;
+
+    for agent[i] in Live.agents: Agent {
+        x: mod(i, root.columns) * (root.wide + Sizes.gap);
+        y: floor(i / root.columns) * (root.high + root.words + root.between);
+        width: root.wide;
+        height: root.high + root.words;
+        it: agent;
+        index: i;
+        tight: root.tight;
+        words: root.words;
+    }
+}
+
+// While no build is at work: what goes on instead.
+component Pause inherits Rectangle {
+    border-radius: Tokens.radius-sheet;
+    background: Tokens.sheet;
+
+    HorizontalLayout {
+        padding: 28px;
+        spacing: 32px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+
+            H2 {
+                text: Live.pause;
+                wrap: word-wrap;
+                accessible-live-region: AccessibleLiveness.polite;
+            }
+
+            Soft {
+                text: Live.pause-text;
+                wrap: word-wrap;
+            }
+        }
+
+        if Benchmark.rankable: VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+
+            Button {
+                text: "Rank the results";
+                kind: ButtonKind.main;
+                clicked => { Nav.go(Screen.rank); }
+            }
+        }
+    }
+}
+
+// How far the whole benchmark is, and what comes at its end. On the columns of two agents.
+component Whole inherits Rectangle {
+    property <length> half: (root.width - Sizes.gap) / 2;
+    property <bool> stacked: Tokens.narrow;
+
+    height: Sizes.whole;
+
+    Progress {
+        x: 4px;
+        y: 0px;
+        width: (root.stacked || Benchmark.rankable ? root.width : root.half) - 8px;
+        height: 38px;
+        value: Live.share;
+        label: Live.finished;
+        text: Live.left;
+    }
+
+    if !Benchmark.rankable: Soft {
+        x: root.stacked ? 4px : root.half + Sizes.gap + 4px;
+        y: root.stacked ? 46px : 0px;
+        width: (root.stacked ? root.width : root.half) - 8px;
+        height: 42px;
+        vertical-alignment: top;
+        text: Live.note;
+        font-size: Tokens.text-small;
+        wrap: word-wrap;
+    }
+}
+
+// In place of what would tell who made a result, while the benchmark runs: the latest render of each agent at work, what
+// it does now, and how far it all is. It names no version, run or file and tells no number of a result.
+export component LiveScreen inherits PageScreen {
+    entered => { head.focus-back(); }
+
+    // The page has nothing to choose, so the keys scroll it.
+    function scroll(by: length) {
+        body.content-y = min(0px, max(body.visible-height - body.content-height, body.content-y - by));
+    }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.alt) { return reject; }
+            if (event.text == Key.DownArrow) { root.scroll(60px); return accept; }
+            if (event.text == Key.UpArrow) { root.scroll(-60px); return accept; }
+            if (event.text == Key.PageDown) { root.scroll(body.visible-height - 60px); return accept; }
+            if (event.text == Key.PageUp) { root.scroll(60px - body.visible-height); return accept; }
+            if (event.text == Key.End) { root.scroll(body.content-height); return accept; }
+            if (event.text == Key.Home) { root.scroll(-body.content-height); return accept; }
+            return reject;
+        }
+
+        VerticalLayout {
+            head := BenchmarkHead { page: true; }
+
+            body := PageBody {
+                content-y <=> Live.at;
+
+                if Live.agents.length > 0: Agents { }
+
+                if Live.agents.length == 0 && Live.pause != "": Pause { }
+
+                Rectangle { height: Sizes.gap; }
+
+                Whole { }
+            }
+        }
+    }
+}

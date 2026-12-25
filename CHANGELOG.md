@@ -8,6 +8,9 @@
 - Every build is told how to run Blender: small checks in EEVEE, Cycles and baking on the graphics card. Times of new
   benchmarks do not compare exactly with older ones.
 - Settings has a "Skills repo" folder; `bbench` uses the same one.
+- A blind benchmark shows live the latest render of each agent at work, what the agent does now and its time. The agents
+  are only "Agent 1", "Agent 2": which version each one is stays hidden until you have ranked the results. In Runs, a
+  build at work says what it does now and shows its latest render.
 - In a new version, "Skills" is now called "Skills and agent": the agent prompt was always copied along with the skills.
 
 ## 0.1.0 - 2026-12-25
