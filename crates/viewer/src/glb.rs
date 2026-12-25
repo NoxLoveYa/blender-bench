@@ -358,14 +358,15 @@ impl<'a> Glb<'a> {
 
     fn check(&self) -> Result<()> {
         let json = &self.json;
-        let mut uris = json.buffers.iter().map(|b| &b.uri);
-        let mut pictures = json.images.iter().map(|i| &i.uri);
-        if uris.any(Option::is_some) || pictures.any(Option::is_some) {
-            return Err(Error::new(Problem::External, "a buffer or image has a uri"));
+        // A picture in another file is only left out (`image`).
+        if json.buffers.iter().any(|b| b.uri.is_some()) {
+            return Err(Error::new(Problem::External, "a buffer has a uri"));
         }
         for name in &json.extensions_required {
             // A material extension that is not known leaves a plainer look, but the right model.
-            let look = name.starts_with("KHR_materials_") && !name.ends_with("SpecularGlossiness");
+            // A texture of a format that is not known is left out.
+            let look = name.starts_with("KHR_materials_") && !name.ends_with("SpecularGlossiness")
+                || name == "KHR_texture_basisu";
             if !look && !KNOWN.contains(&name.as_str()) {
                 return Err(Error::new(Problem::Unsupported, format!("it needs {name}")));
             }
@@ -386,6 +387,10 @@ impl<'a> Glb<'a> {
     /// The bytes of a picture as they are in the file.
     pub fn image(&self, index: usize) -> Result<&'a [u8]> {
         let image = get(&self.json.images, index, "image")?;
+        // No other file is ever opened.
+        if image.uri.is_some() {
+            return Err(Error::new(Problem::External, "a picture has a uri"));
+        }
         let view = image
             .buffer_view
             .ok_or_else(|| broken("an image without data"))?;

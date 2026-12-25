@@ -1,6 +1,7 @@
 //! The page of a blind benchmark while it runs: what it keeps hidden, when it looks, and its pictures.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use blender_bench::source::Demo;
 use blender_bench::ui::{Benchmark, Live, LiveAgent, Screen, Viewports};
@@ -230,6 +231,163 @@ fn a_model_is_read_only_after_its_build_is_over() {
     a_second_later(&opened);
     assert!(drawn().is_empty());
     assert_eq!(*stand.forgotten.lock().unwrap(), models[..1]);
+}
+
+/// A GLB of one triangle of this size, as a build writes its model.
+fn glb(size: u8) -> Vec<u8> {
+    let corners: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let corners = corners
+        .map(|c| (c * f32::from(size)).to_le_bytes())
+        .concat();
+    let mut json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":36}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[{size},{size},0]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],"nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#
+    );
+    json.extend(std::iter::repeat_n(' ', (4 - json.len() % 4) % 4));
+    let chunk =
+        |kind: &[u8], data: &[u8]| [&(data.len() as u32).to_le_bytes()[..], kind, data].concat();
+    let chunks = [chunk(b"JSON", json.as_bytes()), chunk(b"BIN\0", &corners)].concat();
+    let length = (12 + chunks.len() as u32).to_le_bytes();
+    [b"glTF\x02\0\0\0", &length[..], &chunks].concat()
+}
+
+/// From the render to the model so far, to each newer one, and to the final model; also of a build that was cut and
+/// goes on. And no copy stays behind.
+#[test]
+fn a_build_at_work_shows_the_model_it_has_written_so_far() {
+    let bench = Bench::new("at-work-so-far");
+    bench.add_blind("a");
+    let building = |start: u8| format!(r#"{{"state":"building","started":{start}}}"#);
+    let waiting = r#"{"state":"waiting"}"#;
+    bench.write_outcome("a", "opus-1", &building(1));
+    bench.write_outcome("a", "opus-2", waiting);
+    bench.set_running("a", true);
+    let opened = open_with(bench.clone(), 1280, 800);
+    let stand = Stand::under(&opened);
+    let write = |run: &str, bytes: Vec<u8>| {
+        bench.so_far.lock().unwrap().insert(run.into(), bytes);
+        a_second_later(&opened);
+    };
+    let end = |run: &str, bytes: Vec<u8>| {
+        let model = bench.write_model("a", run);
+        std::fs::write(&model, bytes).unwrap();
+        bench.write_outcome("a", run, r#"{"state":"built","started":1}"#);
+        a_second_later(&opened);
+        model
+    };
+    let views = || {
+        let views = stand.views.lock().unwrap();
+        views.iter().map(|v| v.model.clone()).collect::<Vec<_>>()
+    };
+    let view = || {
+        let views = views();
+        assert_eq!(views.len(), 1, "{views:?}");
+        views[0].clone()
+    };
+    let copies = || {
+        let folders = std::fs::read_dir(bench.root.join("copies")).unwrap();
+        let files = folders.flatten().filter(|f| f.path().is_dir());
+        files
+            .map(|f| std::fs::read_dir(f.path()).unwrap().count())
+            .sum::<usize>()
+    };
+    // The tile of the build at work, and whether its viewport has a picture.
+    let tile = || {
+        let agent = agents(&opened).into_iter().find(|a| !a.time.is_empty());
+        let agent = agent.expect("a build at work");
+        let viewports = opened.window.global::<Viewports>();
+        let drawn = usize::try_from(agent.slot).is_ok_and(|slot| {
+            let view = viewports.get_all().row_data(slot);
+            view.is_some_and(|v| v.picture.size().width > 0)
+        });
+        (agent.so_far.to_string(), drawn)
+    };
+    let draw = || {
+        stand.draw();
+        opened.settle();
+    };
+
+    opened.app.open_at("a", Screen::Compare);
+    bench.renders.lock().unwrap().insert(
+        "opus-1".into(),
+        RgbaImage::from_pixel(40, 30, Rgba([200, 0, 0, 255])),
+    );
+    a_second_later(&opened);
+    assert_eq!((tile(), views()), ((String::new(), false), Vec::new()));
+
+    write("opus-1", glb(1));
+    let first = view();
+    assert!(first.starts_with(bench.root.join("copies")) && first.is_file());
+    draw();
+    assert_eq!(tile(), ("So far".into(), true));
+    // Nothing of it was read from the folder of the run.
+    assert!(bench.models.lock().unwrap().is_empty());
+
+    // Half of the next one: the last good one stays.
+    let half = glb(2)[..100].to_vec();
+    write("opus-1", half);
+    assert_eq!((view(), copies()), (first.clone(), 1));
+
+    write("opus-1", glb(2));
+    let second = view();
+    assert_ne!(second, first);
+    // The one on screen stays until the new one is drawn.
+    assert_eq!((tile().1, copies()), (true, 2));
+    draw();
+    assert_eq!(copies(), 1);
+
+    // One that the viewer cannot show: the last good one is back.
+    write("opus-1", glb(3));
+    let broken = view();
+    stand.fail(broken);
+    opened.settle();
+    assert_eq!((view(), tile()), (second.clone(), ("So far".into(), true)));
+
+    // It is cut, waits, and goes on in its session.
+    bench.write_outcome("a", "opus-1", waiting);
+    a_second_later(&opened);
+    a_second_later(&opened);
+    assert!(views().is_empty());
+    bench.write_outcome("a", "opus-1", &building(2));
+    a_second_later(&opened);
+    a_second_later(&opened);
+    write("opus-1", glb(4));
+    draw();
+    assert_eq!(tile(), ("So far".into(), true));
+
+    // Its final model is another one: it takes over, and the one before shows until then.
+    let model = end("opus-1", glb(5));
+    assert_eq!(view(), model);
+    let shown = opened.window.global::<Viewports>().get_all();
+    assert!(shown.row_data(0).unwrap().picture.size().width > 0);
+    draw();
+    assert!(agents(&opened).iter().all(|a| a.so_far.is_empty()));
+
+    // That of the other one is the same as the last copy, which stays in its view.
+    bench.write_outcome("a", "opus-2", &building(3));
+    a_second_later(&opened);
+    write("opus-2", glb(6));
+    draw();
+    let copy = views().into_iter().find(|v| *v != model).unwrap();
+    assert!(copy.starts_with(bench.root.join("copies")));
+    end("opus-2", glb(6));
+    assert!(views().contains(&copy), "{:?}", views());
+
+    // Left: the copies go.
+    opened.app.go(Screen::Home);
+    opened.settle();
+    assert_eq!(copies(), 0);
+
+    // And when the app ends: also the copy of a look whose answer the window has not taken yet.
+    bench.write_outcome("a", "opus-2", &building(4));
+    a_second_later(&opened);
+    opened.app.open_at("a", Screen::Compare);
+    let asked = Instant::now();
+    while copies() == 0 {
+        assert!(asked.elapsed() < Duration::from_secs(10), "no copy");
+        std::thread::yield_now();
+    }
+    opened.app.finish();
+    assert_eq!(copies(), 0);
 }
 
 #[test]

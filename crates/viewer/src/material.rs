@@ -8,6 +8,8 @@ use crate::glb::{self, Glb, TextureInfo, get};
 
 /// Each takes places on the graphics card, of which there are not many.
 const MOST_MATERIALS: usize = 2000;
+/// Stands for a colour that only a texture knew, which is not there.
+pub const LIGHT_GREY: f32 = 0.6;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
@@ -113,6 +115,30 @@ impl Surface {
             .map_or(Map::default(), |p| p.map)
     }
 
+    /// Without the texture of this slot, which cannot be used. A factor that only said how much of the texture to
+    /// take goes too.
+    pub fn leave_out(&mut self, slot: Slot) {
+        self.pictures[slot as usize] = None;
+        let numbers = &mut self.numbers;
+        match slot {
+            Slot::Base if numbers.base[..3] == [1.0; 3] => {
+                numbers.base[..3].fill(LIGHT_GREY);
+            }
+            // All metal is what a file says that leaves it to the texture.
+            Slot::Rough if numbers.metal == 1.0 => numbers.metal = 0.0,
+            // Or all of the surface would glow.
+            Slot::Emissive => numbers.emissive[..3].fill(0.0),
+            _ => {}
+        }
+    }
+
+    /// The colour, the glow and the metal that the factors alone give.
+    #[cfg(test)]
+    pub fn plain(&self) -> ([f32; 4], [f32; 3], f32) {
+        let [r, g, b, _] = self.numbers.emissive;
+        (self.numbers.base, [r, g, b], self.numbers.metal)
+    }
+
     /// Whether some of a see-through surface may still be solid.
     pub fn has_solid(&self) -> bool {
         self.mode != Mode::Blend
@@ -146,9 +172,14 @@ fn surface(glb: &Glb, material: &glb::Material) -> Result<Surface> {
     let mut pictures = [const { None }; 5];
     let mut maps = [[[0.0; 4]; 2]; 5];
     let mut second = 0;
+    // Those whose texture names nothing that is there.
+    let mut lost = Vec::new();
     for (slot, info) in infos.into_iter().enumerate() {
         if let Some(info) = info {
-            let picture = picture(glb, info)?;
+            let Ok(picture) = picture(glb, info) else {
+                lost.push(SLOTS[slot]);
+                continue;
+            };
             let (matrix, by) = (
                 picture.map.transform.matrix2,
                 picture.map.transform.translation,
@@ -202,7 +233,7 @@ fn surface(glb: &Glb, material: &glb::Material) -> Result<Surface> {
         unused: [0; 2],
         maps,
     };
-    Ok(Surface {
+    let mut surface = Surface {
         // Glass that lets light through is drawn like any other see-through surface.
         mode: if transmission > 0.0 {
             Mode::Blend
@@ -219,7 +250,9 @@ fn surface(glb: &Glb, material: &glb::Material) -> Result<Surface> {
             ..numbers
         },
         pictures,
-    })
+    };
+    lost.into_iter().for_each(|slot| surface.leave_out(slot));
+    Ok(surface)
 }
 
 fn picture(glb: &Glb, info: &TextureInfo) -> Result<Picture> {
@@ -227,9 +260,9 @@ fn picture(glb: &Glb, info: &TextureInfo) -> Result<Picture> {
     let image = texture
         .image()
         .ok_or_else(|| broken("a texture without an image"))?;
-    let sampling = match texture.sampler {
+    let sampler = texture.sampler.and_then(|i| glb.json.samplers.get(i));
+    let sampling = match sampler {
         Some(sampler) => {
-            let sampler = get(&glb.json.samplers, sampler, "sampler")?;
             let wrap = |mode| match mode {
                 Some(33071) => Wrap::Clamp,
                 Some(33648) => Wrap::Mirror,

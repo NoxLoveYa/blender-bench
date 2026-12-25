@@ -1,5 +1,6 @@
 //! The live page and Compare with models in 3D, of real benchmarks: `BLENDER_BENCH_ROOT` names a copy of a store. Each
-//! benchmark in it that is blind and not over is shown as if it ran.
+//! benchmark in it that is blind and not over is shown as if it ran, and a `so-far.glb` in the folder of a run as the
+//! model that its build has written so far.
 
 use std::sync::Arc;
 
@@ -45,6 +46,9 @@ fn the_live_page_in_3d() {
         bench.set_running(&id, true);
         // What the photographer saw stands for what the agent rendered.
         for run in &experiment.runs {
+            if let Ok(model) = std::fs::read(run.dir.join("so-far.glb")) {
+                bench.so_far.lock().unwrap().insert(run.id.clone(), model);
+            }
             let render = bench.picture(&run.dir.join("shots/three-quarter.png"), 1024);
             if let Ok(render) = render.map(|r| image::imageops::thumbnail(&r, 1024, 1024)) {
                 bench.renders.lock().unwrap().insert(run.id.clone(), render);

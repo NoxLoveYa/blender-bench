@@ -216,8 +216,10 @@ export struct LiveAgent {
     number: string,
     // Said where there is nothing to see.
     empty: string,
-    // The viewport with its model, once it is over; -1 before that.
+    // The viewport with its model, once there is one; -1 before that.
     slot: int,
+    // "So far" while the build of that model is still at work; else "".
+    so-far: string,
     // It has begun, so it can be looked at alone.
     opens: bool,
     // "Running Blender"; "" until it is known.

@@ -19,7 +19,7 @@ use crate::App;
 use crate::pictures::{self, Loaded, Shown};
 use crate::source::Source;
 use crate::ui::{Live, LiveAgent, Screen};
-use crate::viewport::{self, Arrangement};
+use crate::viewport::{self, Arrangement, Outline, SoFar};
 use crate::words;
 
 /// A build, by its run and its start: one that is built again is another one.
@@ -36,6 +36,10 @@ struct Seen {
     before: Shown,
     /// The latest one lies in the second layer of its viewport.
     turned: bool,
+    /// The latest model that it wrote so far, while the page is open.
+    model: Option<SoFar>,
+    /// Its models were looked at since the page was opened: only newer ones are news.
+    follows: bool,
 }
 
 /// Which build has which place, in this window only.
@@ -47,7 +51,7 @@ struct Places {
 }
 
 /// What a look brought of one build.
-type Look = (Build, Activity, Option<Loaded>);
+type Look = (Build, Activity, Option<Loaded>, Option<SoFar>);
 
 impl Places {
     /// Every run has its place from the start, by chance, and keeps it. What was seen goes, but that of the `shown`.
@@ -63,7 +67,7 @@ impl Places {
 
     /// A look may come late: what it says of a build that is not shown any more is dropped.
     fn answered(&mut self, looks: Vec<Look>, shown: &[Build], size: Size) {
-        for (build, activity, render) in looks {
+        for (build, activity, render, model) in looks {
             if !shown.contains(&build) {
                 continue;
             }
@@ -72,13 +76,33 @@ impl Places {
                 render: None,
                 before: Shown::default(),
                 turned: false,
+                model: None,
+                follows: false,
             });
             seen.activity = activity;
+            seen.follows = true;
+            if model.is_some() {
+                seen.model = model;
+            }
             if let Some(render) = render {
                 let before = seen.render.replace((render.into(), size));
                 seen.before = before.map(|(shown, _)| shown).unwrap_or_default();
                 seen.turned = !seen.turned;
             }
+        }
+    }
+
+    /// Those of which only a newer model is news.
+    fn followed(&self) -> HashSet<Build> {
+        let followed = self.seen.iter().filter(|(_, seen)| seen.follows);
+        followed.map(|(build, _)| build.clone()).collect()
+    }
+
+    /// The page is left: no copy of a model stays for it.
+    fn let_go(&mut self) {
+        for seen in self.seen.values_mut() {
+            seen.model = None;
+            seen.follows = false;
         }
     }
 
@@ -111,11 +135,12 @@ pub struct State {
 }
 
 impl State {
-    /// What the look under way has not begun is of no use any more.
+    /// What the look under way has not begun is of no use any more, nor are the models.
     fn leave(&self) {
         if let Some(left) = self.looking.borrow().as_ref() {
             left.store(true, Ordering::SeqCst);
         }
+        self.places.borrow_mut().let_go();
     }
 }
 
@@ -276,10 +301,14 @@ pub fn look(app: &App) {
         app.runs().picture_size()
     };
     let known = app.live().places.borrow().known(size);
+    // Models show only on the page of a blind one, and only in 3D.
+    let followed = (experiment.hides_names() && !viewport::is_flat(app))
+        .then(|| app.live().places.borrow().followed());
     let left = Arc::new(AtomicBool::new(false));
     app.live().looking.replace(Some(left.clone()));
+    let was_left = left.clone();
     app.read_live(
-        move |source| read(source, &experiment, &known, size, &left),
+        move |source| read(source, &experiment, &known, followed.as_ref(), size, &left),
         move |app, looks| {
             app.live().looking.take();
             if app.data(|d| d.open.as_deref() != Some(&id)) {
@@ -288,6 +317,10 @@ pub fn look(app: &App) {
             let shown = app.data(|d| d.opened().map(shown).unwrap_or_default());
             let mut places = app.live().places.borrow_mut();
             places.answered(looks, &shown, size);
+            // Left while it read them.
+            if was_left.load(Ordering::SeqCst) {
+                places.let_go();
+            }
             drop(places);
             draw(app);
             if app.screen() == Screen::Runs {
@@ -302,6 +335,7 @@ fn read(
     source: &dyn Source,
     experiment: &Experiment,
     known: &HashSet<Build>,
+    followed: Option<&HashSet<Build>>,
     size: Size,
     left: &AtomicBool,
 ) -> Vec<Look> {
@@ -320,15 +354,40 @@ fn read(
             .then(|| source.render(run, !known.contains(&build), width.min(height)))
             .flatten()
             .and_then(|picture| pictures::fitted(picture, width, height));
-        Some((build, activity, render))
+        let model = followed.filter(|_| !is_left()).and_then(|followed| {
+            let copy = source.model_so_far(run, !followed.contains(&build))?;
+            // One that cannot be measured cannot be drawn: the one before it stays.
+            let outline = Outline::read(copy.path()).ok()?;
+            Some((Arc::new(copy), outline))
+        });
+        Some((build, activity, render, model))
     };
     runs.filter_map(look).collect()
+}
+
+/// Gives the viewports what the builds have written so far.
+fn give_models(app: &App) {
+    let Some(experiment) = app.data(|d| d.opened().cloned()) else {
+        return;
+    };
+    let places = app.live().places.borrow();
+    let not_over = experiment.runs.iter().filter(|r| !viewport::is_over(r));
+    let runs = not_over.map(|run| {
+        let seen = places.seen.get(&build(run)).filter(|_| is_at_work(&run));
+        (run.clone(), seen.and_then(|s| s.model.clone()))
+    });
+    let runs = runs.collect();
+    drop(places);
+    viewport::building(app, runs);
 }
 
 pub fn draw(app: &App) {
     let window = app.window();
     let live = window.global::<Live>();
     let state = app.live();
+    if shows(app) && !viewport::is_flat(app) {
+        give_models(app);
+    }
     let stand = app.data(|data| {
         let mut places = state.places.borrow_mut();
         let running = data.opened().filter(|e| data.is_running(&e.id));
@@ -351,15 +410,21 @@ pub fn draw(app: &App) {
         let run = |id: &String| experiment.runs.iter().find(|r| r.id == *id);
         let runs: Vec<&Run> = places.order.iter().filter_map(run).collect();
         let large = state.large.get();
-        // Those with a viewport, which are the slots.
-        let is_shown = |i: usize| viewport::is_over(runs[i]) && large.is_none_or(|l| l == i);
+        // Those with a model, over or so far, and of these those with a viewport, which are the slots.
+        let has_model = |i: usize| {
+            let run = runs[i];
+            viewport::is_over(run) || is_at_work(&run) && viewport::shows_so_far(app, run)
+        };
+        let is_shown = |i: usize| has_model(i) && large.is_none_or(|l| l == i);
         let in_slots: Vec<usize> = (0..runs.len()).filter(|i| is_shown(*i)).collect();
-        let agents = runs.iter().enumerate().map(|(i, run)| LiveAgent {
-            slot: in_slots
-                .iter()
-                .position(|s| *s == i)
-                .map_or(-1, |slot| slot as i32),
-            ..agent(app, experiment, i + 1, run, &places.seen)
+        let agents = runs.iter().enumerate().map(|(i, run)| {
+            let slot = in_slots.iter().position(|s| *s == i);
+            let so_far = slot.is_some() && is_at_work(run);
+            LiveAgent {
+                slot: slot.map_or(-1, |slot| slot as i32),
+                so_far: if so_far { words::SO_FAR } else { "" }.into(),
+                ..agent(app, experiment, i + 1, run, &places.seen)
+            }
         });
         update_by(&state.agents, agents.collect(), |a| a.name.clone());
         live.set_large(large.map_or(-1, |i| i as i32));
@@ -382,8 +447,8 @@ pub fn draw(app: &App) {
             let count = runs.len();
             let on = (1..count).map(|by| (at + by) % count);
             let back = (1..count).map(|by| (at + count - by) % count);
-            let is_over = |i: &usize| viewport::is_over(runs[*i]);
-            let ahead: Vec<_> = [on.clone().find(is_over), back.clone().find(is_over)]
+            let is_there = |i: &usize| has_model(*i);
+            let ahead: Vec<_> = [on.clone().find(is_there), back.clone().find(is_there)]
                 .into_iter()
                 .flatten()
                 .collect();
@@ -478,7 +543,7 @@ mod tests {
             heard: None,
         };
         let render = pictures::fitted(RgbaImage::new(4, 4), 8, 8);
-        (build.clone(), activity, render)
+        (build.clone(), activity, render, None)
     }
 
     fn at(places: &Places, run: &str) -> usize {

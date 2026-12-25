@@ -5,12 +5,12 @@ use std::fs::{self, Metadata};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, Once, OnceLock};
 use std::time::SystemTime;
 
 use bench::{
-    Activity, Case, Experiment, Follower, Judgement, NewExperiment, Renders, Result, Reviewer, Run,
-    SkillCommit, State, Store, Version,
+    Activity, Case, Experiment, Follower, Judgement, Models, NewExperiment, Renders, Result,
+    Reviewer, Run, SkillCommit, Snapshot, Snapshots, State, Store, Version,
 };
 use image::{ImageFormat, ImageReader, RgbaImage};
 
@@ -21,13 +21,22 @@ const COMMITS: usize = 40;
 
 /// A folder and a start: a run that is built again is another one.
 type Build = (PathBuf, Option<u64>);
+/// What follows a build at work.
+type Followers = HashMap<Build, (Follower, Renders, Models)>;
+
+/// Where the copies of the models of builds at work are.
+fn copies() -> PathBuf {
+    std::env::temp_dir().join("blender-bench-models")
+}
 
 pub struct Disk {
     /// Why there is none, else.
     store: Result<Store>,
     /// Of the builds at work that were asked for last.
-    followers: Mutex<HashMap<Build, (Follower, Renders)>>,
-    /// What a crash left of a removal is finished once.
+    followers: Mutex<Followers>,
+    /// Made for the first copy of a model. `None`: there can be none.
+    snapshots: OnceLock<Option<Snapshots>>,
+    /// What a crash left, of a removal and of copies, is tidied once.
     swept: Once,
 }
 
@@ -36,6 +45,7 @@ impl Disk {
         Self {
             store: Store::find(),
             followers: Mutex::default(),
+            snapshots: OnceLock::new(),
             swept: Once::new(),
         }
     }
@@ -44,6 +54,7 @@ impl Disk {
         Self {
             store: Store::open(root),
             followers: Mutex::default(),
+            snapshots: OnceLock::new(),
             swept: Once::new(),
         }
     }
@@ -100,6 +111,7 @@ impl Source for Disk {
             if let Err(e) = store.finish_removals() {
                 eprintln!("{e}");
             }
+            Snapshots::sweep(&copies());
         });
         store.experiment_ids()
     }
@@ -197,14 +209,14 @@ impl Source for Disk {
         let at_work = runs.filter(|r| r.outcome.state == State::Building);
         let look = |run: &Run| {
             let key = (run.dir.clone(), run.outcome.started);
-            let (mut follower, renders) = before.remove(&key).unwrap_or_else(|| {
+            let (mut follower, renders, models) = before.remove(&key).unwrap_or_else(|| {
                 let mut versions = experiment.versions.iter();
                 let version = versions.find(|v| v.id == run.version);
                 let follower = Follower::new(run, version.map_or("", |v| &v.model));
-                (follower, Renders::new(run))
+                (follower, Renders::new(run), Models::new(run))
             });
             let activity = follower.look();
-            followers.insert(key, (follower, renders));
+            followers.insert(key, (follower, renders, models));
             (run.id.clone(), activity)
         };
         at_work.map(look).collect()
@@ -213,7 +225,7 @@ impl Source for Disk {
     fn render(&self, run: &Run, anew: bool, _side: u32) -> Option<RgbaImage> {
         let bytes = {
             let mut followers = self.followers.lock().unwrap_or_else(|e| e.into_inner());
-            let (_, renders) = followers.get_mut(&(run.dir.clone(), run.outcome.started))?;
+            let (_, renders, _) = followers.get_mut(&(run.dir.clone(), run.outcome.started))?;
             if anew {
                 *renders = Renders::new(run);
             }
@@ -221,6 +233,28 @@ impl Source for Disk {
         };
         let picture = image::load_from_memory_with_format(&bytes, ImageFormat::Png);
         Some(picture.ok()?.into_rgba8())
+    }
+
+    fn model_so_far(&self, run: &Run, anew: bool) -> Option<Snapshot> {
+        let bytes = {
+            let mut followers = self.followers.lock().unwrap_or_else(|e| e.into_inner());
+            let (_, _, models) = followers.get_mut(&(run.dir.clone(), run.outcome.started))?;
+            if anew {
+                *models = Models::new(run);
+            }
+            models.look()?
+        };
+        let snapshots = self
+            .snapshots
+            .get_or_init(|| Snapshots::new(&copies()).ok());
+        snapshots.as_ref()?.copy(&bytes)
+    }
+
+    fn finish(&self) {
+        // If there is no folder for copies yet, there will be none.
+        if let Some(snapshots) = self.snapshots.get_or_init(|| None) {
+            snapshots.close();
+        }
     }
 
     fn limit(&self) -> u32 {

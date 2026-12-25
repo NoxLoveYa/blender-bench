@@ -1,11 +1,16 @@
 //! A build whose session is cut off goes on in that session, and is never paid for again without a word.
 
+use std::io::BufRead as _;
 use std::os::windows::fs::OpenOptionsExt;
 
 use super::*;
 
 /// Run by `main.rs`.
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "a_cut_build_that_goes_on_shows_the_model_it_had_written",
+        a_cut_build_that_goes_on_shows_the_model_it_had_written,
+    ),
     (
         "a_stopped_build_goes_on_in_the_same_session",
         a_stopped_build_goes_on_in_the_same_session,
@@ -117,6 +122,72 @@ pub fn finishes(bench: &Bench, id: &str) {
 /// Until the `n`th stand-in build since the start waits to be released. One that was killed leaves its mark.
 fn building(bench: &Bench, n: usize) {
     wait_until("build", || count(&bench.stub(), "build-") == n);
+}
+
+/// What the app follows of the first run of this benchmark: for each line that it is given, what a look brought. It
+/// runs in a process of its own, which looks for the work folder in the places of the test's "PC".
+pub fn follow(id: &str) {
+    let root = PathBuf::from(std::env::var_os("BLENDER_BENCH_ROOT").unwrap());
+    let store = bench::Store::open(&root).unwrap();
+    let experiment = store.experiment(id).unwrap();
+    let mut models = bench::Models::new(&experiment.runs[0]);
+    for line in std::io::stdin().lines() {
+        line.unwrap();
+        let bytes = models.look();
+        let content = bytes.map(|bytes| String::from_utf8_lossy(&bytes[12..]).into_owned());
+        println!("{}", content.unwrap_or_else(|| "-".into()));
+    }
+}
+
+/// A whole GLB that holds `content`, written `age` seconds ago where a build writes its model.
+fn write_model(folder: &Path, content: &str, age: u64) {
+    let length = (12 + content.len() as u32).to_le_bytes();
+    let bytes = [b"glTF\x02\0\0\0", &length[..], content.as_bytes()].concat();
+    fs::create_dir_all(folder.join("out")).unwrap();
+    let file = folder.join("out/model.glb");
+    fs::write(&file, bytes).unwrap();
+    let written = fs::File::options().write(true).open(file).unwrap();
+    let at = std::time::SystemTime::now() - Duration::from_secs(age);
+    written.set_modified(at).unwrap();
+}
+
+fn a_cut_build_that_goes_on_shows_the_model_it_had_written() {
+    let bench = Bench::new("resume-model");
+    bench.hold();
+    let id = bench.start("a", "1");
+    building(&bench, 1);
+    let folder = |call: &Value| PathBuf::from(call["cwd"].as_str().unwrap());
+    let work = folder(&calls(&bench, "-p")[0]);
+    write_model(&work, "first", 60);
+    bench.ok(&["stop", &id]);
+    bench.ok(&["continue", &id]);
+    building(&bench, 2);
+    // The same session, in the same folder.
+    let again = &calls(&bench, "-p")[1];
+    assert!(args(again).contains(&"--resume"), "{again}");
+    assert_eq!(folder(again), work);
+
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--follow", &id]);
+    bench.set_up(&mut command);
+    let mut follower = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ask = follower.stdin.take().unwrap();
+    let mut said = std::io::BufReader::new(follower.stdout.take().unwrap()).lines();
+    let mut look = || {
+        writeln!(ask).unwrap();
+        said.next().unwrap().unwrap()
+    };
+    assert_eq!(look(), "first");
+    assert_eq!(look(), "-");
+    write_model(&work, "second", 30);
+    assert_eq!(look(), "second");
+    drop(ask);
+    assert!(follower.wait().unwrap().success());
+    bench.ok(&["stop", &id]);
 }
 
 fn a_stopped_build_goes_on_in_the_same_session() {

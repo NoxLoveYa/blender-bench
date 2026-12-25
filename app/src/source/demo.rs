@@ -10,7 +10,7 @@ use std::time::{Instant, SystemTime};
 use bench::figures::Counts;
 use bench::{
     Activity, Case, Checks, Experiment, Judgement, MOST_SESSIONS, NewExperiment, Outcome, Result,
-    Review, ReviewState, Reviewer, Run, SkillCommit, Skills, State, Step, Version, View,
+    Review, ReviewState, Reviewer, Run, SkillCommit, Skills, Snapshot, State, Step, Version, View,
 };
 use image::{RgbaImage, imageops};
 
@@ -788,6 +788,10 @@ impl Source for Demo {
     fn remove_version(&self, id: &str) -> Result<()> {
         self.state().versions.retain(|v| v.id != id);
         Ok(())
+    }
+
+    fn model_so_far(&self, _run: &Run, _anew: bool) -> Option<Snapshot> {
+        None
     }
 
     fn limit(&self) -> u32 {

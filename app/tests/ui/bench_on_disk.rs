@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use bench::{
     Activity, Case, Experiment, Judgement, NewExperiment, Result, Reviewer, Run, SkillCommit,
-    Version,
+    Snapshot, Snapshots, Version,
 };
 use blender_bench::source::{Disk, Source};
 use image::RgbaImage;
@@ -38,6 +38,11 @@ pub struct Bench {
     pub renders: Mutex<HashMap<String, RgbaImage>>,
     /// The folders of the runs whose models were asked for.
     pub models: Mutex<Vec<PathBuf>>,
+    /// The model that a build at work has written so far, by its run.
+    pub so_far: Mutex<HashMap<String, Vec<u8>>>,
+    /// What was given of those last.
+    given: Mutex<HashMap<String, Vec<u8>>>,
+    copies: Snapshots,
     /// Why nothing can be saved, started, stopped or given up now; "" when it can.
     pub refuses: Mutex<&'static str>,
     /// While a test holds it, a removal does not end.
@@ -56,6 +61,9 @@ impl Bench {
     pub fn at(root: PathBuf) -> Self {
         Self {
             disk: Disk::at(&root),
+            so_far: Mutex::default(),
+            given: Mutex::default(),
+            copies: Snapshots::new(&root.join("copies")).unwrap(),
             root,
             running: Mutex::default(),
             stopped: Mutex::default(),
@@ -271,6 +279,19 @@ impl Source for Bench {
     fn render(&self, run: &Run, _anew: bool, _side: u32) -> Option<RgbaImage> {
         self.asked.lock().unwrap().push(run.id.clone());
         self.renders.lock().unwrap().remove(&run.id)
+    }
+    fn model_so_far(&self, run: &Run, anew: bool) -> Option<Snapshot> {
+        let bytes = self.so_far.lock().unwrap().get(&run.id)?.clone();
+        let before = self
+            .given
+            .lock()
+            .unwrap()
+            .insert(run.id.clone(), bytes.clone());
+        let is_news = anew || before.as_ref() != Some(&bytes);
+        is_news.then(|| self.copies.copy(&bytes))?
+    }
+    fn finish(&self) {
+        self.copies.close();
     }
     fn limit(&self) -> u32 {
         bench::DEFAULT_LIMIT

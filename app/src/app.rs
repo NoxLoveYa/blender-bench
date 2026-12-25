@@ -547,6 +547,8 @@ impl App {
             };
             done(self);
         }
+        // No copy of a model stays behind, wherever it is now.
+        self.0.source.finish();
     }
 
     // ---- Pictures ----

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use bench::{Experiment, Run, State as RunState, View as Angle};
+use bench::{Experiment, Run, Snapshot, State as RunState, View as Angle};
 use slint::{ComponentHandle as _, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel};
 pub use viewer::{Camera, Drawn, Error, Event, Outline, Problem, View, Viewer};
 
@@ -107,6 +107,19 @@ struct Fresh {
     told: bool,
 }
 
+/// A copy of what a build at work has written so far, and the outline of that model.
+pub type SoFar = (Arc<Snapshot>, Outline);
+
+/// What a viewport shows of a build at work, and what takes its place.
+struct Version {
+    /// The copy that stands for the model; `None`: that of the build, which is over, does.
+    copy: Option<SoFar>,
+    /// The last one that was drawn, until the one in its place is.
+    before: Option<SoFar>,
+    /// The build is over, and its model is this copy, byte for byte.
+    is_final: bool,
+}
+
 /// A slot and what stands in it.
 struct Slot {
     run: Run,
@@ -139,6 +152,8 @@ pub struct State {
     /// By the folder of the run, of those with a model that could be measured.
     outlines: RefCell<HashMap<PathBuf, Outline>>,
     asked: RefCell<HashSet<PathBuf>>,
+    /// By the folder of the run, of those whose build was at work: see `Version`.
+    so_far: RefCell<HashMap<PathBuf, Version>>,
     /// The models that cannot be shown.
     stuck: RefCell<HashSet<PathBuf>>,
     ids: Cell<u64>,
@@ -196,6 +211,115 @@ impl State {
     fn model(&self, run: &Run) -> Option<PathBuf> {
         let model = self.models.borrow().get(&run.dir).cloned().flatten()?;
         (!self.lost.get() && !self.stuck.borrow().contains(&model)).then_some(model)
+    }
+
+    /// Whether the model of this run takes the place of one that its viewport showed, and is not drawn yet. A view of
+    /// it can say so from here (`push`).
+    fn is_update(&self, run: &Path) -> bool {
+        let so_far = self.so_far.borrow();
+        so_far.get(run).is_some_and(|v| v.before.is_some())
+    }
+
+    /// The model that takes the place of another is drawn: the one before it is not needed any more.
+    fn has_updated(&self, run: &Path) {
+        let mut so_far = self.so_far.borrow_mut();
+        match so_far.get_mut(run) {
+            Some(version) if version.copy.is_some() => version.before = None,
+            _ => drop(so_far.remove(run)),
+        }
+    }
+
+    /// Lets this copy stand for the model of the run. False: it does already, or it cannot be shown.
+    fn put(&self, run: &Path, copy: SoFar) -> bool {
+        let path = copy.0.path();
+        let mut so_far = self.so_far.borrow_mut();
+        let now = so_far.get(run).and_then(|v| v.copy.as_ref());
+        if now.is_some_and(|now| now.0.path() == path) || self.stuck.borrow().contains(path) {
+            return false;
+        }
+        // The last one that was drawn stays behind this one until this is.
+        let before = so_far.remove(run).and_then(|v| v.before.or(v.copy));
+        self.models
+            .borrow_mut()
+            .insert(run.into(), Some(path.into()));
+        self.outlines.borrow_mut().insert(run.into(), copy.1);
+        let version = Version {
+            copy: Some(copy),
+            before,
+            is_final: false,
+        };
+        so_far.insert(run.into(), version);
+        true
+    }
+
+    /// The model of a build that is over, or that it has none: it takes the place of the copy, if there is one.
+    fn take_over(&self, run: PathBuf, model: Option<PathBuf>, outline: Option<Outline>) {
+        let old = self.so_far.borrow_mut().remove(&run);
+        match outline {
+            Some(outline) => self.outlines.borrow_mut().insert(run.clone(), outline),
+            None => self.outlines.borrow_mut().remove(&run),
+        };
+        if let Some(before) = old.and_then(|v| v.before.or(v.copy)) {
+            if model.is_some() {
+                let version = Version {
+                    copy: None,
+                    before: Some(before),
+                    is_final: false,
+                };
+                self.so_far.borrow_mut().insert(run.clone(), version);
+            } else {
+                self.blank(&run);
+            }
+        }
+        self.models.borrow_mut().insert(run, model);
+    }
+
+    /// A copy that cannot be shown leaves its place to the last one that could, if there was one. True: it did.
+    fn fall_back(&self, model: &Path) -> bool {
+        let run = {
+            let (so_far, models) = (self.so_far.borrow(), self.models.borrow());
+            let is_it = |run: &&PathBuf| {
+                models
+                    .get(*run)
+                    .is_some_and(|m| m.as_deref() == Some(model))
+            };
+            so_far.keys().find(is_it).cloned()
+        };
+        let Some(run) = run else { return false };
+        let Some(version) = self.so_far.borrow_mut().remove(&run) else {
+            return false;
+        };
+        match (version.copy, version.before) {
+            (Some(_), Some(before)) => self.put(&run, before),
+            (Some(_), None) => {
+                self.models.borrow_mut().remove(&run);
+                self.outlines.borrow_mut().remove(&run);
+                self.blank(&run);
+                true
+            }
+            // The model of a build that is over: as for any other.
+            (None, _) => false,
+        }
+    }
+
+    /// Takes the drawn picture of this run out of its viewport.
+    fn blank(&self, run: &Path) {
+        for slot in self.slots.borrow_mut().iter_mut() {
+            if slot.run.dir == run {
+                slot.drawn = None;
+            }
+        }
+    }
+
+    /// No copy is shown any more. Returns them, to be dropped, which removes them, once the engine has let go.
+    fn let_go(&self) -> Vec<Version> {
+        let all: Vec<_> = self.so_far.borrow_mut().drain().collect();
+        let drop_model = |(run, version): (PathBuf, Version)| {
+            self.models.borrow_mut().remove(&run);
+            self.outlines.borrow_mut().remove(&run);
+            version
+        };
+        all.into_iter().map(drop_model).collect()
     }
 
     fn next_id(&self) -> u64 {
@@ -273,6 +397,7 @@ pub fn opened(app: &App, experiment: Option<&Experiment>) {
     state.look.set(state.first.get());
     state.picture.take();
     state.angles.replace(angles);
+    state.so_far.borrow_mut().clear();
     state.models.borrow_mut().clear();
     state.outlines.borrow_mut().clear();
     state.stuck.borrow_mut().clear();
@@ -290,6 +415,36 @@ pub fn is_over(run: &Run) -> bool {
     matches!(run.outcome.state, Built | Photographing | Done | Failed)
 }
 
+/// The runs that are not over, each with what its build has written so far, before `show`. Of one with nothing, no
+/// model is kept.
+pub fn building(app: &App, runs: Vec<(Run, Option<SoFar>)>) {
+    let state = app.viewport();
+    let mut changed = false;
+    for (run, copy) in runs {
+        changed |= match copy {
+            Some(copy) => state.put(&run.dir, copy),
+            None => {
+                let had = state.so_far.borrow_mut().remove(&run.dir).is_some();
+                if had {
+                    state.models.borrow_mut().remove(&run.dir);
+                    state.outlines.borrow_mut().remove(&run.dir);
+                }
+                had
+            }
+        };
+    }
+    if changed {
+        push(app);
+        draw(app);
+    }
+}
+
+/// Whether this build at work has a model so far that its viewport can show.
+pub fn shows_so_far(app: &App, run: &Run) -> bool {
+    let state = app.viewport();
+    state.so_far.borrow().contains_key(&run.dir) && state.model(run).is_some()
+}
+
 /// Nothing can be drawn in 3D here.
 pub fn is_flat(app: &App) -> bool {
     app.viewport().lost.get()
@@ -298,12 +453,17 @@ pub fn is_flat(app: &App) -> bool {
 /// Before `show`: how the viewports stand now. In another arrangement each one tells its size anew.
 pub fn arrange(app: &App, arrangement: Arrangement) {
     if app.viewport().arranged.replace(Some(arrangement)) != Some(arrangement) {
+        // Only the page of a benchmark at work shows copies.
+        if !matches!(arrangement, Arrangement::Live { .. }) {
+            app.viewport().let_go();
+        }
         rearranged(app);
     }
 }
 
 /// From now on `runs` stand in the slots 0, 1, 2…, and those `ahead` may come next. A model is read as soon as its run
-/// is given here, so give only runs that are over (`is_over`). False: they stand there already.
+/// is given here, so give only runs that are over (`is_over`), or that have a model so far (`building`). False: they
+/// stand there already.
 pub fn show(app: &App, runs: Vec<Run>, ahead: Vec<Run>) -> bool {
     let state = app.viewport();
     begin(app);
@@ -365,11 +525,15 @@ pub fn left(app: &App) {
     rearranged(app);
     state.ahead.borrow_mut().clear();
     draw(app);
+    let models: Vec<PathBuf> = state.models.borrow().values().flatten().cloned().collect();
+    let copies = state.let_go();
     let Some(engine) = state.engine() else { return };
     engine.show(Vec::new());
-    let models: Vec<PathBuf> = state.models.borrow().values().flatten().cloned().collect();
     app.work(
-        move |_| models.iter().for_each(|model| engine.forget(model)),
+        move |_| {
+            models.iter().for_each(|model| engine.forget(model));
+            drop(copies);
+        },
         // It may be shown again since.
         |app, ()| push(app),
     );
@@ -382,12 +546,14 @@ pub fn wants(app: &App) -> Vec<Want> {
     let shown = slots.iter().enumerate();
     let mut wants: Vec<Want> = shown
         .filter(|(_, slot)| slot.drawn.is_none() || state.picture.get().is_some())
-        .filter(|(_, slot)| state.is_measured(&slot.run))
+        .filter(|(_, slot)| state.is_measured(&slot.run) && !is_building(&slot.run))
         .filter_map(|(i, slot)| want(state, &slot.run, state.size(i)))
         .collect();
     // For a moment the next one is flat too.
     let ahead = state.ahead.borrow();
-    let ahead = ahead.iter().filter(|run| state.is_measured(run));
+    let ahead = ahead
+        .iter()
+        .filter(|run| state.is_measured(run) && !is_building(run));
     wants.extend(ahead.filter_map(|run| want(state, run, state.size(0))));
     // Where only pictures turn, a few of them find the rest of the turn in memory.
     let shown = slots.iter().enumerate();
@@ -549,6 +715,11 @@ fn look_from(app: &App, look: Look) {
     }
 }
 
+/// Nothing of its folder is read yet: no model, and it has no flat pictures.
+fn is_building(run: &Run) -> bool {
+    run.outcome.state == RunState::Building
+}
+
 fn want(state: &State, run: &Run, size: (u32, u32)) -> Option<Want> {
     let first = state.camera(state.first.get(), run, size);
     let side = (first.pixels(size).ceil() as u32).clamp(1, FLAT);
@@ -605,8 +776,12 @@ fn teller(fresh: Arc<Mutex<Fresh>>, post: Post) -> Tell {
         }
         Event::Failed { model, error } => post.send(Box::new(move |app| {
             // Without the name of the file: whose it is may be hidden.
-            eprintln!("A model is shown as a picture: {error}");
-            app.viewport().stuck.borrow_mut().insert(model);
+            eprintln!("A model cannot be shown: {error}");
+            let state = app.viewport();
+            state.stuck.borrow_mut().insert(model.clone());
+            if state.fall_back(&model) {
+                push(app);
+            }
             draw(app);
             app.camera_moved();
         })),
@@ -641,6 +816,9 @@ fn came(app: &App) {
         if let Some(slot) = slots.iter_mut().find(|slot| slot.id == id) {
             let size = (picture.width(), picture.height());
             slot.drawn = Some((Image::from_rgb8(picture), size));
+            if state.is_update(&slot.run.dir) {
+                state.has_updated(&slot.run.dir);
+            }
         }
     }
     drop(slots);
@@ -653,9 +831,17 @@ fn find(app: &App) {
     let unknown: Vec<PathBuf> = {
         let (slots, ahead) = (state.slots.borrow(), state.ahead.borrow());
         let (models, mut asked) = (state.models.borrow(), state.asked.borrow_mut());
+        let so_far = state.so_far.borrow();
         let runs = slots.iter().map(|slot| &slot.run).chain(ahead.iter());
-        runs.map(|run| &run.dir)
-            .filter(|dir| !models.contains_key(*dir) && asked.insert((*dir).clone()))
+        runs.filter(|run| !is_building(run))
+            .map(|run| &run.dir)
+            .filter(|dir| {
+                // A copy stands for it, from the time when it was at work.
+                let is_copy = so_far
+                    .get(*dir)
+                    .is_some_and(|v| v.copy.is_some() && !v.is_final);
+                (!models.contains_key(*dir) || is_copy) && asked.insert((*dir).clone())
+            })
             .cloned()
             .collect()
     };
@@ -669,20 +855,30 @@ fn find(app: &App) {
     // One after the other, so that the first one shows soon.
     for dir in unknown {
         let of = dir.clone();
+        let copy = state.so_far.borrow().get(&dir).and_then(|v| v.copy.clone());
         app.work(
             move |source| {
                 let model = source.model(&of);
+                // The same as the copy that shows: that one stays, and nothing flashes.
+                let same = copy.zip(model.as_deref());
+                if same.is_some_and(|(copy, model)| is_same(copy.0.path(), model)) {
+                    return None;
+                }
                 // One that cannot be measured cannot be drawn either, and the engine says so.
                 let outline = model.as_deref().and_then(|m| Outline::read(m).ok());
-                (model, outline)
+                Some((model, outline))
             },
-            |app, (model, outline)| {
+            |app, found| {
                 let state = app.viewport();
                 state.asked.borrow_mut().remove(&dir);
-                if let Some(outline) = outline {
-                    state.outlines.borrow_mut().insert(dir.clone(), outline);
+                match found {
+                    Some((model, outline)) => state.take_over(dir, model, outline),
+                    None => {
+                        if let Some(version) = state.so_far.borrow_mut().get_mut(&dir) {
+                            version.is_final = true;
+                        }
+                    }
                 }
-                state.models.borrow_mut().insert(dir, model);
                 push(app);
                 draw(app);
                 app.camera_moved();
@@ -691,12 +887,20 @@ fn find(app: &App) {
     }
 }
 
+/// Whether the two files hold the same bytes.
+fn is_same(one: &Path, other: &Path) -> bool {
+    let length = |path: &Path| std::fs::metadata(path).map(|data| data.len()).ok();
+    let same_length = length(one).is_some_and(|one| length(other) == Some(one));
+    same_length && std::fs::read(one).ok() == std::fs::read(other).ok()
+}
+
 /// Tells the engine what shows now.
 fn push(app: &App) {
     let state = app.viewport();
     let Some(engine) = state.engine() else { return };
     let look = state.look.get();
     let view = |id: u64, run: &Run, size: (u32, u32), look: Look| {
+        // Whether `model` takes the place of one that this viewport showed is `state.is_update(&run.dir)`.
         Some(View {
             id,
             model: state.model(run)?,
@@ -738,6 +942,10 @@ pub fn draw(app: &App) {
             height: *height as f32,
             ..ModelView::default()
         });
+        // It has no flat pictures, and that it has no model so far is nothing to say.
+        if is_building(&slot.run) {
+            return drawn.unwrap_or_default();
+        }
         let is_picture = state.picture.get().is_some();
         if let Some(drawn) = drawn.clone().filter(|_| !is_picture) {
             return drawn;
@@ -803,7 +1011,8 @@ pub fn is_drawing(app: &App) -> bool {
     shown.any(|(i, slot)| {
         let size = state.size(i);
         let there = slot.drawn.as_ref().is_some_and(|(_, drawn)| *drawn == size);
-        size.0 > 0 && !there && state.model(&slot.run).is_some()
+        let is_drawn = there && !state.is_update(&slot.run.dir);
+        size.0 > 0 && !is_drawn && state.model(&slot.run).is_some()
     })
 }
 

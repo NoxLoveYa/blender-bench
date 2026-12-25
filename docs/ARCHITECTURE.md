@@ -371,6 +371,14 @@ call at work and of those that ended, without names or words of the model, which
 is whose. A command runs Blender if it names the program and gives it an argument; one that starts Blender through a
 script of its own counts as another command.
 
+What it renders and models is read from its work folder, once a file has not changed for 1 s, and nothing there is held
+open (`written.rs`). `Renders` gives its latest render. `Models` gives its model so far: `out/model.glb`, else the newest
+other `.glb`, 256 MB at most, and only a whole one, as long as its head says. The same bytes again are no new model. A
+session that goes on has the same folder, so what it had written shows again. The app copies each model into a folder of
+its own in the temp folder, `blender-bench-models`, under random names (`Snapshots`), and reads only that copy. A copy
+is removed when nothing shows it, all of them when the page is left or the app ends, and what a crash left at a later
+start.
+
 ## Pictures
 
 They start when no build of the experiment is left. Yaw 0 looks at the front, 90 at the model's left. One picture width per model, from its
@@ -389,8 +397,10 @@ Any other failure leaves the run `Built`, and the next start tries again.
 
 - **What it draws**: glTF's metal and roughness materials with all their textures, vertex colours, cutouts, see-through
   surfaces and clearcoat, a rigged or animated model at rest. Not shown: animation, points and lines, the lights and
-  cameras of the file, and extensions that it does not know. A file that requires one, such as Draco or KTX2, is an
-  error.
+  cameras of the file, and extensions that it does not know. A file that requires one, such as Draco, is an error. A
+  texture that cannot be used (missing, damaged, of an unknown format such as KTX2, in another file, or with no room
+  even at the smallest size) is left out: the material shows its plain colour factor, light grey where only the texture
+  knew the colour. Only unusable geometry is an error.
 - **Framing**: that of `photograph.py`, orthographic and with the `pitches` of the case, so a viewport at yaw 35 and
   pitch 25 shows what the flat picture shows. `camera.rs` repeats its `framing`: change both together. A `Camera` holds
   no size of a model, so one state shows all models equally large.
@@ -410,7 +420,8 @@ Any other failure leaves the run `Built`, and the next start tries again.
   more.
 - **Files**: read whole and closed before anything in them is looked at, so a benchmark can be removed while its models
   are shown. `forget` also waits for one that is being read. Nothing in a file is trusted (`glb.rs`): each offset is
-  checked, there are limits for the numbers, triangles and pixels in it, and a file that names another file is refused.
+  checked, there are limits for the numbers, triangles and pixels in it, and no file that it names is opened: with
+  a buffer in another file it is refused, a picture there is left out.
 - **Errors**: `Failed` is one model, and the others go on. `Lost` is the graphics card (none, only a software one, or
   lost while drawing) and the end of this viewer: the window shows the flat pictures. The text of an error tells
   nothing of the file and may stand in a blind ranking; `detail()` may name what is in it and must not.
@@ -421,7 +432,11 @@ window.
 ### Viewports in the window
 
 `app/src/viewport.rs` puts these models on a screen: on the user's own ranking, on Compare and on the page of a blind
-benchmark that runs. Its `.slint` side is `Viewport { slot }` (`app/ui/viewport.slint`), with what these screens share:
+benchmark that runs. That page shows the model of a build at work as soon as there is one (`viewport::building`), and
+each newer one in its place; until the new one is drawn, the one before stays, and also when it cannot be shown
+(`State::is_update` knows that a model takes the place of another). When the build is over its own model takes over,
+unless it is the same bytes. Without a graphics card, and with names shown (Runs), there are renders only.
+Its `.slint` side is `Viewport { slot }` (`app/ui/viewport.slint`), with what these screens share:
 `ModelGrid` places many, `ModelAngles`, `ModelButton`, `ModelHelp`, `NamePlate` and `MarkPlate` lie on one, and
 `ReferenceLarge` stands beside them. Only one screen has the viewports at a time (`Arrangement`). To use them on another:
 
@@ -430,8 +445,8 @@ benchmark that runs. Its `.slint` side is `Viewport { slot }` (`app/ui/viewport.
    that scrolls set `scrolls`, so that the wheel zooms only with Ctrl; if a click does something, set `acts`.
 3. `viewport::arrange` with the screen's `Arrangement`, then `viewport::show(app, runs, ahead)`: which run stands in
    which slot, and which may come next, as their models are loaded already. Give only runs that are over
-   (`viewport::is_over`): their models are read at once, and an open file would be in the way of a build. Call it again
-   at each change; what stays is not drawn anew.
+   (`viewport::is_over`), or with a model so far (`viewport::building`): the models of the former are read at once, and
+   an open file would be in the way of a build. Call it again at each change; what stays is not drawn anew.
 4. Give `viewport::wants` to `App::want` with the other pictures of the screen, and call `viewport::draw` when pictures
    came.
 5. `viewport::look_again` when builds may have a model that had none. Say in `App::draw` when the screen is there:

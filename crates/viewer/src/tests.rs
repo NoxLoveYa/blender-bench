@@ -84,8 +84,11 @@ fn read(bytes: &[u8]) -> Result<Vec<Surface>> {
     let glb = Glb::read(bytes)?;
     let surfaces = surfaces(&glb)?;
     scene::build(&glb, &surfaces, &|| false)?;
+    // One that does not unpack is left out, so only that nothing panics matters.
     for picture in surfaces.iter().flat_map(|s| &s.pictures).flatten() {
-        texture::levels(glb.image(picture.image)?, Kind::Color, 256)?;
+        let _ = glb
+            .image(picture.image)
+            .and_then(|bytes| texture::levels(bytes, Kind::Color, 256));
     }
     Ok(surfaces)
 }
@@ -144,11 +147,8 @@ fn a_file_cannot_reach_out_of_itself_or_ask_for_endless_memory() {
         ("/bufferViews/0/byteLength", json!(1u64 << 40)),
         ("/bufferViews/0/buffer", json!(1)),
         ("/bufferViews/0/byteStride", json!(0)),
-        ("/bufferViews/3/byteLength", json!(9)),
         ("/meshes/0/primitives/0/material", json!(5)),
         ("/meshes/0/primitives/0/indices", json!(99)),
-        ("/materials/0/normalTexture/index", json!(3)),
-        ("/textures/0/source", most.clone()),
         ("/scenes/0/nodes", json!([0, 0])),
         ("/scenes/0/nodes", json!([7])),
         ("/nodes/1/children", json!([0])),
@@ -192,10 +192,134 @@ fn a_huge_picture_is_not_unpacked() {
     binary.extend(head);
     binary.extend(b"\0\0\0\0IDAT\x35\xAF\x06\x1E");
     model["bufferViews"][3]["byteLength"] = json!(binary.len() - 64);
+    let bytes = glb(&model, &binary);
+    let file = Glb::read(&bytes).unwrap();
+    let size = texture::dimensions(file.image(0).unwrap());
+    assert_eq!(size.err().map(|e| e.problem), Some(Problem::TooLarge));
+    assert!(planned(&bytes, usize::MAX).unwrap().is_empty());
+}
+
+/// The textures that would be made with so much memory on the card.
+fn planned(bytes: &[u8], share: usize) -> Result<load::Plans> {
+    let glb = Glb::read(bytes)?;
+    let surfaces = surfaces(&glb)?;
+    let scene = scene::build(&glb, &surfaces, &|| false)?;
+    let limits = load::Limits { cap: 4096, share };
+    Ok(load::plan(&glb, &surfaces, &scene, limits)?.0)
+}
+
+#[test]
+fn textures_that_do_not_fit_are_left_out_rather_than_the_model() {
+    let (model, binary) = triangle();
+    let bytes = glb(&model, &binary);
+    assert_eq!(planned(&bytes, usize::MAX).unwrap().len(), 2);
+    // Room for the three corners and no more.
+    let glb = Glb::read(&bytes).unwrap();
+    let mesh = scene::build(&glb, &surfaces(&glb).unwrap(), &|| false).unwrap();
+    let mesh = size_of_val(&mesh.vertices[..]) + size_of_val(&mesh.indices[..]);
+    assert!(planned(&bytes, mesh).unwrap().is_empty());
+    let none = planned(&bytes, mesh - 1);
+    assert_eq!(none.err().map(|e| e.problem), Some(Problem::TooLarge));
+}
+
+/// A texture that is missing, damaged, of another kind or in another file, and what becomes of each.
+fn unusable() -> Vec<(&'static str, Vec<u8>)> {
+    let changed = |change: &dyn Fn(&mut Value, &mut Vec<u8>)| {
+        let (mut model, mut binary) = triangle();
+        change(&mut model, &mut binary);
+        glb(&model, &binary)
+    };
+    vec![
+        (
+            "no texture",
+            changed(&|model, _| model["textures"] = json!([])),
+        ),
+        (
+            "no picture",
+            changed(&|model, _| model["textures"][0]["source"] = json!(7)),
+        ),
+        (
+            "cut in its head",
+            changed(&|model, _| model["bufferViews"][3]["byteLength"] = json!(9)),
+        ),
+        (
+            "damaged further on",
+            changed(&|_, binary| {
+                let data = binary.windows(4).position(|w| w == b"IDAT").unwrap();
+                binary[data + 4..data + 8].fill(0xFF);
+            }),
+        ),
+        ("another kind", changed(&|_, binary| binary[64] = b'G')),
+        (
+            "another file",
+            changed(&|model, _| model["images"][0] = json!({ "uri": "../secret.png" })),
+        ),
+    ]
+}
+
+#[test]
+fn a_model_whose_textures_cannot_be_used_still_shows() {
+    let folder = std::env::temp_dir().join(format!("viewer-bare-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let (tell, told) = mpsc::channel();
+    let viewer = Viewer::start(move |event| {
+        let _ = tell.send(event);
+    });
+    let cases = unusable();
+    let views = cases.iter().zip(1..).map(|((name, bytes), id)| {
+        read(bytes).unwrap_or_else(|e| panic!("{name}: {}", e.detail()));
+        let model = folder.join(format!("{id}.glb"));
+        fs::write(&model, bytes).unwrap();
+        View {
+            id,
+            model,
+            width: 64,
+            height: 48,
+            camera: Camera::default(),
+            pitches: Vec::new(),
+        }
+    });
+    viewer.show(views.collect());
+    for _ in &cases {
+        match told.recv_timeout(Duration::from_secs(60)).unwrap() {
+            Event::Drawn(_) => {}
+            Event::Failed { model, error } => panic!("{model:?}: {}", error.detail()),
+            Event::Lost(error) => {
+                println!("skipped, no graphics card: {}", error.detail());
+                break;
+            }
+        }
+    }
+    drop(viewer);
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Where a texture knew the colour, the metal or the glow, what is left looks plain.
+#[test]
+fn a_material_without_its_texture_looks_plain() {
+    let (mut model, binary) = triangle();
+    let lost = json!({ "index": 5 });
+    model["materials"] = json!([
+        {
+            "emissiveFactor": [1, 1, 1],
+            "emissiveTexture": lost,
+            "pbrMetallicRoughness": {
+                "baseColorTexture": lost,
+                "metallicRoughnessTexture": lost,
+            },
+        },
+        {
+            "pbrMetallicRoughness": { "baseColorFactor": [1, 0, 0, 1], "baseColorTexture": lost },
+        },
+    ]);
+    let surfaces = read(&glb(&model, &binary)).unwrap();
+    assert!(surfaces[0].pictures.iter().all(Option::is_none));
+    let grey = crate::material::LIGHT_GREY;
     assert_eq!(
-        problem(read(&glb(&model, &binary))),
-        Some(Problem::TooLarge)
+        surfaces[0].plain(),
+        ([grey, grey, grey, 1.0], [0.0; 3], 0.0)
     );
+    assert_eq!(surfaces[1].plain().0, [1.0, 0.0, 0.0, 1.0]);
 }
 
 /// CRC-32, as a PNG has it.
@@ -216,10 +340,14 @@ fn other_files_are_refused() {
         "https://example.com/a.png",
     ];
     for uri in uris {
-        for place in ["/buffers/0", "/images/0"] {
-            let found = problem(with(place, json!({ "uri": uri, "byteLength": 1 })));
-            assert_eq!(found, Some(Problem::External), "{uri}");
-        }
+        let found = problem(with("/buffers/0", json!({ "uri": uri, "byteLength": 1 })));
+        assert_eq!(found, Some(Problem::External), "{uri}");
+        // A picture is left out instead, and no file is opened for it.
+        let (mut model, binary) = triangle();
+        model["images"][0] = json!({ "uri": uri });
+        let bytes = glb(&model, &binary);
+        let found = Glb::read(&bytes).unwrap().image(0).err();
+        assert_eq!(found.map(|e| e.problem), Some(Problem::External), "{uri}");
     }
 }
 

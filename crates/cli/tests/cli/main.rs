@@ -36,6 +36,7 @@ fn main() {
         Some("--linger") => linger(Path::new(&args[1])),
         Some("--window") => stand_in_window(&args),
         Some("--remove") => removal::stand_in_removal(&args[1]),
+        Some("--follow") => resume::follow(&args[1]),
         _ => run_tests(args.iter().find(|a| !a.starts_with('-'))),
     }
 }

@@ -36,7 +36,7 @@ component Layer inherits Rectangle {
 global Said {
     // Where there is nothing to see. An ended build has no words until it is known that no model comes.
     public pure function empty(it: LiveAgent) -> string {
-        it.slot < 0 || Viewports.flat ? it.empty : Viewports.all[it.slot].none ? "No model" : ""
+        it.slot < 0 || it.so-far != "" || Viewports.flat ? it.empty : Viewports.all[it.slot].none ? "No model" : ""
     }
 }
 
@@ -137,7 +137,7 @@ component NowPlate inherits Rectangle {
     }
 }
 
-// The place of one build: what its agent renders, and its model once it is over.
+// The place of one build: what its agent renders, and its model as soon as there is one.
 component Build inherits Rectangle {
     in property <LiveAgent> it;
     in property <bool> large;
@@ -157,17 +157,25 @@ component Build inherits Rectangle {
         tapped => { root.tapped(); }
     }
 
-    // The last render stays until the model is there, and for good when there is none.
+    // The last render stays until a model is there, and for good when there is none.
     if root.it.slot < 0 || Viewports.all[root.it.slot].picture.width == 0: Render {
         it: root.it;
         tells: root.tells;
     }
 
-    NamePlate {
+    number := NamePlate {
         x: root.edge;
         y: root.edge;
         small: !root.large;
         letter: root.it.number;
+    }
+
+    // Its model is not finished.
+    if root.it.so-far != "" && Viewports.all[root.it.slot].picture.width > 0: NamePlate {
+        x: number.x + number.width + 6px;
+        y: root.edge;
+        small: !root.large;
+        text: root.it.so-far;
     }
 
     if root.it.time != "": NowPlate {
@@ -274,6 +282,7 @@ export component LiveScreen inherits StageScreen {
                 name: agent.name + ". " + (agent.now != "" ? agent.now + ". " : "")
                     + (agent.silence != "" ? agent.silence + ". " : "")
                     + (agent.time != "" ? agent.time + " " + agent.limit + ". " : "")
+                    + (agent.so-far != "" ? agent.so-far + ". " : "")
                     + (agent.first.width > 0 || agent.second.width > 0 || Said.empty(agent) == "" ? "" : Said.empty(agent) + ". ")
                     + (agent.opens ? "Look at it large" : "");
                 enabled: agent.opens;

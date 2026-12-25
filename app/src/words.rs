@@ -709,6 +709,8 @@ pub fn agreement(is_same: bool, best: &[&str], reviewer: &str) -> String {
 
 /// Under the agents of a blind one.
 pub const RANK_LATER: &str = "Once every build is finished you rank the results here. Which version each agent belongs to stays hidden until you have ranked them.";
+/// On a model that its build is still at work on.
+pub const SO_FAR: &str = "So far";
 /// Where a render of an agent will be.
 pub const NO_RENDER: &str = "No render yet";
 

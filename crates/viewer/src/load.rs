@@ -56,6 +56,8 @@ pub struct Limits {
 }
 
 /// `stop` says whether nobody wants it any more; what is returned then is of no use.
+///
+/// A texture that cannot be used is left out, and all of them when they do not fit: only the geometry can fail it.
 pub fn load(gpu: &Gpu, bytes: &[u8], limits: Limits, stop: &dyn Fn() -> bool) -> Result<Model> {
     let glb = Glb::read(bytes)?;
     let surfaces = surfaces(&glb)?;
@@ -92,10 +94,15 @@ pub fn read(path: &Path, stop: &dyn Fn() -> bool) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-type Plans = HashMap<(usize, Kind), (u32, u32)>;
+pub type Plans = HashMap<(usize, Kind), (u32, u32)>;
 
 /// The textures to make with their sizes, and the longest side they may have.
-fn plan(glb: &Glb, surfaces: &[Surface], scene: &Scene, limits: Limits) -> Result<(Plans, u32)> {
+pub fn plan(
+    glb: &Glb,
+    surfaces: &[Surface],
+    scene: &Scene,
+    limits: Limits,
+) -> Result<(Plans, u32)> {
     let mut plans = Plans::new();
     let mut pixels = 0;
     for (slot, picture) in surfaces
@@ -109,17 +116,24 @@ fn plan(glb: &Glb, surfaces: &[Surface], scene: &Scene, limits: Limits) -> Resul
         if plans.contains_key(&key) {
             continue;
         }
-        let (width, height) = texture::dimensions(glb.image(picture.image)?)?;
-        pixels += u64::from(width) * u64::from(height);
-        if pixels > MOST_PIXELS {
-            return Err(too_large("its pictures together"));
+        let Ok((width, height)) = glb.image(picture.image).and_then(texture::dimensions) else {
+            continue;
+        };
+        let with_it = pixels + u64::from(width) * u64::from(height);
+        if with_it <= MOST_PIXELS {
+            pixels = with_it;
+            plans.insert(key, (width, height));
         }
-        plans.insert(key, (width, height));
+    }
+    let mesh = mesh_bytes(scene);
+    if limits.share < mesh {
+        return Err(too_large("its share of the memory"));
     }
     let mut cap = limits.cap.next_power_of_two();
-    while limits.share < mesh_bytes(scene) + texture_bytes(&plans, cap) {
+    while limits.share < mesh + texture_bytes(&plans, cap) {
         if cap <= LEAST_CAP {
-            return Err(too_large("its share of the memory"));
+            plans.clear();
+            break;
         }
         cap /= 2;
     }
@@ -140,7 +154,7 @@ fn texture_bytes(plans: &Plans, cap: u32) -> usize {
 fn upload(
     gpu: &Gpu,
     glb: &Glb,
-    surfaces: Vec<Surface>,
+    mut surfaces: Vec<Surface>,
     scene: Scene,
     plans: Plans,
     cap: u32,
@@ -167,14 +181,32 @@ fn upload(
     let parts = scene.parts;
     drop((scene.vertices, scene.indices));
 
-    let reduced = plans.values().any(|size| texture::halvings(*size, cap) > 0);
+    // Smaller than they are, or left out for lack of room: more of it may make the model better.
+    let has_pictures = surfaces
+        .iter()
+        .any(|s| s.pictures.iter().any(Option::is_some));
+    let reduced = plans.values().any(|size| texture::halvings(*size, cap) > 0)
+        || plans.is_empty() && has_pictures && cap <= LEAST_CAP;
     let mut textures = HashMap::new();
     for &(image, kind) in plans.keys() {
         if stop() {
             return Err(broken("cancelled"));
         }
-        let levels = texture::levels(glb.image(image)?, kind, cap)?;
-        textures.insert((image, kind), texture(gpu, &levels, kind));
+        // One that is damaged further on than its head is left out.
+        let levels = glb
+            .image(image)
+            .and_then(|bytes| texture::levels(bytes, kind, cap));
+        if let Ok(levels) = levels {
+            textures.insert((image, kind), texture(gpu, &levels, kind));
+        }
+    }
+    for surface in &mut surfaces {
+        for slot in SLOTS {
+            let picture = surface.pictures[slot as usize].as_ref();
+            if picture.is_some_and(|p| !textures.contains_key(&(p.image, Kind::from(slot)))) {
+                surface.leave_out(slot);
+            }
+        }
     }
 
     let mut samplers = HashMap::new();

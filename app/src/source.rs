@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use bench::{
     Activity, Case, Experiment, Judgement, NewExperiment, Result, Reviewer, Run, SkillCommit,
-    Version,
+    Snapshot, Version,
 };
 use image::RgbaImage;
 
@@ -69,6 +69,11 @@ pub trait Source: Send + Sync {
     /// The latest render that this build at work made for itself, only when it is another than at the last call; with
     /// `anew` in any case. Right after an `activity` that had the build. `side` as in `picture`.
     fn render(&self, run: &Run, anew: bool, side: u32) -> Option<RgbaImage>;
+    /// A copy of the model that this build at work has written so far, only when its bytes are others than at the last
+    /// call; with `anew` in any case. Right after an `activity` that had the build.
+    fn model_so_far(&self, run: &Run, anew: bool) -> Option<Snapshot>;
+    /// The app ends: no copy of a model stays.
+    fn finish(&self) {}
     /// How many jobs may run at once on this PC.
     fn limit(&self) -> u32;
     /// `side` is how large it will be shown, for a source that draws it.

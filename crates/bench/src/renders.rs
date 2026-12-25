@@ -2,32 +2,21 @@
 //! tells whose it is.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, VecDeque};
-use std::fs::{self, File};
+use std::collections::HashMap;
+use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use crate::Run;
-use crate::files::{is_link, is_reparse};
-use crate::runner::noted_work;
+use crate::written::{Stamp, files, is_still, work_folder};
 
-/// Copies of frozen files: nothing in them is a render of the build.
-const FROZEN: [&str; 3] = ["refs", ".claude", ".agents"];
-const DEPTH: u32 = 4;
-const ENTRIES: usize = 5000;
 const LARGEST: u64 = 32 << 20;
 /// Those of 8K. A small file can claim far more, and whoever shows it would have to hold them all.
 const MOST_PIXELS: u64 = 7680 * 4320;
 /// Blender writes its texts before the picture data, well within this.
 const HEAD: u64 = 16 << 10;
-/// How long a file has not changed before it is taken: a younger one may still be written.
-const STILL: Duration = Duration::from_secs(1);
 const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const END: &[u8] = b"\0\0\0\0IEND\xae\x42\x60\x82";
-
-/// When a file was written and how long it is: another of either is another picture.
-type Stamp = (SystemTime, u64);
 
 /// Follows the renders that a build at work makes for itself.
 pub struct Renders {
@@ -48,15 +37,12 @@ impl Renders {
 
     /// The bytes of the latest one (a PNG), only when it is another than at the last look.
     pub fn look(&mut self) -> Option<Vec<u8>> {
-        let folder = noted_work(&self.run).ok()??;
-        if folder.parent().is_some_and(is_link) {
-            return None;
-        }
+        let folder = work_folder(&self.run)?;
         self.latest(&folder)
     }
 
     fn latest(&mut self, folder: &Path) -> Option<Vec<u8>> {
-        let mut found = pictures(folder);
+        let mut found = files(folder, "png", LARGEST);
         found.sort_by_key(|(_, stamp)| Reverse(*stamp));
         let (path, stamp) = found
             .into_iter()
@@ -67,7 +53,7 @@ impl Renders {
         {
             return None;
         }
-        if !stamp.0.elapsed().is_ok_and(|age| age >= STILL) {
+        if !is_still(stamp) {
             return None;
         }
         // Its head was read before: it may have been written anew since.
@@ -94,54 +80,6 @@ impl Renders {
         self.heads.insert(path.to_path_buf(), (stamp, render));
         render
     }
-}
-
-/// The PNGs of the folder that are small enough. No link is followed, the folder itself included.
-fn pictures(folder: &Path) -> Vec<(PathBuf, Stamp)> {
-    let mut found = Vec::new();
-    if is_link(folder) {
-        return found;
-    }
-    // The upper folders first, so that a large tree further down does not use up the entries.
-    let mut folders = VecDeque::from([(folder.to_path_buf(), 0)]);
-    let mut entries = 0;
-    while let Some((folder, depth)) = folders.pop_front() {
-        let Ok(listing) = fs::read_dir(folder) else {
-            continue;
-        };
-        for entry in listing.flatten() {
-            entries += 1;
-            if entries > ENTRIES {
-                return found;
-            }
-            let name = entry.file_name();
-            // Of the listing: no file is opened for it.
-            let Ok(data) = entry.metadata() else {
-                continue;
-            };
-            if is_reparse(&data)
-                || FROZEN
-                    .iter()
-                    .any(|frozen| name.eq_ignore_ascii_case(frozen))
-            {
-                continue;
-            }
-            let path = entry.path();
-            if data.is_dir() {
-                if depth < DEPTH {
-                    folders.push_back((path, depth + 1));
-                }
-            } else if data.len() <= LARGEST
-                && path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("png"))
-                && let Ok(written) = data.modified()
-            {
-                found.push((path, (written, data.len())));
-            }
-        }
-    }
-    found
 }
 
 /// Whether the PNG says how long its render took, as those of Blender do and textures and contact sheets do not.
@@ -190,7 +128,9 @@ fn whole(path: &Path) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::process::Command;
+    use std::time::{Duration, SystemTime};
 
     use super::*;
 
