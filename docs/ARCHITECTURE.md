@@ -191,7 +191,7 @@ Where it cannot equal Claude Code:
   has text.
 - Codex's own instructions and tools differ. A build keeps `apply_patch`, the shell, `view_image`, a clock, readers for
   MCP resources (no server is configured) and, on Astra and Sol, a tool that sends the user a message.
-- `view_image` is not in the log, so `outside` does not see the pictures it opened.
+- `view_image` is in the log without its path, so `outside` does not see the pictures it opened.
 - Cost: Codex reports tokens. `codex/price.rs` has the list prices and the date they were read; a model that is not
   there has cost 0, which means unknown. Requests above 272,000 input tokens are priced too low.
 - The time spent waiting for the model is not reported (0), and `turns` counts finished items other than reasoning.
@@ -307,8 +307,7 @@ the private parent. It does not see what a script computes, or where a `cd` went
 
 ## What a build does now
 
-`Follower` (`live.rs`) tells it from the logs alone, those of earlier parts too, and never opens the work folder: a
-handle there would make its move fail at the end. A look reads only the lines that are new and holds no file open
+`Follower` (`live.rs`) tells it from the logs alone, those of earlier parts too, and never opens the work folder. A look reads only the lines that are new and holds no file open
 between looks. It gives the kind of the tool call at work and of those that ended, without names or words of the
 model, which could tell a blind ranker whose result is whose. A command runs Blender if it names the program and gives
 it an argument; one that starts Blender through a script of its own counts as another command.
