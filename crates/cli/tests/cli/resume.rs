@@ -175,7 +175,7 @@ pub fn follow(id: &str) {
     let mut models = bench::Models::new(&experiment.runs[0]);
     for line in std::io::stdin().lines() {
         line.unwrap();
-        let bytes = models.look();
+        let bytes = models.look(None);
         let content = bytes.map(|bytes| String::from_utf8_lossy(&bytes[12..]).into_owned());
         println!("{}", content.unwrap_or_else(|| "-".into()));
     }

@@ -72,6 +72,9 @@ pub trait Source: Send + Sync {
     /// A copy of the model that this build at work has written so far, only when its bytes are others than at the last
     /// call; with `anew` in any case. Right after an `activity` that had the build.
     fn model_so_far(&self, run: &Run, anew: bool) -> Option<Snapshot>;
+    /// Whether a `.blend` of a build at work may be converted for `model_so_far`: only while a page shows the models.
+    /// Not allowed, what is under way ends. Quick.
+    fn allow_converting(&self, _allowed: bool) {}
     /// The app ends: no copy of a model stays.
     fn finish(&self) {}
     /// How many jobs may run at once on this PC.

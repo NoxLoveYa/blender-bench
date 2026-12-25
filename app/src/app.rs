@@ -401,6 +401,8 @@ impl App {
         let unseen = !window.window().is_visible() || window.window().is_minimized();
         let was_unseen = self.0.unseen.replace(unseen);
         if unseen {
+            // No page is open then.
+            self.allow_converting(false);
             return;
         }
         if was_unseen {
@@ -1046,6 +1048,10 @@ impl App {
     /// Reads the disk: for what opens, not for each redraw.
     pub fn may_give_up(&self, run: &Run) -> bool {
         self.0.source.may_give_up(run)
+    }
+
+    pub fn allow_converting(&self, allowed: bool) {
+        self.0.source.allow_converting(allowed);
     }
 
     pub fn cases_dir(&self) -> PathBuf {

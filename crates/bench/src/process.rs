@@ -45,7 +45,15 @@ pub struct Tree {
 
 impl Tree {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
-        let job = Job::new()?;
+        Self::spawn_in(Job::new(None)?, command)
+    }
+
+    /// As `spawn`, at idle priority with all that it starts, and with `memory` bytes between them at most.
+    pub fn spawn_idle(command: &mut Command, memory: usize) -> io::Result<Self> {
+        Self::spawn_in(Job::new(Some(memory))?, command)
+    }
+
+    fn spawn_in(job: Job, command: &mut Command) -> io::Result<Self> {
         let started = awake();
         // Suspended, so that it can start nothing before it is in the job.
         let mut child = command
@@ -200,6 +208,9 @@ struct ExtendedLimits {
 const BASIC_ACCOUNTING_INFORMATION: i32 = 1;
 const EXTENDED_LIMIT_INFORMATION: i32 = 9;
 const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+const LIMIT_PRIORITY_CLASS: u32 = 0x20;
+const LIMIT_JOB_MEMORY: u32 = 0x200;
+const IDLE_PRIORITY_CLASS: u32 = 0x40;
 /// `TH32CS_SNAPTHREAD`.
 const SNAP_THREADS: u32 = 0x4;
 const THREAD_SUSPEND_RESUME: u32 = 0x2;
@@ -234,7 +245,8 @@ unsafe extern "system" {
 struct Job(*mut c_void);
 
 impl Job {
-    fn new() -> io::Result<Self> {
+    /// With `idle`, at idle priority and with that much memory at most.
+    fn new(idle: Option<usize>) -> io::Result<Self> {
         // SAFETY: no attributes and no name; the handle is checked and owned by `Job`.
         let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if handle.is_null() {
@@ -243,6 +255,11 @@ impl Job {
         let job = Self(handle);
         let mut limits = ExtendedLimits::default();
         limits.basic.flags = KILL_ON_JOB_CLOSE;
+        if let Some(memory) = idle {
+            limits.basic.flags |= LIMIT_PRIORITY_CLASS | LIMIT_JOB_MEMORY;
+            limits.basic.priority_class = IDLE_PRIORITY_CLASS;
+            limits.job_memory = memory;
+        }
         // SAFETY: `limits` has the layout of JOBOBJECT_EXTENDED_LIMIT_INFORMATION and its length is passed.
         let set = unsafe {
             SetInformationJobObject(

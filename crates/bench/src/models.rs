@@ -1,5 +1,6 @@
 //! The model that a build at work has written so far, and the copies of it that are shown: the build's own file is
-//! read once and let go. Neither the name of a copy nor its place tells whose it is.
+//! read once and let go. Neither the name of a copy nor its place tells whose it is. It is the newer of the build's
+//! `.glb` and of the one that was made of its `.blend` (`Converter`).
 
 use std::fs::{self, File};
 use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher, RandomState};
@@ -7,46 +8,81 @@ use std::io::{self, Read as _};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::Run;
+use crate::convert::{Converter, Key, Want};
 use crate::files::{is_link, is_reparse};
-use crate::written::{Stamp, files, is_still, open_within, work_folder};
+use crate::written::{Stamp, files, is_still, is_still_for, open_within, work_folder};
 
 const LARGEST: u64 = 256 << 20;
+/// How long a `.blend` has not changed before it is converted.
+const SAVED: Duration = Duration::from_secs(10);
+/// How much newer than the `.glb` a `.blend` must be to be converted: an agent saves the one and exports the other just
+/// after.
+const CLEARLY: Duration = Duration::from_secs(20);
 
-/// Follows the model that a build at work writes: its `out/model.glb`, else its newest `.glb`.
+/// Follows the model that a build at work writes: its `out/model.glb`, else its newest `.glb`, or what was made of its
+/// `out/model.blend`, else of its newest `.blend`, when that is newer.
 pub struct Models {
-    run: PathBuf,
+    key: Key,
     /// The file that was read last, so that it is read once per change.
     read: Option<(PathBuf, Stamp)>,
-    /// A hash of the bytes given last, and when their file was written.
+    /// A hash of the bytes given last, and when their file was written; for a converted one that of its `.blend`.
     given: Option<(u64, SystemTime)>,
+    /// The one made of a `.blend` while it is the newest, and when that was saved.
+    converted: Option<(SystemTime, Vec<u8>)>,
 }
 
 impl Models {
     pub fn new(run: &Run) -> Self {
         Self {
-            run: run.dir.clone(),
+            key: (run.dir.clone(), run.outcome.started),
             read: None,
             given: None,
+            converted: None,
         }
     }
 
-    /// The bytes of a whole GLB, only when they are others than at the last look.
-    pub fn look(&mut self) -> Option<Vec<u8>> {
-        let folder = work_folder(&self.run)?;
-        self.latest(&folder)
+    /// The next look gives the latest one in any case.
+    pub fn again(&mut self) {
+        (self.read, self.given) = (None, None);
     }
 
-    fn latest(&mut self, folder: &Path) -> Option<Vec<u8>> {
-        let named = named(folder);
-        let is_named = named.is_some();
-        let newest = || {
-            let found = files(folder, "glb", LARGEST).into_iter();
-            found.max_by_key(|(_, stamp)| *stamp)
-        };
-        let (path, stamp) = named.or_else(newest)?;
+    /// The bytes of a whole GLB, only when they are others than at the last look. With a converter a newer `.blend` is
+    /// asked for, and what it made comes with a later look.
+    pub fn look(&mut self, converter: Option<&Converter>) -> Option<Vec<u8>> {
+        let folder = work_folder(&self.key.0)?;
+        if let Some((at, bytes)) = converter.and_then(|c| c.take(&self.key)) {
+            self.take(at, bytes);
+        }
+        let glb = newest(&folder, "glb");
+        let exported = glb.as_ref().map(|(_, (at, _), _)| *at);
+        let news = self.latest(&folder, glb);
+        if let Some(converter) = converter {
+            converter.want(&self.key, self.wanted(&folder, exported), exported);
+        }
+        news
+    }
+
+    /// One that was made of a `.blend` that was saved at `at`. An older one than what was given never comes back.
+    fn take(&mut self, at: SystemTime, bytes: Vec<u8>) {
+        if self.given.is_none_or(|(_, given)| given < at) {
+            self.converted = Some((at, bytes));
+        }
+    }
+
+    /// `glb`: the one that `newest` found.
+    fn latest(&mut self, folder: &Path, glb: Option<Found>) -> Option<Vec<u8>> {
+        let is_newer = |at| glb.as_ref().is_none_or(|(_, stamp, _)| stamp.0 <= at);
+        if let Some((at, bytes)) = &self.converted
+            && is_newer(*at)
+        {
+            let is_given = self.given.is_some_and(|(_, given)| given == *at);
+            let (at, bytes) = (*at, (!is_given).then(|| bytes.clone())?);
+            return self.give(bytes, at);
+        }
+        let (path, stamp, is_named) = glb?;
         if self.read.as_ref() == Some(&(path.clone(), stamp)) {
             return None;
         }
@@ -59,19 +95,61 @@ impl Models {
         }
         let bytes = whole(folder, &path)?;
         self.read = Some((path, stamp));
+        self.converted = None;
+        self.give(bytes, stamp.0)
+    }
+
+    /// `bytes`, when they are others than those given last.
+    fn give(&mut self, bytes: Vec<u8>, at: SystemTime) -> Option<Vec<u8>> {
         let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(&bytes);
-        let before = self.given.replace((hash, stamp.0));
+        let before = self.given.replace((hash, at));
         before.is_none_or(|(old, _)| old != hash).then_some(bytes)
+    }
+
+    /// The `.blend` to convert, if one is newer than what shows and has been left alone for a while.
+    fn wanted(&self, folder: &Path, exported: Option<SystemTime>) -> Option<Want> {
+        let (blend, stamp, _) = newest(folder, "blend")?;
+        let converted = self.converted.as_ref().map(|(at, _)| *at);
+        let exported = exported.map(|at| at + CLEARLY);
+        // Also of a `.glb` that is gone or being written anew.
+        let given = self.given.map(|(_, at)| {
+            if converted == Some(at) {
+                at
+            } else {
+                at + CLEARLY
+            }
+        });
+        let floor = [converted, exported, given].into_iter().flatten().max();
+        let is_news = floor.is_none_or(|floor| stamp.0 > floor);
+        // `out/model.blend` is found whatever its size.
+        (is_news && stamp.1 <= LARGEST && is_still_for(stamp, SAVED)).then(|| Want {
+            folder: folder.into(),
+            blend,
+            stamp,
+            shown: self.given.map(|(_, at)| at),
+        })
     }
 }
 
-/// `out/model.glb`, when there is one. It goes before every other.
-fn named(folder: &Path) -> Option<(PathBuf, Stamp)> {
+/// A file, its stamp, and whether it is `out/model.<its extension>`.
+type Found = (PathBuf, Stamp, bool);
+
+/// `out/model.<extension>`, when there is one, which goes before every other; else the newest one.
+fn newest(folder: &Path, extension: &str) -> Option<Found> {
+    if let Some((path, stamp)) = named(folder, extension) {
+        return Some((path, stamp, true));
+    }
+    let found = files(folder, extension, LARGEST).into_iter();
+    let (path, stamp) = found.max_by_key(|(_, stamp)| *stamp)?;
+    Some((path, stamp, false))
+}
+
+fn named(folder: &Path, extension: &str) -> Option<(PathBuf, Stamp)> {
     let out = folder.join("out");
     if is_link(folder) || is_link(&out) {
         return None;
     }
-    let path = out.join("model.glb");
+    let path = out.join("model").with_extension(extension);
     let data = fs::symlink_metadata(&path).ok()?;
     if !data.is_file() || is_reparse(&data) {
         return None;
@@ -81,7 +159,7 @@ fn named(folder: &Path) -> Option<(PathBuf, Stamp)> {
 
 /// All of the GLB in the work folder `folder`, or none while it is not all there: its head says how long it is. The
 /// file is open only meanwhile, and shared for all.
-fn whole(folder: &Path, path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn whole(folder: &Path, path: &Path) -> Option<Vec<u8>> {
     let mut file = open_within(folder, path)?;
     let length = file.metadata().ok()?.len();
     if length > LARGEST {
@@ -156,6 +234,22 @@ impl Snapshots {
         Some(copy)
     }
 
+    /// A new folder of this app for a conversion, which removes it.
+    pub(crate) fn room(&self) -> Option<PathBuf> {
+        let closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if *closed {
+            return None;
+        }
+        let room = self.folder.join(any_name());
+        fs::create_dir_all(&room).ok()?;
+        Some(room)
+    }
+
+    /// The file that the one app at work with Blender holds.
+    pub(crate) fn turn(&self) -> PathBuf {
+        self.folder.with_file_name("blender.lock")
+    }
+
     /// Removes every copy, also those still in use, and none is made from now on: for the end of the app.
     pub fn close(&self) {
         let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -176,7 +270,7 @@ impl Snapshots {
 }
 
 /// Random: it tells nothing of the model, its run or how many came before.
-fn any_name() -> String {
+pub(crate) fn any_name() -> String {
     format!("{:016x}", RandomState::new().hash_one(0))
 }
 
@@ -209,9 +303,10 @@ mod tests {
 
     fn follower() -> Models {
         Models {
-            run: PathBuf::new(),
+            key: (PathBuf::new(), None),
             read: None,
             given: None,
+            converted: None,
         }
     }
 
@@ -222,7 +317,7 @@ mod tests {
         let (first, next) = (glb("first"), glb("the next one"));
         let mut models = follower();
         write(&file, &first, 60);
-        assert_eq!(models.latest(&folder), Some(first.clone()));
+        assert_eq!(latest(&mut models, &folder), Some(first.clone()));
         // Half of it, more than all of it, another format and another version of the format.
         let longer = [&next[..], b"x"].concat();
         let mut other = next.clone();
@@ -234,12 +329,12 @@ mod tests {
             (20, &other),
         ] {
             write(&file, bytes, age);
-            assert_eq!(models.latest(&folder), None, "{age}");
+            assert_eq!(latest(&mut models, &folder), None, "{age}");
         }
         write(&file, &next, 0);
-        assert_eq!(models.latest(&folder), None);
+        assert_eq!(latest(&mut models, &folder), None);
         write(&file, &next, 2);
-        assert_eq!(models.latest(&folder), Some(next));
+        assert_eq!(latest(&mut models, &folder), Some(next));
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -249,11 +344,11 @@ mod tests {
         let file = folder.join("out/model.glb");
         let mut models = follower();
         write(&file, &glb("one"), 60);
-        assert!(models.latest(&folder).is_some());
+        assert!(latest(&mut models, &folder).is_some());
         write(&file, &glb("one"), 30);
-        assert_eq!(models.latest(&folder), None);
+        assert_eq!(latest(&mut models, &folder), None);
         write(&file, &glb("two"), 20);
-        assert_eq!(models.latest(&folder), Some(glb("two")));
+        assert_eq!(latest(&mut models, &folder), Some(glb("two")));
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -263,17 +358,98 @@ mod tests {
         let mut models = follower();
         write(&folder.join("old.glb"), &glb("old"), 60);
         write(&folder.join("part.GLB"), &glb("part"), 30);
-        assert_eq!(models.latest(&folder), Some(glb("part")));
+        assert_eq!(latest(&mut models, &folder), Some(glb("part")));
         // Written anew: the one before it is not shown in its place.
         write(&folder.join("part.GLB"), b"glTF", 20);
-        assert_eq!(models.latest(&folder), None);
+        assert_eq!(latest(&mut models, &folder), None);
         // Also one that is older than what was shown.
         write(&folder.join("out/model.glb"), &glb("model"), 40);
         write(&folder.join("part.GLB"), &glb("part anew"), 10);
-        assert_eq!(models.latest(&folder), Some(glb("model")));
+        assert_eq!(latest(&mut models, &folder), Some(glb("model")));
         // And one that is being written anew keeps its place.
         write(&folder.join("out/model.glb"), b"glTF", 5);
-        assert_eq!(models.latest(&folder), None);
+        assert_eq!(latest(&mut models, &folder), None);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    fn exported(folder: &Path) -> Option<SystemTime> {
+        newest(folder, "glb").map(|(_, (at, _), _)| at)
+    }
+
+    fn latest(models: &mut Models, folder: &Path) -> Option<Vec<u8>> {
+        models.latest(folder, newest(folder, "glb"))
+    }
+
+    /// When a file written `age` seconds ago was written.
+    fn ago(file: &Path, age: u64) -> SystemTime {
+        write(file, b"BLENDER", age);
+        fs::metadata(file).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn the_newer_of_the_two_shows_and_an_older_one_never_comes_back() {
+        let folder = scratch("models-newer");
+        let (file, blend) = (folder.join("out/model.glb"), folder.join("out/model.blend"));
+        let mut models = follower();
+        write(&file, &glb("exported"), 500);
+        assert_eq!(latest(&mut models, &folder), Some(glb("exported")));
+        let saved = ago(&blend, 400);
+        models.take(saved, glb("converted"));
+        assert_eq!(latest(&mut models, &folder), Some(glb("converted")));
+        // Given once. The older file stays away, also written anew, and while it is being written.
+        assert_eq!(latest(&mut models, &folder), None);
+        for bytes in [&glb("exported")[..], b"glTF"] {
+            write(&file, bytes, 450);
+            assert_eq!(latest(&mut models, &folder), None);
+        }
+        // Unless the next look is asked for the latest.
+        models.again();
+        assert_eq!(latest(&mut models, &folder), Some(glb("converted")));
+        write(&file, &glb("the next export"), 300);
+        assert_eq!(latest(&mut models, &folder), Some(glb("the next export")));
+        // Too late: it was saved before the model that shows was written.
+        models.take(saved, glb("converted"));
+        assert_eq!(latest(&mut models, &folder), None);
+        models.again();
+        assert_eq!(latest(&mut models, &folder), Some(glb("the next export")));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn only_a_blend_that_is_left_alone_and_clearly_newer_is_converted() {
+        let folder = scratch("models-wanted");
+        let mut models = follower();
+        let wanted = |models: &Models| {
+            let want = models.wanted(&folder, exported(&folder));
+            want.map(|want| want.blend)
+        };
+        // Not a backup, and not one of the pictures that the build was given.
+        fs::create_dir(folder.join("refs")).unwrap();
+        ago(&folder.join("refs/given.blend"), 100);
+        ago(&folder.join("part.blend1"), 100);
+        assert_eq!(wanted(&models), None);
+        ago(&folder.join("part.blend"), 100);
+        assert_eq!(wanted(&models), Some(folder.join("part.blend")));
+        ago(&folder.join("out/model.blend"), 200);
+        assert_eq!(wanted(&models), Some(folder.join("out/model.blend")));
+        // Still being saved.
+        ago(&folder.join("out/model.blend"), 2);
+        assert_eq!(wanted(&models), None);
+        // Saved just before the export, or just after it, as agents do.
+        write(&folder.join("out/model.glb"), &glb("exported"), 100);
+        assert!(latest(&mut models, &folder).is_some());
+        for age in [110, 90] {
+            ago(&folder.join("out/model.blend"), age);
+            assert_eq!(wanted(&models), None, "{age}");
+        }
+        let saved = ago(&folder.join("out/model.blend"), 50);
+        assert!(wanted(&models).is_some());
+        // Not anew while what was made of it shows, but the next one, however soon.
+        models.take(saved, glb("converted"));
+        assert!(latest(&mut models, &folder).is_some());
+        assert_eq!(wanted(&models), None);
+        ago(&folder.join("out/model.blend"), 45);
+        assert!(wanted(&models).is_some());
         fs::remove_dir_all(&folder).unwrap();
     }
 
