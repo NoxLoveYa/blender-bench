@@ -4,7 +4,7 @@ mod build;
 mod photograph;
 mod recover;
 mod review;
-mod session;
+pub(crate) mod session;
 mod stagger;
 
 pub use review::may_have_answer;

@@ -297,6 +297,14 @@ changes) that are not in the work folder, Blender's folder, Windows, or a temp f
 It also lists relative paths that climb two folders or more (`../..`), read as if from the work folder; one folder up is
 the private parent. It does not see what a script computes, or where a `cd` went.
 
+## What a build does now
+
+`Follower` (`live.rs`) tells it from the logs alone, those of earlier parts too, and never opens the work folder: a
+handle there would make its move fail at the end. A look reads only the lines that are new and holds no file open
+between looks. It gives the kind of the tool call at work and of those that ended, without names or words of the
+model, which could tell a blind ranker whose result is whose. A command runs Blender if it names the program and gives
+it an argument; one that starts Blender through a script of its own counts as another command.
+
 ## Pictures
 
 They start when no build of the experiment is left. Yaw 0 looks at the front, 90 at the model's left. One picture width per model, from its
