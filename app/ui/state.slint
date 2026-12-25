@@ -33,6 +33,10 @@ export struct HomeRow {
     versions: string,
     // Its files do not read, and why: its title is its id, and little else is known. "" when they do.
     damage: string,
+    // Nothing works on it. Else its bin is locked.
+    removable: bool,
+    // It is being removed: nothing of it can be used.
+    removing: bool,
     // What it does now, with its icon.
     state: string,
     icon: string,
@@ -68,6 +72,10 @@ export global Home {
     callback opened(int);
     // The button of the row.
     callback acted(int);
+    // Its bin.
+    callback remove-asked(int);
+    // Counts up when the list takes the keys again.
+    in property <int> refocus;
     callback retried();
     // The place of one picture, in pixels of the screen.
     callback sized(int, int);

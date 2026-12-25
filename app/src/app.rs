@@ -56,6 +56,8 @@ pub struct Data {
     pub running: Vec<String>,
     /// The ids of those that are being started or stopped.
     changing: Vec<String>,
+    /// The ids of those that are being removed.
+    removing: Vec<String>,
     /// The id of the open one.
     pub open: Option<String>,
 }
@@ -82,9 +84,13 @@ impl Data {
         self.running.iter().any(|r| r == id)
     }
 
-    /// It is being started or stopped.
+    /// It is being started, stopped or removed.
     pub fn is_changing(&self, id: &str) -> bool {
-        self.changing.iter().any(|c| c == id)
+        self.changing.iter().any(|c| c == id) || self.is_removing(id)
+    }
+
+    pub fn is_removing(&self, id: &str) -> bool {
+        self.removing.iter().any(|r| r == id)
     }
 }
 
@@ -511,7 +517,9 @@ impl App {
     /// Before the process ends: what the user asked a benchmark to do is still done, and what they wrote is saved.
     pub fn finish(&self) {
         rank::left(self);
-        while self.data(|d| !d.changing.is_empty()) || rank::is_saving(self) {
+        while self.data(|d| !d.changing.is_empty() || !d.removing.is_empty())
+            || rank::is_saving(self)
+        {
             let Some(done) = self.0.jobs.wait_done() else {
                 break;
             };
@@ -875,6 +883,77 @@ impl App {
             ..Ask::default()
         };
         self.ask(&ask, move |app, _| app.stop(id));
+    }
+
+    /// Its bin and its menu offer this only while nothing works on it and nothing is being done to it.
+    pub fn ask_to_remove(&self, id: String) {
+        let Some((title, finished)) = self.data(|d| {
+            if d.is_running(&id) || d.is_changing(&id) {
+                return None;
+            }
+            match d.experiment(&id) {
+                Some(e) => Some((e.title.clone(), Counts::of(e).is_finished())),
+                // Of a damaged one the builds are not known, and none can go on.
+                None => d.damaged(&id).map(|damaged| (damaged.id.clone(), true)),
+            }
+        }) else {
+            return;
+        };
+        // The kit gives Enter and the focus to the main button: that is the one that keeps it.
+        let ask = Ask {
+            title: &format!("Remove \"{title}\"?"),
+            text: &words::remove(finished),
+            main: "Cancel",
+            far: "Remove",
+            ..Ask::default()
+        };
+        self.ask(&ask, move |app, answer| {
+            if answer == Answer::Far {
+                app.remove(id);
+            }
+        });
+    }
+
+    fn remove(&self, id: String) {
+        // A second click came before the first one was drawn.
+        if self.data(|d| d.is_changing(&id)) {
+            return;
+        }
+        let row = home::row_of(self, &id);
+        let is_open = self.data(|d| d.open.as_deref() == Some(&*id));
+        self.0.data.borrow_mut().removing.push(id.clone());
+        if is_open && shows_one(self.screen()) {
+            self.window().global::<crate::ui::Details>().set_open(false);
+            // What is written is saved now, before the removal: both wait on the thread of the looks.
+            self.go(Screen::Home);
+        } else {
+            self.draw_buttons();
+        }
+        // It is not missed as one that somebody else took away.
+        if is_open {
+            self.0.data.borrow_mut().open = None;
+        }
+        // On the thread of the looks, so that none reads it half gone and every save of it has ended.
+        self.look_after(
+            move |source| (source.remove_experiment(&id), source.folder(&id), id),
+            move |app, (removed, folder, id)| {
+                app.0.data.borrow_mut().removing.retain(|r| *r != id);
+                let is_listed =
+                    app.data(|d| d.experiment(&id).is_some() || d.damaged(&id).is_some());
+                if !is_listed {
+                    rank::forget(app, &id);
+                    app.0.cache.borrow_mut().forget_under(&folder);
+                }
+                // The engine names no version in these, so they are told as they are, blind or not.
+                if let Err(trouble) = removed {
+                    app.kit().error(&trouble);
+                }
+                app.draw_buttons();
+                if app.screen() == Screen::Home && !app.window().global::<Question>().get_open() {
+                    home::focus(app, row);
+                }
+            },
+        );
     }
 
     pub fn open_folder(&self, folder: PathBuf) {

@@ -84,9 +84,13 @@ pub fn builds(count: u32) -> String {
     }
 }
 
-/// "9 of 15 done, 3 failed, 1 left out"
+/// "9 of 15 done, 3 failed, 1 left out"; "7 of 18 built" while results still wait for their pictures.
 pub fn progress(counts: Counts) -> String {
-    let done = format!("{} of {} done", counts.done, counts.all);
+    let (ready, how) = match counts.built {
+        0 => (counts.done, "done"),
+        built => (counts.done + built, "built"),
+    };
+    let done = format!("{ready} of {} {how}", counts.all);
     let parts = Some(done).into_iter();
     let parts: Vec<_> = parts
         .chain(not_done(counts.failed, counts.left_out))
@@ -175,6 +179,15 @@ pub const NOT_BUILT_AGAIN: &str = failed!("The build was not built again.");
 pub const NOT_LEFT_OUT: &str = failed!("The build was not left out.");
 pub const NOT_STOPPED: &str = failed!("The benchmark was not stopped.");
 pub const NOT_REVIEWED: &str = failed!("The review did not start.");
+
+/// Before a benchmark is removed. It names no version.
+pub fn remove(finished: bool) -> String {
+    let gone = "Its results, pictures, ranking and notes are deleted for good and cannot be brought back. Its case and versions stay.";
+    match finished {
+        true => gone.into(),
+        false => format!("{gone} Its unfinished builds can then not be continued."),
+    }
+}
 pub const NOT_READ: &str =
     "Another program may hold one of its files. Go back and open the ranking again.";
 /// After "Not saved: ".
@@ -682,11 +695,11 @@ pub fn silence(heard: Option<u64>, now: u64) -> String {
     format!("No sign for {}", minutes((silent / 60) as u32))
 }
 
-/// "7 of 18 builds finished": one that still waits for its pictures is not.
+/// "7 of 18 builds finished", with or without their pictures, as the bar counts them.
 pub fn finished(counts: Counts) -> String {
     format!(
         "{} of {} builds finished",
-        reviews::ended(counts),
+        reviews::ended(counts) + counts.built,
         counts.all
     )
 }
@@ -699,10 +712,6 @@ pub fn left(experiment: &Experiment) -> String {
     };
     let parts = [
         (count(|o| o.state == State::Building), "building"),
-        (
-            count(|o| matches!(o.state, State::Built | State::Photographing)),
-            "getting pictures",
-        ),
         (count(|o| o.state == State::Waiting && !o.lost), "waiting"),
         (count(reviews::is_lost), "cut off"),
         (count(|o| o.state == State::Failed), "failed"),
@@ -1231,6 +1240,22 @@ mod tests {
         let mut behind = running("Wooden crate", "");
         behind.runs[0].outcome.reason = SAME_VERSION.into();
         assert_eq!(benchmark_line(&behind, false), "0 of 1 done");
+    }
+
+    #[test]
+    fn a_benchmark_counts_what_is_built_before_it_has_its_pictures() {
+        let mut one = running("Wooden crate", "");
+        one.runs[0].outcome = Outcome::default();
+        one.runs = vec![one.runs[0].clone(); 3];
+        assert!(!reviews::is_begun(&one));
+        assert_eq!(progress(Counts::of(&one)), "0 of 3 done");
+        // Cut off: it waits again.
+        one.runs[0].outcome.started = Some(1);
+        assert!(reviews::is_begun(&one));
+        assert_eq!(progress(Counts::of(&one)), "0 of 3 done");
+        one.runs[1].outcome.state = State::Built;
+        assert_eq!(progress(Counts::of(&one)), "1 of 3 built");
+        assert_eq!(Counts::of(&one).share(), 1.0 / 3.0);
     }
 
     #[test]

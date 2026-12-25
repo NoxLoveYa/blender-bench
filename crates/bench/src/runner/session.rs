@@ -8,7 +8,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::build;
 use crate::files::{at, entries, patiently, write_text};
-use crate::{Outcome, Result, agent};
+use crate::{MODELS, Outcome, Provider, Result, agent};
 
 const NOTE: &str = "session.txt";
 /// In place of the id: nothing is owed, so the run is built afresh. It is on disk before anything else of a try, and
@@ -266,6 +266,29 @@ pub fn forget_transcript(model: &str, (id, folder): &(String, PathBuf)) {
     if let Err(e) = agent::forget_session(model, id, folder) {
         eprintln!("the transcript of {}: {e}", folder.display());
     }
+}
+
+/// Removes every transcript that the programs still keep of a session of the run in `dir`, whose work folder is
+/// `folder`. For a removal: also where the note is damaged or the version unknown, as each is only removed on the
+/// proof that it is of that folder. An error: one of them may still be there.
+pub fn forget_all(dir: &Path, folder: &Path) -> Result<()> {
+    let noted = note_text(dir)?.and_then(|text| Some(text.lines().next()?.to_string()));
+    let logs = logs(dir)?;
+    for provider in [Provider::Claude, Provider::OpenAi] {
+        // Any model of the provider says which program's records and logs these are.
+        let Some(model) = MODELS.iter().find(|model| model.provider == provider) else {
+            continue;
+        };
+        let said = agent::session_in(model.id, &logs);
+        for id in noted
+            .iter()
+            .chain(&said)
+            .filter(|id| agent::is_session_id(id))
+        {
+            agent::forget_session(model.id, id, folder)?;
+        }
+    }
+    Ok(())
 }
 
 /// The transcript that the program keeps of the run's session.

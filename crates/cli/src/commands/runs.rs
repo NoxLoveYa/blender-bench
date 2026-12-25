@@ -94,7 +94,11 @@ pub fn list(args: Args) -> Result<Output> {
     let (experiments, damaged) = store.scan_experiments()?;
     let all = experiments
         .iter()
-        .map(|e| look(&store, &e.id).map(|(e, status)| report::summary(&e, &status)))
+        .filter_map(|e| match look(&store, &e.id) {
+            // The owner removed it in the window since the scan.
+            Err(_) if !store.root().join("experiments").join(&e.id).is_dir() => None,
+            found => Some(found.map(|(e, status)| report::summary(&e, &status))),
+        })
         .collect::<Result<Vec<_>>>()?;
     Ok(Output::Json(json!({
         "root": report::path(store.root()),

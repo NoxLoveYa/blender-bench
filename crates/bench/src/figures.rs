@@ -241,6 +241,8 @@ pub struct Counts {
     pub failed: usize,
     pub left_out: usize,
     pub building: usize,
+    /// Built, and still without their pictures, which come once no build is left.
+    pub built: usize,
     pub all: usize,
 }
 
@@ -258,6 +260,7 @@ impl Counts {
             failed: count(State::Failed),
             left_out: count(State::LeftOut),
             building: count(State::Building),
+            built: count(State::Built) + count(State::Photographing),
             all: experiment.runs.len(),
         }
     }
@@ -266,9 +269,9 @@ impl Counts {
         self.done + self.failed + self.left_out == self.all
     }
 
-    /// 0 to 1.
+    /// 0 to 1: how many builds are over, with or without their pictures.
     pub fn share(self) -> f32 {
-        (self.done + self.failed + self.left_out) as f32 / self.all.max(1) as f32
+        (self.done + self.built + self.failed + self.left_out) as f32 / self.all.max(1) as f32
     }
 }
 

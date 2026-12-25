@@ -5,6 +5,7 @@
 
 mod control;
 mod recovery;
+mod removal;
 mod resume;
 mod reviews;
 mod stagger;
@@ -33,6 +34,7 @@ fn main() {
         Some("--shell") => stand_in_shell(&args[1..]),
         Some("--linger") => linger(Path::new(&args[1])),
         Some("--window") => stand_in_window(&args),
+        Some("--remove") => removal::stand_in_removal(&args[1]),
         _ => run_tests(args.iter().find(|a| !a.starts_with('-'))),
     }
 }
@@ -80,6 +82,7 @@ fn run_tests(filter: Option<&String>) {
         .into_iter()
         .chain(control::TESTS.iter().copied())
         .chain(recovery::TESTS.iter().copied())
+        .chain(removal::TESTS.iter().copied())
         .chain(resume::TESTS.iter().copied())
         .chain(reviews::TESTS.iter().copied())
         .chain(stagger::TESTS.iter().copied())

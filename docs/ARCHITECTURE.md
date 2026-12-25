@@ -294,8 +294,8 @@ that session (`runner/session.rs`):
 - `Store::leave_out` (`bbench leave-out`) ends such a run without paying again, for good: it is `left-out`, which
   counts as ended and is in no ranking and no average. A version with all its runs left out has no place.
 - When a build ended, is left out or is built again, the program's transcript of that one session is deleted: the
-  records that were checked (below), and for Claude Code what else has the id's name in the same project folder. They
-  are under `projects/` of `CLAUDE_CONFIG_DIR` (`~/.claude`), and `sessions/` and `archived_sessions/` of `CODEX_HOME`
+  records that were checked (below), and for Claude Code what else has the id's name in the same project folder, then
+  that folder if nothing is left in it. They are under `projects/` of `CLAUDE_CONFIG_DIR` (`~/.claude`), and `sessions/` and `archived_sessions/` of `CODEX_HOME`
   (`~/.codex`). Stand-ins have these folders under `BENCH_STATE_DIR`.
 - A damaged note or log could name a session of the owner's own work. So a session is gone on with or removed only on
   proof: there is a record (`<id>.jsonl`, a rollout), and each says it is of the run's work folder, by the first `cwd`
@@ -415,6 +415,33 @@ only reads (`notes`).
   submitted. Texts that could not be saved are kept for each benchmark until its ranking is opened again.
 - `figures::human_ranking` counts the wins of each version's results over those of the others. The rules are in
   `docs/AGENT-GUIDE.md`, "notes". It is never mixed with `figures::ranking`.
+
+## Removing a benchmark
+
+`Store::remove_experiment` (`remove.rs`), which only the window calls. It takes the folder `experiments/<id>` and what
+its runs and reviews left outside it: the work folders that their `work.txt` name, the programs' records of the
+sessions that are still kept, and for Claude Code the project folders that are then empty. Cases, versions, the skills
+repo and other benchmarks stay. In this order:
+
+1. What an earlier removal could not finish is finished (step 4).
+2. It is refused while anything works on the benchmark or a start is under way (the locks of `leave_out`), and while
+   another program has one of its files, or one of a work folder, open: each file is opened once, shared with nobody.
+   So far nothing is removed. Of a blind benchmark the error names the file alone, as its path would tell the version.
+3. `experiments/<id>` is renamed to `experiments/.removing-<id>-<time>`. This takes it out of every list in one step,
+   as no id starts with a dot. Windows renames no folder with an open file in it, so it fails, and the benchmark stays
+   whole, when anything took it in the meantime.
+4. For each run and review, under the folder's own lock: the records of its sessions, then its work folder, then the
+   empty project folders. The records go first, as only the work folder proves that they are its own (above, "A damaged
+   note or log"). The renamed folder is deleted last, and only if all went: its notes are the only way to the rest.
+
+A crash or an error after step 3 leaves the renamed folder. The next removal finishes it, and so does a window when it
+first lists the benchmarks. What the user is told then names the folder. No link or junction is followed; one in the
+place of a benchmark is removed alone.
+
+Two things can stay, as nothing names them for sure: an empty project folder of Claude Code whose name it cut (a path
+of more than 200 characters), and one of an earlier try or review pass whose transcript went long ago and whose
+`work.txt` was written over since. So is the work folder of such a try or pass, if it could not be removed at the time.
+What the programs note beside their records stays, as after every build (below).
 
 ## Environment
 

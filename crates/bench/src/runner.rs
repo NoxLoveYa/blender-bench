@@ -7,7 +7,7 @@ mod review;
 pub(crate) mod session;
 mod stagger;
 
-pub use build::noted_work;
+pub use build::{noted_work, remove_work};
 pub use review::may_have_answer;
 
 use std::collections::VecDeque;
@@ -412,7 +412,7 @@ pub fn changing(id: &str, why: &str) -> String {
 }
 
 /// The lock of an experiment. A moment of patience: a look at it by `is_running` holds it for a moment.
-fn lock(path: &Path) -> Result<File> {
+pub fn lock(path: &Path) -> Result<File> {
     let file = File::options()
         .write(true)
         .create(true)

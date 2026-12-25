@@ -16,6 +16,7 @@ mod places;
 mod process;
 mod prompt;
 mod providers;
+mod remove;
 mod renders;
 mod result;
 mod reviews;
@@ -182,6 +183,19 @@ impl Store {
         asked: SystemTime,
     ) -> Result<String> {
         worker::review(self, id, reviewer, by, asked)
+    }
+
+    /// Removes a benchmark for good: its folder, the work folders of its runs and reviews and what Claude Code or Codex
+    /// still keep of its sessions. The case and the versions stay. Refused, with nothing changed, while anything works
+    /// on it or another program has one of its files open. An error after it left the list says what is left, which a
+    /// later removal or `finish_removals` takes away. It starts nothing and costs nothing.
+    pub fn remove_experiment(&self, id: &str) -> Result<()> {
+        remove::remove(self, id)
+    }
+
+    /// Finishes the removals that a crash or an error cut short.
+    pub fn finish_removals(&self) -> Result<()> {
+        remove::finish_all(self)
     }
 
     /// Stops a benchmark, whoever started it, and waits until its processes are gone. None at work is no error. A
