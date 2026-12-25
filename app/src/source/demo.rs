@@ -108,6 +108,7 @@ fn experiment(
         case_dir: root.join("case"),
         reviews: Vec::new(),
         human_first: false,
+        mixed: true,
         judgement: None,
     }
 }

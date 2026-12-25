@@ -120,7 +120,7 @@ impl Bench {
             .join(id)
             .join("experiment.json");
         let json = fs::read_to_string(&file).unwrap();
-        let json = json.replacen('{', r#"{"human_first":true,"#, 1);
+        let json = json.replacen('{', r#"{"human_first":true,"mixed":true,"#, 1);
         fs::write(&file, json).unwrap();
         for run in ["opus-1", "opus-2"] {
             self.write_outcome(id, run, r#"{"state":"done","seconds":60}"#);
@@ -202,6 +202,7 @@ impl Source for Bench {
         let folders = folders.into_iter().flatten().flatten();
         Ok(folders
             .map(|f| f.file_name().to_string_lossy().into_owned())
+            // No id starts with a dot: the engine's own folders there do.
             .filter(|name| !name.starts_with('.'))
             .collect())
     }

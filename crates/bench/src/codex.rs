@@ -11,7 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub use log::{ending, folder_of, id_said, input_tokens, part};
+pub use log::{ending, folder_of, id_said, input_tokens, meta, part};
 
 use crate::agent::{self, ReviewInput, Session};
 use crate::files::{at, entries, find_named};
@@ -183,6 +183,11 @@ pub fn records(id: &str) -> Result<Vec<PathBuf>> {
         found.extend(find_named(&folder, depth, &is_rollout_of(id))?);
     }
     Ok(found)
+}
+
+/// Every rollout file.
+pub fn rollouts() -> Result<Vec<PathBuf>> {
+    records("")
 }
 
 /// What every session gets. `codex exec resume` refuses two of the options, so for it one is said as a setting;

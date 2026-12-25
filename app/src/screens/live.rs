@@ -282,6 +282,7 @@ fn watched(app: &App) -> Option<Arc<Experiment>> {
             _ => false,
         };
         let builds = experiment.runs.iter().any(|r| is_at_work(&r));
+        let tells = tells && !experiment.hides_order();
         (tells && builds && data.is_running(id)).then(|| experiment.clone())
     })
 }
@@ -408,7 +409,8 @@ pub fn draw(app: &App) {
             return None;
         };
         let run = |id: &String| experiment.runs.iter().find(|r| r.id == *id);
-        let runs: Vec<&Run> = places.order.iter().filter_map(run).collect();
+        let order = places.order.iter().filter(|_| !experiment.hides_order());
+        let runs: Vec<&Run> = order.filter_map(run).collect();
         let large = state.large.get();
         // Those with a model, over or so far, and of these those with a viewport, which are the slots.
         let has_model = |i: usize| {
@@ -428,7 +430,7 @@ pub fn draw(app: &App) {
         });
         update_by(&state.agents, agents.collect(), |a| a.name.clone());
         live.set_large(large.map_or(-1, |i| i as i32));
-        let is_building = experiment.runs.iter().any(|r| is_at_work(&r));
+        let is_building = runs.iter().any(is_at_work);
         let (pause, text) = words::pause(experiment);
         let (pause, text) = if is_building {
             Default::default()

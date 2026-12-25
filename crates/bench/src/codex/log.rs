@@ -187,15 +187,20 @@ pub fn ending(model: &str, log: &str, stderr: &str) -> Ending {
     }
 }
 
-/// The folder that a rollout is of: the `cwd` of its first line, `session_meta`.
-pub fn folder_of(rollout: &Path) -> io::Result<Option<String>> {
+/// What the first line of a rollout, `session_meta`, says: its `id` and `cwd`, among others. Null without one.
+pub fn meta(rollout: &Path) -> io::Result<Value> {
     let mut first = String::new();
     BufReader::new(File::open(rollout)?).read_line(&mut first)?;
-    let line: Value = serde_json::from_str(&first).unwrap_or_default();
-    let cwd = line["payload"]["cwd"].as_str();
-    Ok(cwd
-        .filter(|_| line["type"] == "session_meta")
-        .map(str::to_string))
+    let mut line: Value = serde_json::from_str(&first).unwrap_or_default();
+    Ok(match line["type"] == "session_meta" {
+        true => line["payload"].take(),
+        false => Value::Null,
+    })
+}
+
+/// The folder that a rollout is of.
+pub fn folder_of(rollout: &Path) -> io::Result<Option<String>> {
+    Ok(meta(rollout)?["cwd"].as_str().map(str::to_string))
 }
 
 #[cfg(test)]

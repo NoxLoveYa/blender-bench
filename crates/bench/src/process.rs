@@ -65,9 +65,20 @@ impl Tree {
 
     /// Waits for the process. Whatever way it ends, nothing of its tree runs after the call. Also gives how long it
     /// ran; that and `limit` do not count the time the PC slept.
-    pub fn wait(mut self, limit: Duration, stop: &AtomicBool) -> io::Result<(Ended, Duration)> {
+    pub fn wait(self, limit: Duration, stop: &AtomicBool) -> io::Result<(Ended, Duration)> {
+        self.watch(limit, stop, || {})
+    }
+
+    /// `wait`, with a `look` many times a second while it runs, and once more when it has ended by itself.
+    pub fn watch(
+        mut self,
+        limit: Duration,
+        stop: &AtomicBool,
+        mut look: impl FnMut(),
+    ) -> io::Result<(Ended, Duration)> {
         let (ended, ran) = loop {
             let status = self.child.try_wait()?;
+            look();
             let ran = awake().saturating_sub(self.started);
             if let Some(status) = status {
                 break (Ended::Exit(status), ran);

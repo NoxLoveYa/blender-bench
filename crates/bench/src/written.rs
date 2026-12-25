@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::files::{is_link, is_reparse};
-use crate::runner::noted_work;
+use crate::runner::{check_links, noted_work};
 
 /// Copies of frozen files: nothing in them was made by the build.
 const FROZEN: [&str; 3] = ["refs", ".claude", ".agents"];
@@ -19,10 +19,12 @@ const STILL: Duration = Duration::from_secs(1);
 /// When a file was written and how long it is: another of either is another file.
 pub type Stamp = (SystemTime, u64);
 
-/// The work folder of the run in `run`, when it has one that may be looked into.
+/// The work folder of the run in `run`, when it has one that may be looked into: only its own, and through no link on
+/// the way to it.
 pub fn work_folder(run: &Path) -> Option<PathBuf> {
     let folder = noted_work(run).ok()??;
-    (!folder.parent().is_some_and(is_link)).then_some(folder)
+    check_links(&folder).ok()?;
+    Some(folder)
 }
 
 pub fn is_still((written, _): Stamp) -> bool {

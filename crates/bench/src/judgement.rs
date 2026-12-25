@@ -32,6 +32,12 @@ impl Experiment {
                 .iter()
                 .any(|r| !matches!(r.outcome.state, State::Failed | State::LeftOut))
     }
+
+    /// Whether, while names are hidden, the order of the runs would tell whose a build is: then nothing is told of one
+    /// apart from the others, only how many are where.
+    pub fn hides_order(&self) -> bool {
+        self.hides_names() && !self.mixed
+    }
 }
 
 impl Judgement {

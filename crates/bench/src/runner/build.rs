@@ -23,9 +23,11 @@ use crate::{
 
 /// The file in a run or a review that says where its work folder is: the two random names under the work root.
 pub(super) const WORK_NOTE: &str = "work.txt";
-/// Why a run is lost whose work folder a record gives to another.
+/// Why a run is lost whose work folder is not surely its own.
 pub(super) const NOT_OURS: &str = "its work folder is not recorded as this benchmark's, as after a copy, a restore \
                                    from a backup or a move to another drive";
+/// The second line of a note whose folder got a record. 0.1.0 wrote neither.
+const RECORDED: &str = "recorded";
 
 pub fn work_root() -> PathBuf {
     places::state_dir().join("work")
@@ -46,9 +48,9 @@ pub fn new_work() -> PathBuf {
 }
 
 /// The work folder under `root` that a note names, if it names one that `new_work` can have made: nothing else is
-/// taken from a file, as that folder gets removed. Notes used to hold the full path.
+/// taken from a file, as that folder gets removed. Its first line names it; 0.1.0 wrote the full path.
 pub fn named(root: &Path, note: &str) -> Option<PathBuf> {
-    let note = note.trim();
+    let note = note.trim().lines().next()?;
     let names = Path::new(note)
         .strip_prefix(root)
         .ok()
@@ -65,7 +67,8 @@ pub fn note_work(dir: &Path, folder: &Path) -> Result<()> {
         .strip_prefix(work_root())
         .map_err(|e| format!("{}: {e}", folder.display()))?;
     owned::record(folder, dir)?;
-    write_durable(&dir.join(WORK_NOTE), &names.to_string_lossy())
+    let note = format!("{}\n{RECORDED}\n", names.to_string_lossy());
+    write_durable(&dir.join(WORK_NOTE), &note)
 }
 
 /// The work folder that the note in `dir` names, whoever's it is; none without a note, or with one that names none.
@@ -78,19 +81,37 @@ pub fn read_note(dir: &Path) -> Result<Option<PathBuf>> {
     }
 }
 
-/// `read_note`, but none that a record gives to another: a note can be a copy.
+/// Whether the note in `dir` says that its folder got a record: 0.1.0 wrote one line.
+fn recorded(dir: &Path) -> Result<bool> {
+    let note = dir.join(WORK_NOTE);
+    let text = fs::read(&note).map_err(at(&note))?;
+    Ok(String::from_utf8_lossy(&text).trim().lines().count() > 1)
+}
+
+/// The work folder that the note in `dir` names, only if it is surely of that run or review, as a note can be a copy or
+/// damaged: the folder's record gives it, or, for work of 0.1.0, which wrote no record, the program's own record of a
+/// session of the run names it. Nothing else is read, collected or removed.
 pub fn noted_work(dir: &Path) -> Result<Option<PathBuf>> {
-    Ok(match read_note(dir)? {
-        Some(work) if !owned::allows(&work, dir)? => None,
-        work => work,
-    })
+    let Some(work) = read_note(dir)? else {
+        return Ok(None);
+    };
+    let its = match owned::says(&work, dir)? {
+        Some(its) => its,
+        None => !recorded(dir)? && session::names_folder(dir, &work)?,
+    };
+    Ok(its.then_some(work))
 }
 
 /// Removes the work folder that the note in `dir` leads to.
 pub fn clear_work(dir: &Path) {
-    if let Ok(Some(folder)) = noted_work(dir)
-        && let Err(e) = remove_work(&folder)
-    {
+    if let Ok(Some(folder)) = noted_work(dir) {
+        remove_noted(&folder);
+    }
+}
+
+/// Removes a folder that `noted_work` gave.
+pub fn remove_noted(folder: &Path) {
+    if let Err(e) = remove_work(folder) {
         aside!("{e}");
     }
 }
@@ -174,7 +195,9 @@ fn next(model: &str, run: &Run) -> Result<Next> {
     let Some(folder) = read_note(&run.dir)? else {
         return Ok(gone);
     };
-    if !owned::allows(&folder, &run.dir)? {
+    // Without a record only work of 0.1.0 goes on, on the proof that the program's record gives below.
+    let says = owned::says(&folder, &run.dir)?;
+    if says == Some(false) || says.is_none() && recorded(&run.dir)? {
         return Ok(Next::Lost(NOT_OURS));
     }
     // An error leaves the run waiting, and its session as it is, until the link is gone.
@@ -483,9 +506,25 @@ fn attempt(
     if let Some(lead) = lead {
         lead.spawned();
     }
+    // Codex says its id only in its log, whose end a power cut can take: it goes into the note as soon as it is there.
+    // That one is it, whatever the log says later: another file can have come in its place.
+    let (mut said, mut noted) = (None, resume.is_some() || provider != Provider::OpenAi);
+    let mut note_id = |at_the_end: bool| {
+        if noted || said.is_some() && !at_the_end {
+            return;
+        }
+        if said.is_none() {
+            said = session::said_id(&version.model, &run.dir);
+        }
+        noted = said
+            .as_ref()
+            .is_some_and(|id| session::note_id(&run.dir, id));
+    };
     let (ended, ran) = tree
-        .wait(left, &work.stop)
+        .watch(left, &work.stop, || note_id(false))
         .map_err(|e| format!("{program}: {e}"))?;
+    // It can have come after the last look, or its write have failed.
+    note_id(true);
 
     outcome.seconds = used + ran.as_secs_f64();
     numbers(&version.model, &run.dir, Some(folder), outcome)?;

@@ -442,6 +442,7 @@ mod tests {
             case_dir: "".into(),
             reviews: vec![],
             human_first: false,
+            mixed: false,
             judgement: None,
         };
         let times = Times {
@@ -509,6 +510,7 @@ mod tests {
             case_dir: "".into(),
             reviews: vec![],
             human_first: false,
+            mixed: false,
             judgement: None,
         };
         for (i, &(version, seconds, score)) in runs.iter().enumerate() {

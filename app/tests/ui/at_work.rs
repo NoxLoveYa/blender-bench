@@ -1,5 +1,6 @@
 //! The page of a blind benchmark while it runs: what it keeps hidden, when it looks, and its pictures.
 
+use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -102,6 +103,37 @@ fn the_page_of_a_blind_one_that_runs_names_no_version() {
             }
         }
     }
+}
+
+/// 0.1.0 built the versions in the order they were chosen, so the build at work would tell its version.
+#[test]
+fn a_blind_one_made_by_0_1_0_tells_only_counts_while_it_runs() {
+    let bench = Bench::new("at-work-unmixed");
+    bench.add_blind("a");
+    let file = bench.root.join("experiments/a/experiment.json");
+    let new = fs::read_to_string(&file).unwrap();
+    fs::write(&file, new.replace(r#""mixed":true,"#, "")).unwrap();
+    bench.write_outcome("a", "opus-1", r#"{"state":"building","started":1}"#);
+    bench.write_outcome("a", "opus-2", r#"{"state":"waiting"}"#);
+    let picture = RgbaImage::from_pixel(40, 30, Rgba([200, 0, 0, 255]));
+    bench
+        .renders
+        .lock()
+        .unwrap()
+        .insert("opus-1".into(), picture);
+    bench.set_running("a", true);
+    let opened = open_with(bench.clone(), 1280, 800);
+    for screen in [Screen::Runs, Screen::Compare, Screen::Ranking, Screen::Rank] {
+        opened.app.open_at("a", screen);
+        a_second_later(&opened);
+        a_second_later(&opened);
+        assert!(agents(&opened).is_empty(), "{screen:?}");
+        let live = opened.window.global::<Live>();
+        assert_eq!(live.get_pause(), "The builds are at work");
+        assert_eq!(live.get_finished(), "0 of 2 builds finished");
+        assert_eq!(live.get_left(), "1 building, 1 waiting");
+    }
+    assert!(bench.looked.lock().unwrap().is_empty());
 }
 
 #[test]
