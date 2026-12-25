@@ -12,6 +12,12 @@ use crate::Run;
 use crate::outside::without_shell;
 use crate::runner::session;
 
+/// So many bytes of a build's logs are read at one look at most: a longer one is caught up with over the next looks.
+const LOOK: u64 = 32 << 20;
+/// A longer line is skipped. Well above what a line takes that holds pictures, and below `LOOK`, so that one that is
+/// not skipped fits into a look.
+const LINE: usize = 16 << 20;
+
 /// One thing an agent does. No words of the model and no names of files: they could tell a blind ranker which result
 /// is whose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -40,13 +46,17 @@ pub struct Activity {
     pub heard: Option<u64>,
 }
 
-/// Follows the logs of one build. Each look reads only what is new.
+/// Follows the logs of one build. Each look reads only what is new, and no more than `LOOK` of it.
 pub struct Follower {
     dir: PathBuf,
-    /// The logs of the earlier parts that `seen` holds.
+    /// The logs of the earlier parts.
     earlier: Vec<PathBuf>,
-    /// The bytes of the current log that `seen` holds: whole lines only.
+    /// The log that is read now: one of `earlier` by its index, or the current one after them.
+    part: usize,
+    /// The bytes of that log that are done with: whole lines, and those of a line that is skipped.
     offset: u64,
+    /// `offset` is within a line that is too long.
+    skipping: bool,
     seen: Seen,
     heard: Option<u64>,
 }
@@ -58,7 +68,9 @@ impl Follower {
         Self {
             dir: run.dir.clone(),
             earlier: Vec::new(),
+            part: 0,
             offset: 0,
+            skipping: false,
             seen: Seen::default(),
             heard: None,
         }
@@ -91,27 +103,46 @@ impl Follower {
         let current = File::open(current)
             .and_then(|file| Ok((file.metadata()?, file)))
             .ok();
-        let shorter = current
-            .as_ref()
-            .is_some_and(|(now, _)| now.len() < self.offset);
+        let shorter = self.part == self.earlier.len()
+            && current
+                .as_ref()
+                .is_some_and(|(now, _)| now.len() < self.offset);
         if earlier != self.earlier || shorter {
-            let mut seen = Seen::default();
-            for log in &earlier {
-                match File::open(log) {
-                    Ok(file) => seen.lines(file, &mut 0).ok()?,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(_) => return None,
-                }
-                seen.part_over();
-            }
-            (self.seen, self.earlier, self.offset) = (seen, earlier, 0);
+            (self.seen, self.earlier) = (Seen::default(), earlier);
+            (self.part, self.offset, self.skipping) = (0, 0, false);
         }
-        let (now, mut file) = current?;
-        let written = now.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        self.heard = Some(written.as_secs());
-        file.seek(SeekFrom::Start(self.offset)).ok()?;
-        let new = file.take(now.len() - self.offset);
-        self.seen.lines(new, &mut self.offset).ok()
+        if let Some((now, _)) = &current {
+            let written = now.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+            self.heard = Some(written.as_secs());
+        }
+        let mut left = LOOK;
+        while let Some(log) = self.earlier.get(self.part) {
+            match File::open(log).and_then(|file| Ok((file.metadata()?.len(), file))) {
+                Ok((length, file)) => {
+                    if !self.take(file, length, &mut left).ok()? {
+                        return Some(());
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+            self.seen.part_over();
+            (self.part, self.offset, self.skipping) = (self.part + 1, 0, false);
+        }
+        let (now, file) = current?;
+        self.take(file, now.len(), &mut left).ok()?;
+        Some(())
+    }
+
+    /// Reads the current `part` on, up to its byte `end` and to `left` bytes. Says whether it got to `end`.
+    fn take(&mut self, mut file: File, end: u64, left: &mut u64) -> io::Result<bool> {
+        file.seek(SeekFrom::Start(self.offset))?;
+        let new = end.saturating_sub(self.offset);
+        let now = new.min(*left);
+        *left -= now;
+        self.seen
+            .lines(file.take(now), &mut self.offset, &mut self.skipping)?;
+        Ok(now == new)
     }
 }
 
@@ -131,18 +162,39 @@ struct Seen {
 }
 
 impl Seen {
-    /// Takes the whole lines of `log` and adds their bytes to `read`. A line without its newline stays.
-    fn lines(&mut self, log: impl Read, read: &mut u64) -> io::Result<()> {
+    /// Takes the whole lines of `log` and adds their bytes to `read`. A line without its newline stays, unless it is
+    /// longer than `LINE`: then `skipping` says that what is read up to its end is dropped.
+    fn lines(&mut self, log: impl Read, read: &mut u64, skipping: &mut bool) -> io::Result<()> {
         let mut log = BufReader::new(log);
         let mut line = Vec::new();
-        while log.read_until(b'\n', &mut line)? > 0 && line.ends_with(b"\n") {
-            if let Ok(value) = serde_json::from_slice(&line) {
-                self.line(&value);
+        loop {
+            if *skipping {
+                let part = log.fill_buf()?;
+                if part.is_empty() {
+                    return Ok(());
+                }
+                let end = part.iter().position(|b| *b == b'\n');
+                let length = end.map_or(part.len(), |at| at + 1);
+                log.consume(length);
+                *read += length as u64;
+                *skipping = end.is_none();
+                continue;
+            }
+            line.clear();
+            (&mut log)
+                .take(LINE as u64 + 1)
+                .read_until(b'\n', &mut line)?;
+            if line.ends_with(b"\n") {
+                if let Ok(value) = serde_json::from_slice(&line) {
+                    self.line(&value);
+                }
+            } else if line.len() > LINE {
+                *skipping = true;
+            } else {
+                return Ok(());
             }
             *read += line.len() as u64;
-            line.clear();
         }
-        Ok(())
     }
 
     fn line(&mut self, line: &Value) {
@@ -318,7 +370,9 @@ mod tests {
         Follower {
             dir,
             earlier: Vec::new(),
+            part: 0,
             offset: 0,
+            skipping: false,
             seen: Seen::default(),
             heard: None,
         }
@@ -435,6 +489,51 @@ mod tests {
         // A log that got shorter is another one.
         fs::write(f.dir.join(session::LOG), "").unwrap();
         assert_eq!(now_and_steps(&mut f), (Starting, vec![Writing, Reading]));
+        fs::remove_dir_all(&f.dir).unwrap();
+    }
+
+    /// Looks until the steps are so many, and says how many looks that took.
+    fn looks_until(follower: &mut Follower, steps: usize) -> usize {
+        (1..=8)
+            .find(|_| follower.look().steps.len() == steps)
+            .unwrap_or_else(|| panic!("not {steps} steps after 8 looks"))
+    }
+
+    #[test]
+    fn a_line_without_an_end_is_skipped_and_not_read_again() {
+        let mut f = follower("endless");
+        add(&f, &used("a", "Write", json!({})));
+        add(&f, &"x".repeat(40 << 20));
+        for _ in 0..3 {
+            assert_eq!(now_and_steps(&mut f), (Writing, vec![]));
+        }
+        let length = fs::metadata(f.dir.join(session::LOG)).unwrap().len();
+        assert_eq!(f.offset, length);
+        add(&f, "\n");
+        add(&f, &answered("a", json!({})));
+        add(&f, &used("b", "Grep", json!({})));
+        assert_eq!(now_and_steps(&mut f), (Reading, vec![Writing]));
+        fs::remove_dir_all(&f.dir).unwrap();
+    }
+
+    #[test]
+    fn a_log_longer_than_one_look_is_caught_up_with() {
+        let mut f = follower("long");
+        let long = json!({"file_path": "a.py", "content": "x".repeat(1 << 20)});
+        for n in 0..40 {
+            let id = n.to_string();
+            add(&f, &used(&id, "Write", long.clone()));
+            add(&f, &answered(&id, json!({})));
+        }
+        assert!(looks_until(&mut f, 40) > 1);
+        assert_eq!(f.look().now, Thinking);
+        // Also as an earlier part, with the next one after it.
+        session::put_aside(&f.dir).unwrap();
+        add(&f, &used("a", "Grep", json!({})));
+        add(&f, &answered("a", json!({})));
+        assert!(looks_until(&mut f, 41) > 1);
+        let (now, steps) = now_and_steps(&mut f);
+        assert_eq!((now, steps.last()), (Thinking, Some(&Reading)));
         fs::remove_dir_all(&f.dir).unwrap();
     }
 

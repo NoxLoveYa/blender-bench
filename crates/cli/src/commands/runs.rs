@@ -199,8 +199,10 @@ pub fn resume(args: Args) -> Result<Output> {
     let asked = SystemTime::now();
     let id = args.word("the id of the benchmark")?;
     let store = Store::find()?;
-    experiment(&store, id)?;
-    store.start(id, asked)?;
+    let found = experiment(&store, id)?;
+    store
+        .start(id, asked)
+        .map_err(|e| report::told(&found, &e))?;
     let (experiment, status) = look(&store, id)?;
     Ok(Output::Json(report::summary(&experiment, &status)))
 }

@@ -328,6 +328,15 @@ impl App {
         self.work_on(&self.0.jobs.tasks, work, then);
     }
 
+    /// As `work`, for the reads of the builds at work, which wait for each other only.
+    pub fn read_live<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&dyn Source) -> T + Send + 'static,
+        then: impl FnOnce(&App, T) + Send + 'static,
+    ) {
+        self.work_on(&self.0.jobs.live, work, then);
+    }
+
     fn work_on<T: Send + 'static>(
         &self,
         tasks: &Tasks,

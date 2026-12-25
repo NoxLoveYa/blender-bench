@@ -70,6 +70,8 @@ pub struct Jobs {
     pub tasks: Tasks,
     /// The looks at what changed: a stop that takes its time does not hold them up.
     pub looks: Tasks,
+    /// The reads of what the builds at work do: a long log or a large render holds up nothing the user asks for.
+    pub live: Tasks,
     done: Receiver<Done>,
     /// Asked for and not back yet.
     open: Arc<AtomicUsize>,
@@ -94,7 +96,7 @@ impl Jobs {
                 open: open.clone(),
             }
         };
-        let (tasks, looks) = (worker(), worker());
+        let (tasks, looks, live) = (worker(), worker(), worker());
         let board = Arc::new(Board::default());
         let cores = thread::available_parallelism().map_or(4, |n| n.get());
         for _ in 0..cores.saturating_sub(2).clamp(1, 4) {
@@ -104,6 +106,7 @@ impl Jobs {
         Self {
             tasks,
             looks,
+            live,
             done,
             open,
             board,

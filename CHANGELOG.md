@@ -16,6 +16,8 @@
 - A blind benchmark shows live the latest render of each agent at work, what the agent does now and its time. The agents
   are only "Agent 1", "Agent 2": which version each one is stays hidden until you have ranked the results. In Runs, a
   build at work says what it does now and shows its latest render.
+- While you have not ranked a blind benchmark, `bbench wait` gives how many of its runs are in each state, and no
+  longer each run with its time: that would tell which agent is which. `bbench show` still gives everything.
 - In a new version, "Skills" is now called "Skills and agent": the agent prompt was always copied along with the skills.
 
 ## 0.1.0 - 2026-12-25

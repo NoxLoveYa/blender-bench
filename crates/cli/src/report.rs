@@ -1,5 +1,6 @@
 //! What the JSON of the commands is made of. `docs/AGENT-GUIDE.md` names every field.
 
+use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -394,6 +395,17 @@ pub fn human(experiment: &Experiment) -> &'static str {
     }
 }
 
+/// What the engine says, without the ids of runs while the names are hidden: a reason or an error can name a run, as
+/// in the path of one of its files.
+pub fn told(experiment: &Experiment, text: &str) -> String {
+    let runs = experiment.runs.iter().filter(|_| experiment.hides_names());
+    let mut ids: Vec<&str> = runs.map(|r| r.id.as_str()).collect();
+    // The longer first: one id can be the end of another.
+    ids.sort_by_key(|id| Reverse(id.len()));
+    ids.iter()
+        .fold(text.into(), |text, id| text.replace(id, "(hidden)"))
+}
+
 /// One benchmark in a few fields, as in `list`.
 pub fn summary(experiment: &Experiment, status: &Status) -> Value {
     json!({
@@ -404,7 +416,7 @@ pub fn summary(experiment: &Experiment, status: &Status) -> Value {
         "case_id": experiment.case.id,
         "version_ids": experiment.versions.iter().map(|v| &v.id).collect::<Vec<_>>(),
         "status": status.name,
-        "reason": status.reason,
+        "reason": told(experiment, &status.reason),
         "running": status.running,
         "human": human(experiment),
         "counts": counts(experiment, status.running),
@@ -423,17 +435,25 @@ fn listed(experiment: &Experiment) -> Vec<&Run> {
     runs
 }
 
-/// With the state of each run, as `wait` gives it.
+/// As `wait` gives it: with the state of each run, but while the names are hidden only the counts. The owner's window
+/// shows each build at work with its time, so a time or a state of one run would tell which it is.
 pub fn brief(experiment: &Experiment, status: &Status) -> Value {
     let mut value = summary(experiment, status);
-    value["runs"] = listed(experiment)
-        .into_iter()
-        .map(|r| Value::Object(short_run(r, status.running)))
-        .collect();
+    if !experiment.hides_names() {
+        value["runs"] = listed(experiment)
+            .into_iter()
+            .map(|r| Value::Object(short_run(r, status.running)))
+            .collect();
+    }
     value["reviews"] = experiment
         .reviews
         .iter()
-        .map(|r| review_brief(r, status.running))
+        .map(|r| {
+            let mut review = review_brief(r, status.running);
+            let reason = told(experiment, review["reason"].as_str().unwrap_or_default());
+            review["reason"] = json!(reason);
+            review
+        })
         .collect();
     value
 }
@@ -463,6 +483,8 @@ pub fn whole(experiment: &Experiment, status: &Status) -> Value {
         })
         .collect();
     let mut value = summary(experiment, status);
+    // Who asks for everything is told the runs, so also the reason as it is.
+    value["reason"] = json!(status.reason);
     value["parallel"] = json!(experiment.parallel);
     value["human_first"] = json!(experiment.human_first);
     value["has_notes"] = json!(experiment.judgement.as_ref().is_some_and(|j| j.has_notes()));
