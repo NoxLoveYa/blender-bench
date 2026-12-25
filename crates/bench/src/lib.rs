@@ -12,6 +12,7 @@ macro_rules! aside {
 mod agent;
 mod claude;
 mod codex;
+mod convert;
 mod detach;
 pub mod figures;
 mod files;
@@ -36,6 +37,8 @@ mod store;
 mod worker;
 mod written;
 
+pub use agent::blender;
+pub use convert::{Converter, Pace, Want};
 pub use detach::{ascii, launch};
 pub use freeze::{set_skills_repo, skills_repo};
 pub use letters::letter;

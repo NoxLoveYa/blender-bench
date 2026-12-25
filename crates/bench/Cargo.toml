@@ -10,3 +10,8 @@ publish.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[[test]]
+name = "convert"
+# The test program is also the stand-in for Blender.
+harness = false

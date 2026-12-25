@@ -298,7 +298,10 @@ fn watched(app: &App) -> Option<Arc<Experiment>> {
 
 /// Reads what the builds at work do and render, if the screen that is open tells it.
 pub fn look(app: &App) {
-    let Some(experiment) = watched(app) else {
+    let watched = watched(app);
+    // Before all else: when the page is left or cannot draw, a conversion ends at once.
+    app.allow_converting(watched.is_some() && shows(app) && !viewport::is_flat(app));
+    let Some(experiment) = watched else {
         return app.live().leave();
     };
     if app.live().looking.borrow().is_some() {

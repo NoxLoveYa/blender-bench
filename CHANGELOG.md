@@ -11,9 +11,9 @@ New:
   models turn together. Where 3D does not work, the pictures show as before.
 - Compare shows the results as live 3D models too, as many as you choose, with the reference beside them. The buttons
   for the angles show the pictures a reviewer sees.
-- While a blind benchmark runs, every build has its place on the page from the start. Its model stands there in 3D as
-  soon as it has written one, marked "So far". When the build is finished its final model takes over, and a click opens
-  it large.
+- While a blind benchmark runs, every build has its place on the page from the start. Its model stands there in 3D soon
+  after it has first saved it, also as a `.blend`, marked "So far". When the build is finished its final model takes
+  over, and a click opens it large.
 - When a build writes a newer model, the one on the page turns into it: a wave climbs through what changed, and only
   through the surface if just that did. With "Animation effects" off in Windows it changes at once.
 
@@ -27,7 +27,7 @@ Changed:
 Known limits:
 
 - 3D needs a graphics card with DirectX 12.
-- A build shows in 3D while it runs only once it has written a `.glb`; until then its renders show.
+- While a build runs, some of its materials can look plain until it is finished.
 - Many very detailed models that turn while they change can be less smooth.
 
 ## 0.1.1 - 2026-12-25

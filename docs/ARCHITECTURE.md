@@ -12,6 +12,7 @@ window (native-ui-kit), `crates/cli` is `bbench`, the same for agents (`docs/AGE
 cases/<id>/case.json, prompt.md, refs/     tracked
 versions/<id>.json                         tracked
 blender/photograph.py                      checks and renders one result
+blender/convert.py                         makes a `.glb` of the `.blend` of a build at work: see "What a build does now"
 experiments/.holds/<id>.hold               against a removal: see "Removing a benchmark"
 experiments/<id>/                          not tracked
   experiment.json                          title, created, parallel, order of the runs; written last
@@ -387,11 +388,31 @@ What it renders and models is read from its work folder, once a file has not cha
 open (`written.rs`). No link leads out of it: a file or folder is read only if its open handle says that it lies in the
 work folder (`open_within`), as a link may have taken its place since it was found. `Renders` gives its latest render.
 `Models` gives its model so far: `out/model.glb`, else the newest other `.glb`, 256 MB at most, and only a whole one, as
-long as its head says. The same bytes again are no new model. A session that goes on has the same folder, so what it had
+long as its head says, or the one made of its `.blend` when that is newer (below). The same bytes again are no new model. A session that goes on has the same folder, so what it had
 written shows again. The app copies each model into a folder of its own in the temp folder, `blender-bench-models`, under
 random names (`Snapshots`), and reads only that copy. A copy is removed when nothing shows it, all of them when the page
 is left, the graphics card is lost or the app ends, and what a crash left at a later start. These reads run on a thread of
 their own, so a long log or a large file holds up nothing that the user asks for.
+
+### A `.glb` of the `.blend`
+
+Agents save the `.blend` long before they export a `.glb`, so the app converts it (`convert.rs`, `blender/convert.py`).
+
+- **Which**: `out/model.blend`, else the newest `.blend`, 256 MB at most, not changed for 10 s, and saved more than 20 s
+  after the `.glb` that shows was written, as agents save the one and export the other just after. A newer `.glb` ends
+  a conversion, and what is older than the model that shows never comes back.
+- **When**: only while a page shows these models in 3D (`Source::allow_converting`); a build that is over, a page that
+  is left, a stop and the end of the app end it at once. At most one a minute per build, one Blender at a time for all
+  windows (`blender.lock`), a build without a model first, then the one with the oldest.
+- **The build does not notice it**: a copy is converted, in a folder of the app, by a Blender at idle priority with 2
+  threads, no window, no graphics card and at most 4 GB, in a job object. A conversion that fails, gives nothing or
+  takes 3 minutes is not tried again until the file changes, and nothing tells of it.
+- **A `.blend` is not trusted**: `--factory-startup --disable-autoexec --offline-mode`, so none of its scripts runs.
+  Textures that lie in the work folder are copied first; the files of the build are only ever read, and shared.
+- **What is in it**: what a render shows, as plain meshes. Left out: cameras, lights, hidden and not rendered objects,
+  reference pictures, and a floor or backdrop (a flat or so named part many times wider than the rest). Nothing is
+  baked: a material made of nodes shows a texture, its vertex colours or a plain colour of its own. Linked libraries
+  and hair curves are not in it.
 
 ## Pictures
 
@@ -477,7 +498,8 @@ window. `--example morph -- <folder> <a.glb> <b.glb> ...` does so for an update.
 ### Viewports in the window
 
 `app/src/viewport.rs` puts these models on a screen: on the user's own ranking, on Compare and on the page of a blind
-benchmark that runs. That page shows the model of a build at work as soon as there is one (`viewport::building`), and
+benchmark that runs. That page shows the model of a build at work as soon as there is one (`viewport::building`), its
+own `.glb` or one made of its `.blend`, and
 each newer one in its place: the one before turns into it, or just gives way if Windows is set to show no animations.
 Until the new one is drawn, the one before stays, and also when it cannot be shown (`State::is_update` knows that a
 model takes the place of another). When the build is over its own model takes over,

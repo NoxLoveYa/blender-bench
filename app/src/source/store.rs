@@ -5,12 +5,12 @@ use std::fs::{self, Metadata};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::SystemTime;
 
 use bench::{
-    Activity, Case, Experiment, Follower, Judgement, Models, NewExperiment, Renders, Result,
-    Reviewer, Run, SkillCommit, Snapshot, Snapshots, State, Store, Version,
+    Activity, Case, Converter, Experiment, Follower, Judgement, Models, NewExperiment, Pace,
+    Renders, Result, Reviewer, Run, SkillCommit, Snapshot, Snapshots, State, Store, Version,
 };
 use image::{ImageFormat, ImageReader, RgbaImage};
 
@@ -35,7 +35,9 @@ pub struct Disk {
     /// Of the builds at work that were asked for last.
     followers: Mutex<Followers>,
     /// Made for the first copy of a model. `None`: there can be none.
-    snapshots: OnceLock<Option<Snapshots>>,
+    snapshots: OnceLock<Option<Arc<Snapshots>>>,
+    /// Made for the first page that shows models of builds at work. `None`: there can be none.
+    converter: OnceLock<Option<Converter>>,
     /// What a crash left, of a removal and of copies, is tidied once.
     swept: Once,
 }
@@ -46,6 +48,7 @@ impl Disk {
             store: Store::find(),
             followers: Mutex::default(),
             snapshots: OnceLock::new(),
+            converter: OnceLock::new(),
             swept: Once::new(),
         }
     }
@@ -55,6 +58,7 @@ impl Disk {
             store: Store::open(root),
             followers: Mutex::default(),
             snapshots: OnceLock::new(),
+            converter: OnceLock::new(),
             swept: Once::new(),
         }
     }
@@ -66,6 +70,17 @@ impl Disk {
     /// The folder of all experiments.
     fn experiments_dir(&self) -> Result<PathBuf> {
         Ok(self.store()?.root().join("experiments"))
+    }
+
+    fn snapshots(&self) -> Option<&Arc<Snapshots>> {
+        let made = self
+            .snapshots
+            .get_or_init(|| Snapshots::new(&copies()).ok().map(Arc::new));
+        made.as_ref()
+    }
+
+    fn converter(&self) -> Option<&Converter> {
+        self.converter.get()?.as_ref()
     }
 }
 
@@ -221,7 +236,11 @@ impl Source for Disk {
             followers.insert(key, (follower, renders, models));
             (run.id.clone(), activity)
         };
-        at_work.map(look).collect()
+        let activities = at_work.map(look).collect();
+        if let Some(converter) = self.converter() {
+            converter.keep(|key| followers.contains_key(key));
+        }
+        activities
     }
 
     fn render(&self, run: &Run, anew: bool, _side: u32) -> Option<RgbaImage> {
@@ -242,18 +261,32 @@ impl Source for Disk {
             let mut followers = self.followers.lock().unwrap_or_else(|e| e.into_inner());
             let (_, _, models) = followers.get_mut(&(run.dir.clone(), run.outcome.started))?;
             if anew {
-                *models = Models::new(run);
+                models.again();
             }
-            models.look()?
+            models.look(self.converter())?
         };
-        let snapshots = self
-            .snapshots
-            .get_or_init(|| Snapshots::new(&copies()).ok());
-        snapshots.as_ref()?.copy(&bytes)
+        self.snapshots()?.copy(&bytes)
+    }
+
+    fn allow_converting(&self, allowed: bool) {
+        if allowed {
+            self.converter.get_or_init(|| {
+                let script = self.store().ok()?.root().join("blender/convert.py");
+                let snapshots = self.snapshots()?.clone();
+                let blender = bench::blender();
+                Some(Converter::new(blender, script, snapshots, Pace::default()))
+            });
+        }
+        if let Some(converter) = self.converter() {
+            converter.allow(allowed);
+        }
     }
 
     fn finish(&self) {
-        // If there is no folder for copies yet, there will be none.
+        // The converter first, as it works among the copies. If there is none of both yet, there will be none.
+        if let Some(converter) = self.converter.get_or_init(|| None) {
+            converter.close();
+        }
         if let Some(snapshots) = self.snapshots.get_or_init(|| None) {
             snapshots.close();
         }

@@ -28,8 +28,13 @@ pub fn work_folder(run: &Path) -> Option<PathBuf> {
     Some(folder)
 }
 
-pub fn is_still((written, _): Stamp) -> bool {
-    written.elapsed().is_ok_and(|age| age >= STILL)
+pub fn is_still(stamp: Stamp) -> bool {
+    is_still_for(stamp, STILL)
+}
+
+/// Whether the file has not changed for this long.
+pub fn is_still_for((written, _): Stamp, time: Duration) -> bool {
+    written.elapsed().is_ok_and(|age| age >= time)
 }
 
 /// Opens the file or folder at `path` to read it, only if the open handle says that it lies in the work folder
