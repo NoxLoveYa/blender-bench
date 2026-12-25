@@ -86,9 +86,19 @@ impl Stand {
 
     /// Everything that is asked for.
     pub fn draw(&self) {
+        self.draw_as(|view| view.model.clone());
+    }
+
+    /// The same, but while the newer version is not ready the viewer still draws this one.
+    pub fn draw_older(&self, model: &Path) {
+        self.draw_as(|_| model.into());
+    }
+
+    fn draw_as(&self, model: impl Fn(&View) -> PathBuf) {
         for view in self.views.lock().unwrap().clone() {
             self.say(Event::Drawn(Drawn {
                 id: view.id,
+                model: model(&view),
                 width: view.width,
                 height: view.height,
                 camera: view.camera,

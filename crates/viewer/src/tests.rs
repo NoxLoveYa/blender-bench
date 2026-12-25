@@ -281,6 +281,7 @@ fn a_model_whose_textures_cannot_be_used_still_shows() {
             height: 48,
             camera: Camera::default(),
             pitches: Vec::new(),
+            update: None,
         }
     });
     viewer.show(views.collect());
@@ -444,11 +445,14 @@ fn an_update_ends_on_the_newest_model_that_can_be_shown() {
     };
     // The pictures and failures until the viewport is idle, which it has to be some time.
     let rest = || {
-        let (mut pictures, mut failed) = (Vec::new(), Vec::new());
+        let (mut pictures, mut newest, mut failed) = (Vec::new(), Vec::new(), Vec::new());
         let mut patience = Duration::from_secs(60);
         while let Ok(event) = told.recv_timeout(patience) {
             match event {
-                Event::Drawn(drawn) => pictures.push(drawn.pixels),
+                Event::Drawn(drawn) => {
+                    pictures.push(drawn.pixels);
+                    newest.push(drawn.model);
+                }
                 Event::Failed { model, .. } => failed.push(model),
                 Event::Lost(error) => {
                     println!("skipped, no graphics card: {}", error.detail());
@@ -458,11 +462,11 @@ fn an_update_ends_on_the_newest_model_that_can_be_shown() {
             assert!(pictures.len() < 1000);
             patience = Duration::from_secs(1);
         }
-        Some((pictures, failed))
+        Some((pictures, newest, failed))
     };
     let plain = |model: &Path| {
         show(model, None);
-        rest().map(|(pictures, _)| pictures.last().unwrap().clone())
+        rest().map(|(pictures, ..)| pictures.last().unwrap().clone())
     };
     let Some(plain_c) = plain(&c) else { return };
     let (plain_b, plain_a) = (plain(&b).unwrap(), plain(&a).unwrap());
@@ -470,12 +474,14 @@ fn an_update_ends_on_the_newest_model_that_can_be_shown() {
 
     let time = Some(Duration::from_millis(400));
     show(&b, time);
-    let (pictures, _) = rest().unwrap();
+    let (pictures, newest, _) = rest().unwrap();
+    assert!(newest.last() == Some(&b));
     assert!(pictures.len() > 3 && pictures[1..].iter().any(|p| *p != plain_a && *p != plain_b));
     assert!(pictures.last() == Some(&plain_b));
 
     show(&bad, time);
-    let (pictures, failed) = rest().unwrap();
+    let (pictures, newest, failed) = rest().unwrap();
+    assert!(newest.iter().all(|model| *model == b));
     assert_eq!(failed, [bad]);
     assert!(pictures.iter().all(|picture| *picture == plain_b));
 
@@ -485,11 +491,11 @@ fn an_update_ends_on_the_newest_model_that_can_be_shown() {
         .is_ok_and(|event| matches!(event, Event::Drawn(drawn) if drawn.pixels == plain_b))
     {}
     show(&c, time);
-    let (pictures, _) = rest().unwrap();
+    let (pictures, ..) = rest().unwrap();
     assert!(pictures.len() > 3 && pictures.last() == Some(&plain_c));
 
     show(&b, Some(Duration::ZERO));
-    let (pictures, _) = rest().unwrap();
+    let (pictures, ..) = rest().unwrap();
     assert!(pictures.iter().all(|p| *p == plain_c || *p == plain_b));
     assert!(pictures.last() == Some(&plain_b));
     fs::remove_dir_all(&folder).unwrap();

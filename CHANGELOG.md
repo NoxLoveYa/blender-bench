@@ -10,8 +10,9 @@
 - Compare shows the results as live 3D models too, as many as you choose, with the reference beside them. The buttons
   for the angles show the pictures a reviewer sees.
 - While a blind benchmark runs, every build has its place on the page from the start. Its model stands there in 3D as
-  soon as it has written one, marked "So far", and each newer one takes its place. When the build is finished its final
-  model stands there, and a click opens it large.
+  soon as it has written one, marked "So far", and turns into each newer one: a wave climbs through what changed, only
+  through the surface if just that did. With "Animation effects" off in Windows it changes at once. When the build is
+  finished its final model stands there, and a click opens it large.
 - A model with a texture that cannot be used now shows without that texture instead of not at all.
 - In narrow windows the angles of a model are in one menu, so that they no longer cover it.
 

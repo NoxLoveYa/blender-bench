@@ -434,7 +434,7 @@ Any other failure leaves the run `Built`, and the next start tries again.
   shown there, in a file of its own. The old one stays until the new one is ready, also if that never happens, and then
   turns into it. With `None` it is another model: plain swap; with a time of zero the new one takes over once it is
   ready. An update during another goes on from what is on the screen: two turns at most run at once, a third waits for
-  the first to end, and only the newest counts. The caller gives the camera for the new model only; `Lens` derives that
+  the first to end, and only the newest counts. `Drawn::model` tells whether the new one shows yet. The caller gives the camera for the new model only; `Lens` derives that
   of the old.
   - **One movement for all**: a wave runs up through what changed (`Wave` in `morph.rs`, repeated in `shader.wgsl`:
     change both together). Where it passes the shape changes, and the new surface comes close behind it, over the old
@@ -464,8 +464,9 @@ window. `--example morph -- <folder> <a.glb> <b.glb> ...` does so for an update.
 
 `app/src/viewport.rs` puts these models on a screen: on the user's own ranking, on Compare and on the page of a blind
 benchmark that runs. That page shows the model of a build at work as soon as there is one (`viewport::building`), and
-each newer one in its place; until the new one is drawn, the one before stays, and also when it cannot be shown
-(`State::is_update` knows that a model takes the place of another). When the build is over its own model takes over,
+each newer one in its place: the one before turns into it, or just gives way if Windows is set to show no animations.
+Until the new one is drawn, the one before stays, and also when it cannot be shown (`State::is_update` knows that a
+model takes the place of another). When the build is over its own model takes over,
 unless it is the same bytes. Without a graphics card, and with names shown (Runs), there are renders only.
 Its `.slint` side is `Viewport { slot }` (`app/ui/viewport.slint`), with what these screens share:
 `ModelGrid` places many, `ModelAngles`, `ModelButton`, `ModelHelp`, `NamePlate` and `MarkPlate` lie on one, and

@@ -364,12 +364,19 @@ fn a_build_at_work_shows_the_model_it_has_written_so_far() {
     assert_ne!(second, first);
     // The one on screen stays until the new one is drawn.
     assert_eq!((tile().1, copies()), (true, 2));
+    // It turns into the new one, and also until that is ready it is drawn, as when the camera moves.
+    let is_update = || stand.views.lock().unwrap()[0].update.is_some();
+    stand.draw_older(&first);
+    opened.settle();
+    assert_eq!((is_update(), copies()), (true, 2));
     draw();
     assert_eq!(copies(), 1);
 
     // One that the viewer cannot show: the last good one is back.
     write("opus-1", glb(3));
     let broken = view();
+    stand.draw_older(&second);
+    opened.settle();
     stand.fail(broken);
     opened.settle();
     assert_eq!((view(), tile()), (second.clone(), ("So far".into(), true)));

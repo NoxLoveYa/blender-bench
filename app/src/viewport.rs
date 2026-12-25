@@ -7,9 +7,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bench::{Experiment, Run, Snapshot, State as RunState, View as Angle};
 use slint::{ComponentHandle as _, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel};
+use viewer::MORPH;
 pub use viewer::{Camera, Drawn, Error, Event, Outline, Problem, View, Viewer};
 
 use crate::App;
@@ -102,7 +104,7 @@ impl Default for Look {
 /// The pictures that came since the UI thread last looked, by the ids of their views.
 #[derive(Default)]
 struct Fresh {
-    pictures: HashMap<u64, SharedPixelBuffer<Rgb8Pixel>>,
+    pictures: HashMap<u64, (PathBuf, SharedPixelBuffer<Rgb8Pixel>)>,
     /// The UI thread is on its way.
     told: bool,
 }
@@ -114,7 +116,7 @@ pub type SoFar = (Arc<Snapshot>, Outline);
 struct Version {
     /// The copy that stands for the model; `None`: that of the build, which is over, does.
     copy: Option<SoFar>,
-    /// The last one that was drawn, until the one in its place is.
+    /// The last one that was drawn, until the one in its place is: that may still turn out broken.
     before: Option<SoFar>,
     /// The build is over, and its model is this copy, byte for byte.
     is_final: bool,
@@ -213,8 +215,7 @@ impl State {
         (!self.lost.get() && !self.stuck.borrow().contains(&model)).then_some(model)
     }
 
-    /// Whether the model of this run takes the place of one that its viewport showed, and is not drawn yet. A view of
-    /// it can say so from here (`push`).
+    /// Whether the model of this run takes the place of one that its viewport showed, and is not drawn yet.
     fn is_update(&self, run: &Path) -> bool {
         let so_far = self.so_far.borrow();
         so_far.get(run).is_some_and(|v| v.before.is_some())
@@ -756,6 +757,7 @@ fn teller(fresh: Arc<Mutex<Fresh>>, post: Post) -> Tell {
         Event::Drawn(drawn) => {
             let Drawn {
                 id,
+                model,
                 width,
                 height,
                 pixels,
@@ -768,7 +770,7 @@ fn teller(fresh: Arc<Mutex<Fresh>>, post: Post) -> Tell {
                 *to = Rgb8Pixel::new(from[0], from[1], from[2]);
             }
             let mut all = fresh.lock().unwrap_or_else(|e| e.into_inner());
-            all.pictures.insert(id, picture);
+            all.pictures.insert(id, (model, picture));
             if !std::mem::replace(&mut all.told, true) {
                 drop(all);
                 post.send(Box::new(came));
@@ -812,11 +814,13 @@ fn came(app: &App) {
         return;
     }
     let mut slots = state.slots.borrow_mut();
-    for (id, picture) in pictures {
+    for (id, (model, picture)) in pictures {
         if let Some(slot) = slots.iter_mut().find(|slot| slot.id == id) {
             let size = (picture.width(), picture.height());
             slot.drawn = Some((Image::from_rgb8(picture), size));
-            if state.is_update(&slot.run.dir) {
+            // Until the newer model is ready, pictures of the one before it still come.
+            if state.is_update(&slot.run.dir) && state.model(&slot.run).is_some_and(|m| m == model)
+            {
                 state.has_updated(&slot.run.dir);
             }
         }
@@ -899,8 +903,9 @@ fn push(app: &App) {
     let state = app.viewport();
     let Some(engine) = state.engine() else { return };
     let look = state.look.get();
+    let is_still = app.kit().reduced_motion();
+    let turning = if is_still { Duration::ZERO } else { MORPH };
     let view = |id: u64, run: &Run, size: (u32, u32), look: Look| {
-        // Whether `model` takes the place of one that this viewport showed is `state.is_update(&run.dir)`.
         Some(View {
             id,
             model: state.model(run)?,
@@ -908,6 +913,7 @@ fn push(app: &App) {
             height: size.1,
             camera: state.camera(look, run, size),
             pitches: state.pitches(),
+            update: state.is_update(&run.dir).then_some(turning),
         })
     };
     let slots = state.slots.borrow();

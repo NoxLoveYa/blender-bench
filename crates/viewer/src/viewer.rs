@@ -59,6 +59,8 @@ pub struct View {
 #[derive(Clone, Debug)]
 pub struct Drawn {
     pub id: u64,
+    /// The newest one in it. Until an update is ready that is not the wanted one, which may still turn out broken.
+    pub model: PathBuf,
     pub width: u32,
     pub height: u32,
     /// What it was drawn from: while the user drags, the wanted camera may be ahead.
@@ -389,6 +391,7 @@ impl Wanted {
             });
             return Some(Picture {
                 camera: self.view.camera,
+                newest: self.view.model.clone(),
                 view: self.view.clone(),
                 model,
                 turns: Vec::new(),
@@ -397,6 +400,7 @@ impl Wanted {
         let mut picture = Picture {
             view: self.view.clone(),
             model: model(&drawn.model)?,
+            newest: drawn.model.clone(),
             camera: camera(drawn),
             turns: Vec::new(),
         };
@@ -408,6 +412,7 @@ impl Wanted {
                 break;
             }
             before = to.clone();
+            picture.newest.clone_from(&turn.to.model);
             picture.turns.push(Step {
                 to,
                 camera: camera(&turn.to),
@@ -685,7 +690,7 @@ fn draw_until_over(shared: &Arc<Shared>, tell: &mut impl FnMut(Event)) -> Result
             .collect();
         let pictures = renderer.draw(&asks)?;
         drop(asks);
-        for (Picture { view, .. }, pixels) in batch.into_iter().zip(pictures) {
+        for (Picture { view, newest, .. }, pixels) in batch.into_iter().zip(pictures) {
             // Its viewport may have changed meanwhile. An older camera is still good: it is a step of the drag.
             let fits = shared.lock().views.iter().any(|wanted| {
                 let now = &wanted.view;
@@ -695,6 +700,7 @@ fn draw_until_over(shared: &Arc<Shared>, tell: &mut impl FnMut(Event)) -> Result
             if fits {
                 tell(Event::Drawn(Drawn {
                     id: view.id,
+                    model: newest,
                     width: view.width,
                     height: view.height,
                     camera: view.camera,
@@ -709,6 +715,8 @@ fn draw_until_over(shared: &Arc<Shared>, tell: &mut impl FnMut(Event)) -> Result
 struct Picture {
     view: View,
     model: Arc<Model>,
+    /// Of `model` and those it turns into.
+    newest: PathBuf,
     /// For this model, which may be an older one than the view wants.
     camera: Camera,
     turns: Vec<Step>,
