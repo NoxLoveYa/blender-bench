@@ -214,6 +214,7 @@ fn watched(app: &App) -> Option<Arc<Experiment>> {
             _ => false,
         };
         let builds = experiment.runs.iter().any(|r| is_at_work(&r));
+        let tells = tells && !experiment.hides_order();
         (tells && builds && data.is_running(id)).then(|| experiment.clone())
     })
 }
@@ -311,11 +312,8 @@ pub fn draw(app: &App) {
             return;
         };
         let agent = |place: &Place| agent(app, experiment, place, &places.seen);
-        update_by(
-            &state.agents,
-            places.open.iter().map(agent).collect(),
-            |a| a.name.clone(),
-        );
+        let open = places.open.iter().filter(|_| !experiment.hides_order());
+        update_by(&state.agents, open.map(agent).collect(), |a| a.name.clone());
         let (pause, text) = words::pause(experiment);
         live.set_pause(pause.into());
         live.set_pause_text(text.into());

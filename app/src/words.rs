@@ -722,9 +722,16 @@ pub fn left(experiment: &Experiment) -> String {
     parts.join(", ")
 }
 
-/// What goes on while the benchmark runs and no build is at work, a title and a text.
+/// What goes on while the page of a blind one that runs shows no agent, a title and a text: no build is at work, or
+/// nothing is told of one.
 pub fn pause(experiment: &Experiment) -> (String, String) {
     let is = |state| experiment.runs.iter().any(|r| r.outcome.state == state);
+    if experiment.hides_order() && is(State::Building) {
+        return (
+            "The builds are at work".into(),
+            "This benchmark was made by an older Blender Bench, which builds the versions in the order they were chosen. So that nothing tells them apart, this page only counts the builds.".into(),
+        );
+    }
     if Counts::of(experiment).is_finished() {
         let review = reviews::pending(experiment, true);
         return match review.filter(|r| !reviews::is_spent(r, true)) {
@@ -1216,6 +1223,7 @@ mod tests {
             case_dir: "".into(),
             reviews: Vec::new(),
             human_first: false,
+            mixed: false,
             judgement: None,
         }
     }

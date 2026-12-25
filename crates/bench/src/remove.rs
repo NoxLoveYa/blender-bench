@@ -7,7 +7,6 @@ use std::fs::{self, File};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::{self, Kept};
 use crate::files::{
     FileId, at, entries, file_id, is_link, is_used, patiently, read_json, real_path, remove_empty,
-    remove_whole, rename_new, write_durable_json,
+    remove_whole, rename_new, within, write_durable_json,
 };
 use crate::places::state_dir;
 use crate::runner::{self, check_links, read_note, work_root};
@@ -116,7 +115,8 @@ pub fn remove(store: &Store, id: &str) -> Result<()> {
     }
     check_idle(id, &folder)?;
     // Unranked, the folder of a run would tell its version: a file is then told by its name alone, or not at all.
-    let blind = store.experiment(id).is_ok_and(|e| e.hides_names());
+    // Also of a damaged one, and of one whose files do not tell.
+    let blind = store.hides_names(id);
     let refused = |e: String| format!("\"{id}\" was not removed: {e}");
     check_undone(store, id).map_err(refused)?;
     let number = file_id(&folder).map_err(|e| {
@@ -353,7 +353,10 @@ fn noted(folder: &Path) -> Result<Vec<PathBuf>> {
 /// An error of reading what a run left, which can name the folder of the run.
 fn unread(blind: bool) -> impl Fn(String) -> String {
     move |e| match blind {
-        true => "a file that its removal has to read cannot be read".into(),
+        true => {
+            aside!("{e}");
+            "a file that its removal has to read cannot be read".into()
+        }
         false => e,
     }
 }
@@ -423,6 +426,10 @@ fn unowned(folder: &Path, work: &[PathBuf], blind: bool) -> Result<Vec<PathBuf>>
 /// renames all back. The error says what is in the way.
 fn set_aside(journal: &Journal, folder: &Path, blind: bool) -> Result<()> {
     let in_the_way = |path: &Path, e: io::Error| {
+        // What is told of a blind one names no run; the log has the whole path.
+        if blind {
+            aside!("{}: {e}", path.display());
+        }
         let name = match path.file_name() {
             Some(_) if blind && path.parent().is_some_and(|p| p.ends_with("runs")) => {
                 "a folder of a run".into()
@@ -467,25 +474,22 @@ fn set_aside(journal: &Journal, folder: &Path, blind: bool) -> Result<()> {
             return Err(in_the_way(&found, why));
         }
     }
+    // A project folder of Claude Code goes after the decision, once empty: one that will be is looked at before it.
+    let ours = format!("{}-", journal.staged);
+    for project in &journal.emptied {
+        let others = fs::read_dir(&project.path).is_ok_and(|all| {
+            all.flatten()
+                .any(|entry| !entry.file_name().to_string_lossy().starts_with(&ours))
+        });
+        if !others && let Some((_, why)) = taken(&project.path, SHARED, &mut patience) {
+            return Err(in_the_way(&project.path, why));
+        }
+    }
     rename(
         folder,
         &folder.with_file_name(&journal.staged),
         &mut patience,
     )
-}
-
-/// `act`, tried again while the patience lasts, as what a virus scanner holds for a moment.
-fn within<T>(patience: &mut Duration, mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    const STEP: Duration = Duration::from_millis(20);
-    loop {
-        match act() {
-            Err(e) if e.kind() != io::ErrorKind::NotFound && *patience >= STEP => {
-                *patience -= STEP;
-                thread::sleep(STEP);
-            }
-            done => return done,
-        }
-    }
 }
 
 /// The first file or folder in `path`, itself too, that cannot be listed or that Windows would not let be deleted as it
@@ -584,11 +588,13 @@ fn finish(store: &Store, file: &Path, journal: &Journal) -> Result<Vec<PathBuf>>
     }
     let benchmark = store.experiment_dir(&journal.id);
     let staged = benchmark.with_file_name(&journal.staged);
-    let decided = match file_id(&staged) {
-        Ok(found) => found == journal.folder,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        Err(e) => return Err(at(&staged)(e)),
-    };
+    // A link with that name is not the folder, wherever it leads.
+    let decided = !is_link(&staged)
+        && match file_id(&staged) {
+            Ok(found) => found == journal.folder,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(at(&staged)(e)),
+        };
     let mut others = Vec::new();
     if decided {
         let mut delete = |root: &Path, path: &Path, id, how: fn(&Path) -> Result<()>| match look(

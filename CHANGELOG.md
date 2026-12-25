@@ -23,7 +23,8 @@
 - Settings has a "Skills repo" folder; `bbench` uses the same one.
 - A blind benchmark shows live the latest render of each agent at work, what the agent does now and its time. The agents
   are only "Agent 1", "Agent 2": which version each one is stays hidden until you have ranked the results. In Runs, a
-  build at work says what it does now and shows its latest render.
+  build at work says what it does now and shows its latest render. A blind one made by 0.1.0 builds its versions in the
+  order you chose them, so while it runs only the number of builds is shown.
 - While you have not ranked a blind benchmark, `bbench wait` gives how many of its runs are in each state, and no
   longer each run with its time: that would tell which agent is which. For the same reason `bbench` then says what
   kind of trouble there is and what to do, in place of the engine's reason or error, and lists no version ids.

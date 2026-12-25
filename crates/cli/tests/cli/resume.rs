@@ -689,6 +689,59 @@ fn a_codex_session_whose_id_is_lost_is_found_by_its_work_folder() {
     assert_eq!(runs(&bench, &id)[0]["resumed"], 1);
     let builds = calls(&bench, "exec");
     assert_eq!(after(&builds[2], "resume"), Some(&*thread));
+
+    // A record that cannot be read could be a second one: the run with a lost id waits, and only that one.
+    bench.hold();
+    let n = count(&bench.stub(), "build-") + 2;
+    let both = bench.start("gpt,a", "1");
+    building(&bench, n);
+    let run = bench
+        .root
+        .join("experiments")
+        .join(&both)
+        .join("runs/gpt-1");
+    let note = run.join("session.txt");
+    wait_until("the id in the note", || {
+        fs::read_to_string(&note).is_ok_and(|note| !note.starts_with('\n'))
+    });
+    let said = fs::read_to_string(&note).unwrap();
+    let thread = said.lines().next().unwrap();
+    bench.ok(&["stop", &both]);
+    fs::write(&note, "\n0\n").unwrap();
+    fs::write(run.join("log.jsonl"), "").unwrap();
+    fs::write(run.join("outcome.json"), r#"{"state":"building"}"#).unwrap();
+    bench.release();
+    let unread = day.join(format!("rollout-2026-01-02T00-00-00-{second}.jsonl"));
+    fs::write(&unread, "{}").unwrap();
+    let held = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&unread)
+        .unwrap();
+    let sessions = calls(&bench, "exec").len();
+    bench.ok(&["continue", &both]);
+    waits(&bench, &both);
+    let [gpt, a] = &runs(&bench, &both)[..] else {
+        panic!("two runs");
+    };
+    assert_eq!(
+        (&gpt["state"], &gpt["lost"]),
+        (&"waiting".into(), &false.into()),
+        "{gpt}"
+    );
+    let reason = gpt["reason"].as_str().unwrap();
+    assert!(reason.contains("continue to try again"), "{reason}");
+    assert_eq!(
+        (&a["state"], &a["resumed"]),
+        (&"done".into(), &1.into()),
+        "{a}"
+    );
+    assert_eq!(calls(&bench, "exec").len(), sessions);
+    drop(held);
+    bench.ok(&["continue", &both]);
+    finishes(&bench, &both);
+    let builds = calls(&bench, "exec");
+    assert_eq!(after(&builds[sessions], "resume"), Some(thread));
 }
 
 /// Another program holds the transcript: that says nothing of whose it is.

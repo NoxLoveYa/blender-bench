@@ -290,7 +290,15 @@ pub fn note_said_id(model: &str, run: &Path) -> bool {
 /// What names the transcript of the run's session: its id, from the note, and its work folder. A failure to remove it
 /// costs only disk space, so here and in `forget_transcript` it is only said.
 pub fn transcript(model: &str, run: &Path) -> Option<(String, PathBuf)> {
-    let found = id(model, run).and_then(|id| Ok(id.zip(build::noted_work(run)?)));
+    let found = id(model, run).and_then(|id| {
+        let found = id.zip(build::noted_work(run)?);
+        // The clean-up of this one can take the record of the folder, which has to name all the others by then: a note
+        // can name a session by mistake, and the logs the run's own.
+        if found.is_some() {
+            keep(run, named_ids(run)?)?;
+        }
+        Ok(found)
+    });
     found.unwrap_or_else(|e| {
         aside!("the transcript of {}: {e}", run.display());
         None
@@ -331,11 +339,16 @@ fn logged_ids(run: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Whether the program's own record of a session that the run names, in its note or its logs, is of work in `folder`.
-pub fn names_folder(run: &Path, folder: &Path) -> Result<bool> {
+/// Every id that the run names, in its note or its logs.
+fn named_ids(run: &Path) -> Result<Vec<String>> {
     let mut ids = noted_id(run)?;
     ids.extend(logged_ids(run)?);
-    Ok(!files_of(&ids, folder)?.files.is_empty())
+    Ok(ids)
+}
+
+/// Whether the program's own record of a session that the run names, in its note or its logs, is of work in `folder`.
+pub fn names_folder(run: &Path, folder: &Path) -> Result<bool> {
+    Ok(!files_of(&named_ids(run)?, folder)?.files.is_empty())
 }
 
 /// What the programs keep of these sessions of work in `folder`: each counts only on the proof that it is of it.
@@ -352,8 +365,7 @@ pub fn files_of(ids: &[String], folder: &Path) -> Result<Kept> {
 /// What the programs still keep of sessions of the run in `dir`, one of whose work folders is `folder`, with those that
 /// its record kept. For a removal.
 pub fn kept(dir: &Path, folder: &Path, mut recorded: Vec<String>) -> Result<Kept> {
-    recorded.extend(noted_id(dir)?);
-    recorded.extend(logged_ids(dir)?);
+    recorded.extend(named_ids(dir)?);
     files_of(&recorded, folder)
 }
 

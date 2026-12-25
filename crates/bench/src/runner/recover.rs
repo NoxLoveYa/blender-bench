@@ -98,18 +98,23 @@ pub(super) fn model<'a>(versions: &'a [Version], run: &Run) -> Option<&'a str> {
 /// The run was `Building` and its session did not end.
 fn cut(versions: &[Version], run: &mut Run) -> Result<()> {
     let model = model(versions, run).ok_or_else(|| format!("no version {}", run.version))?;
+    // Only this run waits, and gets no session: a file does not read now.
+    let waits = |run: &mut Run, why| {
+        run.outcome.seconds = ran(run)?;
+        (run.outcome.state, run.outcome.reason) = (State::Waiting, why);
+        Ok(())
+    };
     let held = match session::held(model, &run.dir, &run.outcome) {
         Ok(held) => held,
-        // Only this run waits, and gets no session: a file does not read now.
-        Err(why) => {
-            run.outcome.seconds = ran(run)?;
-            (run.outcome.state, run.outcome.reason) = (State::Waiting, why);
-            return Ok(());
-        }
+        Err(why) => return waits(run, why),
     };
     run.outcome.cached = build::cached(model, &run.dir);
     let (fate, used) = match held {
-        Held::Session(note) => (session::fate(model, &run.dir, How::Cut)?, note.used),
+        Held::Session(note) => match session::fate(model, &run.dir, How::Cut) {
+            Ok(fate) => (fate, note.used),
+            // As when a record of Codex that could be of this run does not read.
+            Err(why) => return waits(run, why),
+        },
         Held::Unknown => (Fate::Lost(session::NO_NOTE), 0.0),
         Held::Nothing => (Fate::Fresh, 0.0),
     };
