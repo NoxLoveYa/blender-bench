@@ -424,12 +424,17 @@ Any other failure leaves the run `Built`, and the next start tries again.
   0.8, then a soft end instead of clipping.
 - **Threads**: `show` says what all viewports want and returns at once. It replaces the last ask, so a drag never queues
   pictures. One thread draws and gives every event; three of the lowest priority read, unpack and upload, first what
-  shows nothing yet. A load that nobody wants any more ends at its next step.
-- **Memory**: the models take 2 GB on the card at most, for a moment more while one is loaded again in another size.
-  Those shown share it equally, and those not shown stay until the room is needed, the longest unseen going first. A
-  texture is at most about 3 times as wide as the shorter side of its viewport, times the zoom, and smaller if the share
-  is too small. A model comes in the size for a small viewport and is loaded again when a large one or a zoom needs
-  more.
+  shows nothing yet. A load that nobody wants any more ends at its next step. While nothing moves nothing is drawn or
+  asked of the card, and after 5 seconds what the pictures are drawn on is let go.
+- **Memory**: the viewer takes about 2 GB on the card (`BUDGET`). The models shown share seven eighths of it equally;
+  those not shown stay until the room is needed, the longest unseen going first. A texture is at most about 3 times as
+  wide as the shorter side of its viewport, times the zoom, and smaller if the share is too small. A model comes in the
+  size for a small viewport and is loaded again when a large one or a zoom needs more.
+  - A load and a match take their room before they begin, beside what is loaded and what the pictures are drawn on, and
+    wait while there is none. A load takes its share twice (what stays, and what is on the way to the card), and less as
+    soon as its file says how large it is; one that only asks for another size is guessed from the model that is there.
+  - When no other is under way, a model that shows nothing yet, one that has to become smaller and a match go ahead
+    however much they take: the total may then be over the budget by that one, but something always moves on.
 - **Updates**: a view that asks for another model with `update: Some(time)` says that it is a newer version of the one
   shown there, in a file of its own. The old one stays until the new one is ready, also if that never happens, and then
   turns into it. With `None` it is another model: plain swap; with a time of zero the new one takes over once it is
@@ -442,7 +447,8 @@ Any other failure leaves the run `Built`, and the next start tries again.
     the model stands still and just the surface comes, a little faster. What did not change does not move.
   - **What changed** is judged by what is seen (`change.rs`): the old surface in the new shape is drawn beside the new
     one from six sides, and the two are compared by the means of small squares. Another order of the vertices, names or
-    another encoding of a picture are no change, and the new version then takes over without a movement.
+    another encoding of a picture are no change, and the new version then takes over without a movement. These pictures
+    are 384 pixels wide, which the squares of 8 need to see a small change, and have no finer edges.
   - **Places**: `matching.rs` finds for every vertex of each version its place on the other one, as they share no vertex
     and no name: the nearest surface that looks the same way, smoothed so that neighbours stay together. A piece that
     fits elsewhere after a shift goes there as a whole. One that has nothing like it in the other version grows out of
@@ -453,6 +459,12 @@ Any other failure leaves the run `Built`, and the next start tries again.
   are shown. `forget` also waits for one that is being read. Nothing in a file is trusted (`glb.rs`): each offset is
   checked, there are limits for the numbers, triangles and pixels in it, and no file that it names is opened: with
   a buffer in another file it is refused, a picture there is left out.
+  - **The limits bound the work**, not only the result: each visit of a node, a primitive or a morph target is charged,
+    so a small file cannot have the same asked for millions of times, and sizes are checked before anything is made of
+    them. The heads of its pictures are read up to 1 GB in all. Triangles without area or around a place with more than
+    1000 corners get no tangents, as `bevy_mikktspace` recurses over them; a match that has to look through too much
+    lies on each other gives up, and the new version just takes over.
+  - `Outline::read_until` ends a measurement that nobody wants any more.
 - **Errors**: `Failed` is one model, and the others go on. `Lost` is the graphics card (none, only a software one, or
   lost while drawing) and the end of this viewer: the window shows the flat pictures. The text of an error tells
   nothing of the file and may stand in a blind ranking; `detail()` may name what is in it and must not.

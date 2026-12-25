@@ -15,7 +15,7 @@ use crate::load::Limits;
 use crate::material::{Surface, surfaces};
 use crate::morph::Morph;
 use crate::texture::{self, Kind};
-use crate::{Camera, Event, View, Viewer, load, scene};
+use crate::{Camera, Event, Outline, View, Viewer, load, scene};
 
 /// One triangle with a picture of two pixels, as JSON and its numbers.
 fn triangle() -> (Value, Vec<u8>) {
@@ -183,6 +183,98 @@ fn a_file_cannot_reach_out_of_itself_or_ask_for_endless_memory() {
 
     let needs = with("/extensionsRequired", json!(["NOBODY_knows_this"]));
     assert_eq!(problem(needs), Some(Problem::Unsupported));
+}
+
+/// Each node walks its mesh: a small file can ask for endless visits of things that give no triangle.
+#[test]
+fn many_nodes_of_a_mesh_that_gives_nothing_are_refused_at_once() {
+    const MANY: usize = 10_000;
+    let nothing = json!({ "attributes": {}, "mode": 1 });
+    // Morph targets of a primitive without a single vertex.
+    let morphed = json!({ "attributes": { "POSITION": 0 }, "targets": vec![json!({}); MANY] });
+    let meshes = [
+        json!({ "primitives": vec![nothing; MANY] }),
+        json!({ "primitives": [morphed], "weights": vec![1; MANY] }),
+    ];
+    let path = std::env::temp_dir().join(format!("viewer-visits-{}.glb", std::process::id()));
+    for mesh in meshes {
+        let model = json!({
+            "asset": { "version": "2.0" },
+            "scenes": [{ "nodes": (0..MANY).collect::<Vec<_>>() }],
+            "nodes": vec![json!({ "mesh": 0 }); MANY],
+            "meshes": [mesh],
+            "accessors": [{ "componentType": 5126, "count": 0, "type": "VEC3" }],
+        });
+        let bytes = glb(&model, &[]);
+        assert_eq!(problem(read(&bytes)), Some(Problem::TooLarge));
+        fs::write(&path, bytes).unwrap();
+        let measured = Outline::read(&path).err().map(|e| e.problem);
+        assert_eq!(measured, Some(Problem::TooLarge));
+    }
+    fs::remove_file(&path).unwrap();
+}
+
+/// What makes the tangents recurses once for each triangle around a place, and looks through all triangles for each
+/// that has no area: a stack that overflows ends the program.
+#[test]
+fn a_huge_fan_with_a_normal_map_does_not_end_the_program() {
+    const AROUND: u32 = 200_000;
+    let rim = (0..=AROUND).map(|i| {
+        let (y, x) = (i as f32 / AROUND as f32 * 6.0).sin_cos();
+        [x, y, 0.0]
+    });
+    // The middle, the rim, and a place that only triangles without area have.
+    let places: Vec<[f32; 3]> = [[0.0; 3]]
+        .into_iter()
+        .chain(rim)
+        .chain([[2.0; 3]])
+        .collect();
+    let count = places.len() as u32;
+    let fan = (1..AROUND).flat_map(|i| [0, i, i + 1]);
+    let flat = (0..AROUND / 2).flat_map(|_| [count - 1; 3]);
+    let indices: Vec<u32> = fan.chain(flat).collect();
+    let mut binary = Vec::new();
+    let mut lengths = Vec::new();
+    let mut add = |values: Vec<[u8; 4]>| {
+        lengths.push(values.len() * 4);
+        binary.extend(values.into_iter().flatten());
+    };
+    let floats = |values: Vec<f32>| values.into_iter().map(f32::to_le_bytes).collect();
+    add(floats(places.iter().flatten().copied().collect()));
+    add(floats(
+        places.iter().flat_map(|_| [0.0, 0.0, 1.0]).collect(),
+    ));
+    add(floats(places.iter().flat_map(|p| [p[0], p[1]]).collect()));
+    add(indices.iter().map(|i| i.to_le_bytes()).collect());
+    let mut offset = 0;
+    let views: Vec<Value> = lengths
+        .iter()
+        .map(|&length| {
+            let view = json!({ "buffer": 0, "byteOffset": offset, "byteLength": length });
+            offset += length;
+            view
+        })
+        .collect();
+    let of = |view: usize, kind: u32, count: u32, shape: &str| json!({ "bufferView": view, "componentType": kind, "count": count, "type": shape });
+    let model = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [{
+            "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
+            "indices": 3, "material": 0,
+        }] }],
+        "materials": [{ "normalTexture": { "index": 0 } }],
+        "textures": [{ "source": 0 }],
+        "images": [{ "bufferView": 0 }],
+        "accessors": [
+            of(0, 5126, count, "VEC3"),
+            of(1, 5126, count, "VEC3"),
+            of(2, 5126, count, "VEC2"),
+            of(3, 5125, indices.len() as u32, "SCALAR"),
+        ],
+        "bufferViews": views,
+    });
+    read(&glb(&model, &binary)).unwrap();
 }
 
 /// A picture of a few bytes that says it is 60000 pixels wide.
@@ -501,6 +593,56 @@ fn an_update_ends_on_the_newest_model_that_can_be_shown() {
     fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Loads and matches wait for room beside each other and the pictures. However little there is, all is shown.
+#[test]
+fn many_models_are_all_shown_however_small_the_budget_is() {
+    let folder = std::env::temp_dir().join(format!("viewer-budget-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let (model, binary) = triangle();
+    let bytes = glb(&model, &binary);
+    let paths: Vec<_> = (0..7).map(|i| folder.join(format!("{i}.glb"))).collect();
+    for path in &paths {
+        fs::write(path, &bytes).unwrap();
+    }
+    // The shadows alone take 32 MB, so beside them there is room for some of the loads, or for none.
+    for budget in [96 << 20, 1 << 20] {
+        let (tell, told) = mpsc::channel();
+        let viewer = Viewer::within(budget, move |event| {
+            let _ = tell.send(event);
+        });
+        let view = |id: usize, model: usize, update| View {
+            id: id as u64,
+            model: paths[model].clone(),
+            width: 64,
+            height: 48,
+            camera: Camera::default(),
+            pitches: Vec::new(),
+            update,
+        };
+        let shown = |mut missing: Vec<(u64, &Path)>| {
+            while !missing.is_empty() {
+                match told.recv_timeout(Duration::from_secs(60)).unwrap() {
+                    Event::Drawn(drawn) => {
+                        missing.retain(|&(id, path)| (id, path) != (drawn.id, &*drawn.model));
+                    }
+                    Event::Failed { model, error } => panic!("{model:?}: {}", error.detail()),
+                    Event::Lost(error) => {
+                        println!("skipped, no graphics card: {}", error.detail());
+                        break;
+                    }
+                }
+            }
+        };
+        viewer.show((0..6).map(|i| view(i, i, None)).collect());
+        shown((0..6).map(|i| (i as u64, &*paths[i])).collect());
+        // An update, which needs a load and a match.
+        let time = Some(Duration::from_millis(100));
+        viewer.show(vec![view(0, 6, time)]);
+        shown(vec![(0, &*paths[6])]);
+    }
+    fs::remove_dir_all(&folder).unwrap();
+}
+
 type Triangle = [[f32; 3]; 3];
 
 /// The twelve triangles of a box.
@@ -577,7 +719,8 @@ fn an_update_knows_what_changed_as_it_is_seen() {
             cap: 256,
             share: 1 << 28,
         };
-        load::load(&gpu, &painted(triangles, color, format), limits, &|| false).unwrap()
+        let bytes = painted(triangles, color, format);
+        load::load(&gpu, &bytes, limits, &|| false, &|_| {}).unwrap()
     };
     let body = block([-1.0, -1.0, 0.0], [1.0, 1.0, 2.0]);
     let low = block([-1.0, -1.0, 0.0], [1.0, 1.0, 1.2]);

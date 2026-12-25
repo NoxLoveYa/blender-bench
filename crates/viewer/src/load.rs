@@ -1,6 +1,6 @@
 //! From a file to a model on the graphics card, off the thread that draws.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -56,14 +56,22 @@ pub struct Limits {
     pub share: usize,
 }
 
-/// `stop` says whether nobody wants it any more; what is returned then is of no use.
+/// `stop` says whether nobody wants it any more; what is returned then is of no use. `planned` is told how many bytes
+/// it takes on the card before any of them is put there.
 ///
 /// A texture that cannot be used is left out, and all of them when they do not fit: only the geometry can fail it.
-pub fn load(gpu: &Gpu, bytes: &[u8], limits: Limits, stop: &dyn Fn() -> bool) -> Result<Model> {
+pub fn load(
+    gpu: &Gpu,
+    bytes: &[u8],
+    limits: Limits,
+    stop: &dyn Fn() -> bool,
+    planned: &dyn Fn(usize),
+) -> Result<Model> {
     let glb = Glb::read(bytes)?;
     let surfaces = surfaces(&glb)?;
     let scene = scene::build(&glb, &surfaces, stop)?;
     let (plans, cap) = plan(&glb, &surfaces, &scene, limits)?;
+    planned(mesh_bytes(&scene) + texture_bytes(&plans, cap));
 
     let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let model = upload(gpu, &glb, surfaces, scene, plans, cap, stop);
@@ -106,6 +114,9 @@ pub fn plan(
 ) -> Result<(Plans, u32)> {
     let mut plans = Plans::new();
     let mut pixels = 0;
+    // Each picture is read once for each kind, also one that fails. Many may name the same bytes.
+    let mut seen = HashSet::new();
+    let mut unread = MOST_BYTES;
     for (slot, picture) in surfaces
         .iter()
         .flat_map(|s| SLOTS.into_iter().zip(&s.pictures))
@@ -114,10 +125,17 @@ pub fn plan(
             continue;
         };
         let key = (picture.image, Kind::from(slot));
-        if plans.contains_key(&key) {
+        if !seen.insert(key) {
             continue;
         }
-        let Ok((width, height)) = glb.image(picture.image).and_then(texture::dimensions) else {
+        let Ok(bytes) = glb.image(picture.image) else {
+            continue;
+        };
+        let Some(left) = unread.checked_sub(bytes.len() as u64) else {
+            continue;
+        };
+        unread = left;
+        let Ok((width, height)) = texture::dimensions(bytes) else {
             continue;
         };
         let with_it = pixels + u64::from(width) * u64::from(height);

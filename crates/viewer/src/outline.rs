@@ -4,7 +4,7 @@ use std::path::Path;
 
 use glam::Vec3;
 
-use crate::error::{Error, Problem, Result};
+use crate::error::{Error, Problem, Result, broken};
 use crate::glb::Glb;
 use crate::material::surfaces;
 use crate::{load, scene};
@@ -28,7 +28,16 @@ pub struct Outline {
 impl Outline {
     /// Reads the file, but none of its pictures. May take a moment, so not on the UI thread.
     pub fn read(path: &Path) -> Result<Self> {
-        let bytes = load::read(path, &|| false)?;
+        Self::read_until(path, &|| false)
+    }
+
+    /// As `read`, but it ends with an error soon after `stop` says that nobody wants it any more.
+    pub fn read_until(path: &Path, stop: &dyn Fn() -> bool) -> Result<Self> {
+        let bytes = load::read(path, stop)?;
+        // What was read may be cut.
+        if stop() {
+            return Err(broken("cancelled"));
+        }
         let read = || {
             let glb = Glb::read(&bytes)?;
             let mut surfaces = surfaces(&glb)?;
@@ -36,7 +45,7 @@ impl Outline {
             surfaces
                 .iter_mut()
                 .for_each(|s| s.pictures = [const { None }; 5]);
-            Ok(Self::of(&scene::points(&glb, &surfaces)?))
+            Ok(Self::of(&scene::points(&glb, &surfaces, stop)?))
         };
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
         caught.unwrap_or_else(|_| Err(Error::new(Problem::Broken, "it cannot be measured")))

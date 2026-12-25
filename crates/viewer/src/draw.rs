@@ -105,7 +105,8 @@ impl<'a> Ask<'a> {
     }
 
     fn scale(&self) -> u32 {
-        if self.width * self.height <= FINE {
+        // Not one version alone, which is only compared: the means of its squares are no better for finer edges.
+        if self.only.is_none() && self.width * self.height <= FINE {
             2
         } else {
             1
@@ -247,6 +248,18 @@ impl Renderer {
         })?;
         self.back = Some(back);
         Ok(pictures)
+    }
+
+    /// What it holds on the card now.
+    pub fn bytes(&self) -> usize {
+        let shadows = 2 * (SHADOW_SIDE * SHADOW_SIDE * 4) as usize;
+        let canvas = self.canvas.as_ref().map_or(0, |canvas| {
+            let pixels = |(width, height): (u32, u32)| width as usize * height as usize;
+            // Colour and depth of each sample and the picture they become; then depth, twice the crevices and `out`.
+            pixels(canvas.scene) * (SAMPLES as usize * 8 + 4) + pixels(canvas.picture) * 24
+        });
+        let back = self.back.as_ref().map_or(0, wgpu::Buffer::size);
+        shadows + canvas + (back + self.numbers.size()) as usize
     }
 
     /// Lets go of what only drawing needs.
