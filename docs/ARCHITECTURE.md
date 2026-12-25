@@ -484,12 +484,14 @@ model takes the place of another). When the build is over its own model takes ov
 unless it is the same bytes. If that one cannot be shown, the last one of the build at work stays, marked "So far",
 until there are flat pictures, and for good if there are none. Without a graphics card, and with names shown (Runs),
 there are renders only.
-Its `.slint` side is `Viewport { slot }` (`app/ui/viewport.slint`), with what these screens share:
+Its `.slint` side is `Viewport { arranged, slot }` (`app/ui/viewport.slint`), with what these screens share:
 `ModelGrid` places many, `ModelAngles`, `ModelButton`, `ModelHelp`, `NamePlate` and `MarkPlate` lie on one, and
 `ReferenceLarge` stands beside them. Only one screen has the viewports at a time (`Arrangement`). To use them on another:
 
-1. `viewport::opened` when another benchmark opens there: the camera goes back to the start.
-2. Place `Viewport`s with the slots 0, 1, 2… Each tells its own size; with `seen: false` it is not drawn. In something
+1. `viewport::opened` when another benchmark opens there: every camera goes back to the start.
+2. Place `Viewport`s with the slots 0, 1, 2… Each tells its own size, with the arrangement it is written for
+   (`arranged`): one that is going away or lies hidden may still speak, and is not heard. With `seen: false` it is not
+   drawn. In something
    that scrolls set `scrolls`, so that the wheel zooms only with Ctrl; if a click does something, set `acts`.
 3. `viewport::arrange` with the screen's `Arrangement`, then `viewport::show(app, runs, ahead)`: which run stands in
    which slot, and which may come next, as their models are loaded already. Give only runs that are over
@@ -502,8 +504,15 @@ Its `.slint` side is `Viewport { slot }` (`app/ui/viewport.slint`), with what th
 6. Extend `App::camera_moved` if something else on the screen follows the camera, as the reference does.
    `viewport::key` handles the keys.
 
-- **One camera**: `Look` counts zoom and place from where the model fills its own viewport, so all viewports, large and
-  small, show the same part of their model.
+- **A camera for each run**, kept by its folder while its benchmark is open, so it stays between tiles and the large
+  view, between results, and when a newer model takes over. Drag, wheel and double click move the camera of that model;
+  the keys that of the one used last (else the first in sight), which the reference and its flat pictures follow. The
+  angle buttons and Home set all that show. On Compare and in the ranking with several results, `Turn together` gives all
+  the angle of the one used last and turns them as one; zoom and place stay each one's own. It holds while the app runs.
+- **What a camera keeps**: angle, zoom (from where the model fills its own viewport, so large and small show the same
+  part of it) and where the middle of the model is in the picture. So a turn leaves the middle where it is, wherever a
+  drag or a zoom at the pointer put it. Zooming out brings it back to the middle, and it is there again when the model
+  fills the viewport.
 - **Flat pictures**: until a model is drawn, the picture of the nearest angle stands at the same place in the same
   size. It stays when the model cannot be shown, and for all when the viewer is `Lost`. Neither says why on the screen.
   `viewport::show_picture` puts the pictures of one angle there, those a reviewer sees, until the models are turned.
@@ -515,8 +524,9 @@ Its `.slint` side is `Viewport { slot }` (`app/ui/viewport.slint`), with what th
 - **Tests** have no graphics card: without `draw_models_with` pictures show, and `Stand` (`app/tests/ui/support.rs`)
   stands in for the viewer. Ignored tests use the real one: in `app/tests/ui/rank_pictures.rs` pictures of the ranking
   and the time from a drag to the finished frame, with `BENCH_REAL=<id>` and `BLENDER_BENCH_ROOT` for a real benchmark
-  (a copy: they write to it); in `app/tests/ui/viewport_pictures.rs` pictures of the other two screens, of every
-  benchmark in `BLENDER_BENCH_ROOT`, a blind one that is not over as if it ran.
+  (a copy: they write to it); in `app/tests/ui/viewport_pictures.rs` pictures of the running page, Compare and
+  the ranking with several results, of every benchmark in `BLENDER_BENCH_ROOT`, a blind one that is not over as if it
+  ran.
 
 ## Reviews
 

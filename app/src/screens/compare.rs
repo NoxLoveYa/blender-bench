@@ -1,4 +1,4 @@
-//! The results as models that turn together, with their names, and the reference beside them.
+//! The results as models, with their names, and the reference beside them.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -304,7 +304,7 @@ fn draw_angles(app: &App) {
         models.into_iter().chain(angles).collect(),
     );
     let at = if is_flat {
-        viewport::angle(app).view
+        viewport::angle_of_all(app)
     } else {
         Some(viewport::picture(app).map_or(0, |angle| angle + 1))
     };

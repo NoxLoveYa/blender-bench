@@ -23,7 +23,7 @@
 //!     [(1, "a.glb"), (2, "b.glb")].map(view).to_vec()
 //! };
 //! viewer.show(views(camera));
-//! // At each move of a drag: all viewports turn together.
+//! // At each move of a drag.
 //! camera.turn(12.0, 3.0);
 //! viewer.show(views(camera));
 //! // A newer version of the model in the first viewport, in a file of its own: the old one turns into it.

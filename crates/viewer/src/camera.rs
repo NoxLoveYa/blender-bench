@@ -10,8 +10,10 @@ const MARGIN: f32 = 1.08;
 /// The same for a viewport that is filled.
 const FILLED: f32 = 1.07;
 const ZOOM: (f32, f32) = (0.5, 32.0);
-/// How far the camera may look past the middle of the model, in widths of the picture.
+/// How far a pan or a zoom may take the camera past the middle of the model, in widths of the picture.
 const FARTHEST: f32 = 0.6;
+/// How far it may look past it at all. A turn can bring a shift that was made at `FARTHEST` beyond that.
+const LOST: f32 = 8.0;
 /// Degrees for one pixel of a drag.
 const TURN: f32 = 0.4;
 
@@ -48,19 +50,31 @@ impl Camera {
         .sane()
     }
 
-    /// Turns and tilts by a drag of so many pixels; the side that is grabbed follows the pointer.
+    /// Turns and tilts by a drag of so many pixels; the side that is grabbed follows the pointer. The middle of the model
+    /// stays where it is in the viewport.
     pub fn turn(&mut self, dx: f32, dy: f32) {
+        let middle = self.middle((1, 1));
         self.yaw -= dx * TURN;
         self.pitch += dy * TURN;
-        *self = self.sane();
+        *self = self.sane().with_middle(middle);
+    }
+
+    /// The same camera with the middle of the model this far right of and below the middle of the viewport, in shorter
+    /// sides of it: what `middle` gives for a viewport of one pixel.
+    pub fn with_middle(self, (x, y): (f32, f32)) -> Self {
+        let mut camera = self.sane();
+        let (right, up, _) = camera.axes();
+        camera.target = ((up * y - right * x) / camera.zoom).into();
+        camera.sane()
     }
 
     /// Moves the model with the pointer, by a drag of so many pixels in a viewport of this size.
     pub fn pan(&mut self, dx: f32, dy: f32, viewport: (u32, u32)) {
         let (right, up, _) = self.axes();
         let step = (right * dx - up * dy) / self.pixels(viewport);
-        self.target = (Vec3::from(self.target) - step).into();
-        *self = self.sane();
+        let was = Vec3::from(self.target);
+        self.target = (was - step).into();
+        self.held(was);
     }
 
     /// Zooms by a factor (over 1: closer). What is under the pointer, at `x`, `y` in the viewport, stays there.
@@ -72,12 +86,20 @@ impl Camera {
         self.zoom *= factor;
         *self = self.sane();
         let after = from_middle / self.pixels(viewport);
-        self.target = (Vec3::from(self.target) + before - after).into();
+        let was = Vec3::from(self.target);
+        self.target = (was + before - after).into();
+        self.held(was);
+    }
+
+    /// No further past the middle of the model than `FARTHEST`, or than it was.
+    fn held(&mut self, was: Vec3) {
+        let most = was.length().max(FARTHEST);
+        self.target = Vec3::from(self.target).clamp_length_max(most).into();
         *self = self.sane();
     }
 
-    /// From this angle, with the model (as `View::pitches` frame it) in the middle of the viewport and so large that it
-    /// just fits, also when it is turned around at this pitch.
+    /// From this angle, with the middle of the model (as `View::pitches` frame it) in the middle of the viewport and so
+    /// large that it just fits, also when it is turned around at this pitch. The middle is that at every angle.
     pub fn filling(
         model: &Outline,
         pitches: &[f32],
@@ -86,20 +108,14 @@ impl Camera {
     ) -> Self {
         let (across, above, below) = model.extent(pitch);
         let (width, height) = (viewport.0.max(1) as f32, viewport.1.max(1) as f32);
-        let pixels = (width / across).min(height / (above + below)) / FILLED;
-        let frame = framing(model.size, pitches);
-        let zoom = pixels * frame / width.min(height);
+        // As much room above the middle as below it: what reaches further takes it on both sides.
+        let pixels = (width / across).min(height / (2.0 * above.max(below))) / FILLED;
+        let zoom = pixels * framing(model.size, pitches) / width.min(height);
         let camera = Self::at(yaw, pitch);
         if !zoom.is_finite() {
             return camera;
         }
-        let (_, up, _) = camera.axes();
-        Self {
-            zoom,
-            target: (up * ((above - below) / 2.0 / frame)).into(),
-            ..camera
-        }
-        .sane()
+        Self { zoom, ..camera }.sane()
     }
 
     /// The width that the flat pictures show of a model of this size.
@@ -122,7 +138,7 @@ impl Camera {
             yaw: or(self.yaw, 0.0).rem_euclid(360.0),
             pitch: or(self.pitch, TURN_PITCH).clamp(-90.0, 90.0),
             zoom: or(self.zoom, 1.0).clamp(ZOOM.0, ZOOM.1),
-            target: target.clamp_length_max(FARTHEST).into(),
+            target: target.clamp_length_max(LOST).into(),
         }
     }
 
@@ -208,5 +224,37 @@ mod tests {
         let (x, y) = moved.middle(viewport);
         close(x, 30.0);
         close(y, -12.0);
+    }
+
+    /// Also one that is zoomed far in at an edge, and over the top or from below.
+    #[test]
+    fn a_turn_leaves_the_middle_of_the_model_where_it_is() {
+        let close = |a: f32, b: f32| assert!((a - b).abs() < 1e-2, "{a} is not {b}");
+        let viewport = (900, 300);
+        let mut camera = Camera::at(35.0, 25.0);
+        camera.zoom(8.0, 800.0, 40.0, viewport);
+        camera.pan(200.0, 100.0, viewport);
+        let (x, y) = camera.middle(viewport);
+        assert!(x.abs() > 100.0 && y.abs() > 100.0, "{x} {y}");
+        for (dx, dy) in [(90.0, 0.0), (0.0, 100.0), (-300.0, -400.0), (41.0, 7.0)] {
+            camera.turn(dx, dy);
+            let now = camera.middle(viewport);
+            close(now.0, x);
+            close(now.1, y);
+        }
+        // As filled, at every pitch: also a cone, whose foot reaches further down than its tip reaches up. All of it
+        // is in the picture.
+        let ring = (0..36).map(|i| {
+            let (y, x) = (i as f32 * 10.0).to_radians().sin_cos();
+            Vec3::new(x, y, -1.0)
+        });
+        let cone = Outline::of(&ring.chain([Vec3::Z]).collect::<Vec<_>>());
+        for pitch in [-90.0, -45.0, 0.0, 45.0, 90.0] {
+            let filled = Camera::filling(&cone, &[0.0], (10.0, pitch), viewport);
+            assert_eq!(filled.middle(viewport), (0.0, 0.0), "{pitch}");
+            let (_, above, below) = cone.extent(pitch);
+            let high = 2.0 * above.max(below) / framing(cone.size, &[0.0]);
+            assert!(filled.pixels(viewport) * high <= 300.0, "{pitch}");
+        }
     }
 }

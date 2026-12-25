@@ -4,6 +4,7 @@ use blender_bench::source::Source as _;
 use blender_bench::ui::{
     Answer, Compare, Home, Nav, New, Question, Ranking, Runs, Screen, Viewports,
 };
+use blender_bench::viewport::Camera;
 use nuk::testing;
 use slint::platform::Key;
 use slint::{ComponentHandle as _, Model as _};
@@ -37,7 +38,7 @@ fn the_demo_opens_each_screen() {
 }
 
 #[test]
-fn the_results_turn_together_and_the_pictures_of_the_angles_stay() {
+fn each_result_turns_on_its_own_until_they_turn_together() {
     let opened = open(1280, 800);
     let stand = Stand::under(&opened);
     opened.app.open("3-crate");
@@ -45,9 +46,21 @@ fn the_results_turn_together_and_the_pictures_of_the_angles_stay() {
     let window = &opened.window;
     let compare = window.global::<Compare>();
     let viewports = window.global::<Viewports>();
-    let yaws = || {
+    let cameras = || {
         let views = stand.views.lock().unwrap();
-        views.iter().map(|v| v.camera.yaw).collect::<Vec<_>>()
+        views.iter().map(|v| v.camera).collect::<Vec<_>>()
+    };
+    // Which of them are seen from elsewhere than `before`.
+    let turned = |before: &[Camera]| {
+        let now = cameras();
+        let pairs = now.iter().zip(before).enumerate();
+        let turned = pairs.filter(|(_, (a, b))| (a.yaw, a.pitch) != (b.yaw, b.pitch));
+        turned.map(|(i, _)| i).collect::<Vec<_>>()
+    };
+    let drag = |slot: i32| {
+        viewports.invoke_grabbed(slot);
+        viewports.invoke_dragged(slot, 100.0, 0.0, false);
+        opened.settle();
     };
     // Flat pictures are square, and the viewports are not.
     let flat = || {
@@ -61,14 +74,87 @@ fn the_results_turn_together_and_the_pictures_of_the_angles_stay() {
     stand.draw();
     opened.settle();
     assert_eq!((flat(), compare.get_angle()), (0, 0));
-    let before = yaws();
-    let reference = compare.get_reference();
-    testing::press(Key::RightArrow);
+    let start = cameras();
+    assert_eq!(start.len(), 3);
+    let line = compare.get_reference_line();
+
+    // With the mouse, too, only the one under it.
+    testing::drag((640.0, 350.0), (700.0, 350.0));
+    opened.settle();
+    assert_eq!(turned(&start).len(), 1);
+    viewports.invoke_angle_picked(0);
+    viewports.invoke_grabbed(0);
+    opened.settle();
+    assert_eq!(cameras(), start);
+
+    // A drag turns the one it is on. The keys and the reference go with it.
+    drag(1);
+    assert_eq!(turned(&start), [1]);
+    assert!(compare.get_reference_line() != line);
+    let before = cameras();
     testing::press(Key::RightArrow);
     opened.settle();
-    assert_eq!(before.len(), 3);
-    assert!(before.iter().zip(yaws()).all(|(a, b)| *a != b));
-    assert!(reference != compare.get_reference());
+    assert_eq!(turned(&before), [1]);
+    viewports.invoke_grabbed(2);
+    opened.settle();
+    assert_eq!(compare.get_reference_line(), line);
+    let before = cameras();
+    testing::press(Key::RightArrow);
+    opened.settle();
+    assert_eq!(turned(&before), [2]);
+
+    // Together they have the angle of the one used last, and each keeps its zoom and place.
+    viewports.invoke_zoomed(0, 2.0, 40.0, 30.0);
+    viewports.invoke_dragged(1, 30.0, 20.0, true);
+    viewports.invoke_grabbed(2);
+    opened.settle();
+    // Which of them have another zoom or place than `before`.
+    let moved = |before: &[Camera]| {
+        let now = cameras();
+        let pairs = now.iter().zip(before).enumerate();
+        let moved = pairs.filter(|(_, (a, b))| {
+            let ((x, y), (was_x, was_y)) = (a.middle((900, 900)), b.middle((900, 900)));
+            (a.zoom - b.zoom).abs() > 0.01 || (x - was_x).abs() > 0.5 || (y - was_y).abs() > 0.5
+        });
+        moved.map(|(i, _)| i).collect::<Vec<_>>()
+    };
+    let same = || {
+        let angles: Vec<_> = cameras().iter().map(|c| (c.yaw, c.pitch)).collect();
+        angles.windows(2).all(|pair| pair[0] == pair[1])
+    };
+    let before = cameras();
+    viewports.invoke_together_toggled();
+    opened.settle();
+    assert!(viewports.get_together() && same());
+    assert_eq!((turned(&before), moved(&before)), (vec![0, 1], vec![]));
+    let before = cameras();
+    drag(0);
+    testing::press_with(Key::Shift, Key::RightArrow);
+    opened.settle();
+    assert!(same());
+    assert_eq!((turned(&before), moved(&before)), (vec![0, 1, 2], vec![]));
+    // Wheel, keys and right button move one.
+    let before = cameras();
+    viewports.invoke_zoomed(1, 2.0, 40.0, 30.0);
+    testing::press("+");
+    opened.settle();
+    assert_eq!((turned(&before), moved(&before)), (vec![], vec![1]));
+    let before = cameras();
+    viewports.invoke_dragged(2, 30.0, 20.0, true);
+    opened.settle();
+    assert_eq!((turned(&before), moved(&before)), (vec![], vec![2]));
+    viewports.invoke_together_toggled();
+    opened.settle();
+    let before = cameras();
+    drag(0);
+    assert_eq!(turned(&before), [0]);
+    // An angle is for all, and is marked only while all are there.
+    viewports.invoke_angle_picked(1);
+    opened.settle();
+    assert!(cameras().iter().all(|c| (c.yaw, c.pitch) == (0.0, 0.0)));
+    assert_eq!(viewports.get_angle(), 1);
+    drag(0);
+    assert_eq!(viewports.get_angle(), -1);
 
     // The pictures a reviewer sees, until a model is turned again.
     compare.invoke_angle_picked(2);
@@ -87,7 +173,6 @@ fn the_results_turn_together_and_the_pictures_of_the_angles_stay() {
     assert_eq!((flat(), compare.get_angles().row_count()), (3, choices - 1));
     assert!(viewports.get_flat());
 }
-
 /// A model that is held open could stop a removal, or a build of the same benchmark.
 #[test]
 fn compare_lets_go_of_the_models() {

@@ -201,6 +201,11 @@ pub fn has_lost(app: &App) -> bool {
     app.rank().keep.has_lost()
 }
 
+/// Whether one of them could not be saved. False: all that is left waits for the owner's choice.
+pub fn has_unsaved(app: &App) -> bool {
+    app.rank().keep.has_unsaved()
+}
+
 /// Somebody deleted the open benchmark. True: it had grades or texts that are not saved, and they are kept.
 pub fn gone(app: &App) -> bool {
     keep::gone(app)
@@ -282,6 +287,14 @@ fn show_result(app: &App, index: usize) {
         }
     }
     draw(app);
+    let (view, side) = {
+        let now = app.rank().now.borrow();
+        (now.view, now.side)
+    };
+    // The one that the keys mean is also the one that the camera's keys move.
+    if view == RankView::Two {
+        viewport::touch(app, side);
+    }
 }
 
 /// The next letter in place of the one that is meant.

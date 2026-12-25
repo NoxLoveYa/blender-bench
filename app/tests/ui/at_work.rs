@@ -556,6 +556,78 @@ fn the_agents_are_looked_at_only_while_a_page_shows_them() {
     assert_eq!(looks(), 0);
 }
 
+/// A tile and the large view are one slot, one after the other: only the one that shows says how large it is. And what
+/// was turned large stays so in its tile.
+#[test]
+fn the_large_view_and_the_tiles_are_each_drawn_in_their_own_size() {
+    let bench = Bench::new("at-work-large-size");
+    bench.add_blind("a");
+    for run in ["opus-1", "opus-2"] {
+        bench.write_outcome("a", run, r#"{"state":"building","started":1}"#);
+    }
+    bench.set_running("a", true);
+    let opened = open_with(bench.clone(), 2560, 1400);
+    let stand = Stand::under(&opened);
+    opened.app.open_at("a", Screen::Compare);
+    let write = |size: u8| {
+        for run in ["opus-1", "opus-2"] {
+            bench.so_far.lock().unwrap().insert(run.into(), glb(size));
+        }
+        a_second_later(&opened);
+    };
+    write(1);
+    // Of what shows, not of what is loaded ahead.
+    let shown = || {
+        let views = stand.views.lock().unwrap();
+        let shown = views.iter().filter(|v| v.id < 1000);
+        shown.cloned().collect::<Vec<_>>()
+    };
+    let sizes = || {
+        let views = shown().into_iter();
+        views.map(|v| (v.width, v.height)).collect::<Vec<_>>()
+    };
+    let yaws = || {
+        let views = shown().into_iter();
+        views.map(|v| v.camera.yaw).collect::<Vec<_>>()
+    };
+    let tiles = sizes();
+    assert!(tiles.len() == 2 && tiles[0].0 < 1300, "{tiles:?}");
+    let start = yaws()[0];
+
+    let large_fills = |after: &str| {
+        let large = sizes();
+        let fills = large.len() == 1 && large[0].0 > 2400 && large[0].1 > 1200;
+        assert!(fills, "{after}: {large:?}");
+    };
+    testing::press("1");
+    opened.settle();
+    large_fills("opened");
+    testing::press(Key::RightArrow);
+    opened.settle();
+    large_fills("the next one");
+    testing::press(Key::Escape);
+    opened.settle();
+    assert_eq!(sizes(), tiles);
+    // By a click, too.
+    testing::click((600.0, 500.0));
+    opened.settle();
+    large_fills("clicked");
+    testing::drag((1200.0, 700.0), (1300.0, 700.0));
+    opened.settle();
+    let turned = yaws()[0];
+    assert!(turned != start);
+    let before = shown()[0].model.clone();
+    write(2);
+    assert!(shown()[0].model != before);
+    large_fills("a newer model");
+    assert_eq!(yaws(), [turned]);
+    testing::press(Key::Escape);
+    opened.settle();
+    assert_eq!(sizes(), tiles);
+    let mut yaws = yaws();
+    yaws.sort_by_key(|yaw| *yaw != start);
+    assert_eq!(yaws, [start, turned]);
+}
 fn at_work(id: &str, width: u32, height: u32) -> Opened {
     let opened = open_with(Arc::new(Demo::blind_at_work(NOW)), width, height);
     opened.app.open_at(id, Screen::Runs);

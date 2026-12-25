@@ -1,5 +1,5 @@
 import { Control, Curve, FocusMode, Icon, Icons, Menu, ScrollArea, TipCard, Tokens, Words } from "@nuk/nuk.slint";
-import { ModelView, Viewports } from "state.slint";
+import { Arranged, ModelView, Viewports } from "state.slint";
 import { Shot } from "shot.slint";
 
 // What stands in a corner of a viewport: always dark, as the grey behind the models is the same in light and dark.
@@ -14,6 +14,8 @@ export global OnModel {
 // A model in 3D: `src/viewport.rs` says what stands in its slot. Drag turns and tilts it, a drag with the right or the
 // middle button or with Shift moves it, the wheel zooms at the pointer, a double click goes back to the start.
 export component Viewport inherits Rectangle {
+    // The arrangement it is written for.
+    in property <Arranged> arranged;
     in property <int> slot;
     in property <string> name;
     // False: scrolled out of sight, so that it is not drawn.
@@ -35,7 +37,7 @@ export component Viewport inherits Rectangle {
     property <length> reach: ceil(root.border-radius / 1px * 0.42) * 1px;
     property <int> px-width: root.seen ? floor(root.width / 1phx + 0.5) : 0;
     property <int> px-height: root.seen ? floor(root.height / 1phx + 0.5) : 0;
-    function tell() { Viewports.sized(root.slot, max(0, root.px-width), max(0, root.px-height)); }
+    function tell() { Viewports.sized(root.arranged, root.slot, max(0, root.px-width), max(0, root.px-height)); }
     init => { root.tell(); }
     changed px-width => { root.tell(); }
     changed px-height => { root.tell(); }
@@ -90,6 +92,7 @@ export component Viewport inherits Rectangle {
                 self.last-y = self.mouse-y;
                 self.way = 0px;
                 self.moves = event.button != PointerEventButton.left || event.modifiers.shift;
+                Viewports.grabbed(root.slot);
                 root.grabbed();
             }
         }
@@ -112,7 +115,7 @@ export component Viewport inherits Rectangle {
             if (self.way <= 4px) { root.tapped(); }
         }
         double-clicked => {
-            if (self.way <= 4px && !root.acts) { Viewports.reset(); }
+            if (self.way <= 4px && !root.acts) { Viewports.reset(root.slot); }
         }
         scroll-event(event) => {
             if (event.delta-y == 0px || (root.scrolls && !event.modifiers.control)) { return reject; }
@@ -145,9 +148,11 @@ export component ModelButton inherits Control {
     in property <string> text;
     in property <string> icon;
     in property <bool> chosen;
+    // It is a switch, on while chosen.
+    in property <bool> switches;
 
     accessible-role: button;
-    accessible-checkable: root.chosen;
+    accessible-checkable: root.switches || root.chosen;
     accessible-checked: root.chosen;
     name: root.text != "" ? root.text : root.tip;
     width: root.text == "" ? 28px : label.preferred-width + (root.icon != "" ? 34px : 20px);
@@ -175,11 +180,25 @@ export component ModelButton inherits Control {
     }
 }
 
+export global ModelTexts {
+    // What drag and wheel do, and the keys, those of the screen first.
+    public pure function help(keys: string) -> string {
+        "Drag to turn. Drag with the right button to move. Wheel to zoom. Double click to go back.\nKeys: " + keys
+            + " Shift and arrows turn, Ctrl and arrows move, + and - zoom. Where several models show, the keys move the one used last."
+    }
+
+    // The switch where several results show.
+    out property <string> together: "Turn together";
+    out property <string> together-tip: "All models turn as one. Each keeps its own zoom";
+}
+
 // The angles one click away, in the lower left corner. In a narrow viewport they would lie over the model: there they are
 // a menu.
 export component ModelAngles inherits HorizontalLayout {
     // The width of the viewport.
     in property <length> room;
+    // Where several results show: the switch that turns them together stands beside the angles.
+    in property <bool> several;
 
     property <bool> narrow: root.room < 600px;
 
@@ -211,13 +230,13 @@ export component ModelAngles inherits HorizontalLayout {
             picked(i) => { Viewports.angle-picked(i); }
         }
     }
-}
 
-export global ModelTexts {
-    // What drag and wheel do, and the keys, those of the screen first.
-    public pure function help(keys: string) -> string {
-        "Drag to turn. Drag with the right button to move. Wheel to zoom. Double click to go back.\nKeys: " + keys
-            + " Shift and arrows turn, Ctrl and arrows move, + and - zoom."
+    if root.several: ModelButton {
+        text: ModelTexts.together;
+        tip: ModelTexts.together-tip;
+        switches: true;
+        chosen: Viewports.together;
+        clicked => { Viewports.together-toggled(); }
     }
 }
 

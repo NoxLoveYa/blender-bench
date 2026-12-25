@@ -1,7 +1,8 @@
 import {
-    Button, ButtonKind, Chips, Empty, FocusMode, Icons, MenuButton, PickButton, StageScreen, TipCard, Tokens, Words
+    Button, ButtonKind, Chips, Empty, FocusMode, Icons, MenuButton, PickButton, StageScreen, TipCard, ToggleChips,
+    Tokens, Words
 } from "@nuk/nuk.slint";
-import { Benchmark, Compare, Nav, Screen, Tile } from "../state.slint";
+import { Arranged, Benchmark, Compare, Nav, Screen, Tile, Viewports } from "../state.slint";
 import { Shot } from "../shot.slint";
 import { MarkPlate, ModelGrid, ModelTexts, ReferenceLarge, Viewport } from "../viewport.slint";
 import { BenchmarkHead } from "head.slint";
@@ -35,6 +36,7 @@ component Result inherits Rectangle {
     in property <bool> scrolls;
 
     if root.tile.run != "": Viewport {
+        arranged: Arranged.compare;
         y: 0px;
         height: root.height - root.foot;
         slot: root.index;
@@ -176,14 +178,26 @@ export component CompareScreen inherits StageScreen {
             hidden => { Compare.reference-aside = false; }
         }
 
-        if root.count > 0: Chips {
+        if root.count > 0: HorizontalLayout {
             x: root.stage-left;
             y: root.top + root.high + 12px;
             width: self.preferred-width;
-            name: "Models or pictures";
-            choices: Compare.angles;
-            current: Compare.angle;
-            picked(i) => { Compare.angle-picked(i); }
+            height: 32px;
+            spacing: 16px;
+
+            Chips {
+                name: "Models or pictures";
+                choices: Compare.angles;
+                current: Compare.angle;
+                picked(i) => { Compare.angle-picked(i); }
+            }
+
+            if Viewports.all.length > 1: ToggleChips {
+                name: "Models";
+                choices: [{ text: ModelTexts.together, tip: ModelTexts.together-tip }];
+                on-now: [Viewports.together];
+                toggled => { Viewports.together-toggled(); }
+            }
         }
 
         if Compare.results.length > 0: HorizontalLayout {

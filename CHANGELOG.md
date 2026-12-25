@@ -7,8 +7,9 @@ New:
 - You rank results by giving each one a grade from 1 to 10, one large model after the other, instead of sorting them in
   a dock. Side by side compares two, Overview shows all. The order and the ranking of the versions follow from the
   grades, and `bbench notes` shows them. Rankings made before stay as they are.
-- There every result is a live 3D model: drag to turn, drag with the right button to move, wheel to zoom, and all
-  models turn together. Where 3D does not work, the pictures show as before.
+- There every result is a live 3D model: drag to turn, drag with the right button to move, wheel to zoom. Each model
+  turns and zooms on its own; "Turn together" gives all that show one angle, each at its own zoom. Where 3D does not
+  work, the pictures show as before.
 - Compare shows the results as live 3D models too, as many as you choose, with the reference beside them. The buttons
   for the angles show the pictures a reviewer sees.
 - While a blind benchmark runs, every build has its place on the page from the start. Its model stands there in 3D as

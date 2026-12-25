@@ -1133,7 +1133,11 @@ impl App {
         self.draw();
         let ask = Ask {
             title: &format!("{main} without saving your notes?"),
-            text: "The last changes of your ranking and notes could not be saved.",
+            text: if rank::has_unsaved(self) {
+                "The last changes of your ranking and notes could not be saved."
+            } else {
+                "Another window changed the same grade or text, and you have not chosen. Yours is not saved."
+            },
             main,
             cancel: "Cancel",
             ..Ask::default()

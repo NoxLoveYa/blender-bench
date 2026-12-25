@@ -1,13 +1,14 @@
 import {
     Button, ButtonKind, Control, Curve, Empty, FocusMode, Ground, H2, H3, Icon, Icons, Label, MenuButton, PageBody, ScrollArea,
-    Segments, Shell, Soft, StageScreen, TextBox, Tokens, Words
+    Segments, Shell, Soft, StageScreen, TextBox, ToggleChips, Tokens, Words
 } from "@nuk/nuk.slint";
 import {
-    Benchmark, Keep, Note, NoteText, Rank, RankPicture, RankTile, RankView, ReferencePlace, VersionNotes, Viewports
+    Arranged, Benchmark, Keep, Note, NoteText, Rank, RankPicture, RankTile, RankView, ReferencePlace, VersionNotes,
+    Viewports
 } from "../state.slint";
 import { Shot } from "../shot.slint";
 import {
-    MarkPlate, ModelAngles, ModelButton, ModelGrid, ModelHelp, NamePlate, OnModel, ReferenceLarge, Viewport
+    MarkPlate, ModelAngles, ModelButton, ModelGrid, ModelHelp, ModelTexts, NamePlate, OnModel, ReferenceLarge, Viewport
 } from "../viewport.slint";
 
 // A text of the user. What Rust writes reaches the box also after it was typed in, and only when it says something else:
@@ -629,6 +630,15 @@ component TopLine inherits HorizontalLayout {
         }
     }
 
+    // Where all show: no angles lie on the models, beside which it would stand.
+    if Rank.loaded && Rank.view == RankView.overview && Viewports.all.length > 1: ToggleChips {
+        cross-axis-self-alignment: center;
+        name: "Models";
+        choices: [{ text: ModelTexts.together, tip: ModelTexts.together-tip }];
+        on-now: [Viewports.together];
+        toggled => { Viewports.together-toggled(); }
+    }
+
     if Rank.loaded: Segments {
         name: "Show";
         choices: Rank.named
@@ -695,6 +705,7 @@ export component RankScreen inherits StageScreen {
             height: root.high + 50px;
 
             Viewport {
+                arranged: Arranged.rank-one;
                 x: 0px;
                 y: 0px;
                 width: parent.wide;
@@ -876,6 +887,7 @@ export component RankScreen inherits StageScreen {
                 height: root.high + 50px;
 
                 Viewport {
+                    arranged: Arranged.rank-two;
                     y: 0px;
                     height: root.high;
                     slot: i;
@@ -903,6 +915,7 @@ export component RankScreen inherits StageScreen {
                     x: 12px;
                     y: root.high - 40px;
                     room: parent.width;
+                    several: Rank.large.length > 1;
                 }
 
                 if i == Rank.large.length - 1: Help {
@@ -984,6 +997,7 @@ export component RankScreen inherits StageScreen {
                 clicked => { Rank.opened(tile.index); }
 
                 Viewport {
+                    arranged: Arranged.rank-overview;
                     slot: i;
                     acts: true;
                     scrolls: grid.scrolls;

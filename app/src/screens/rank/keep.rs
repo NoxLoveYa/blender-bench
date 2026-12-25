@@ -227,6 +227,11 @@ impl State {
         !self.lost.borrow().is_empty()
     }
 
+    /// Whether one of those could not be saved: the others only wait for the owner's choice.
+    pub fn has_unsaved(&self) -> bool {
+        self.lost.borrow().values().any(Page::is_dirty)
+    }
+
     pub fn said(&self) -> Said {
         self.said.get()
     }

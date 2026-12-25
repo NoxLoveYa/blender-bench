@@ -1,7 +1,7 @@
 import {
     Button, ButtonKind, Control, Curve, FocusMode, Icons, Progress, Soft, StageScreen, Tokens, Words
 } from "@nuk/nuk.slint";
-import { Benchmark, Live, LiveAgent, Nav, Screen, Viewports } from "../state.slint";
+import { Arranged, Benchmark, Live, LiveAgent, Nav, Screen, Viewports } from "../state.slint";
 import { ModelAngles, ModelButton, ModelGrid, ModelHelp, NamePlate, OnModel, Viewport } from "../viewport.slint";
 import { BenchmarkHead } from "head.slint";
 
@@ -154,6 +154,7 @@ component Build inherits Rectangle {
     property <length> edge: root.large ? 12px : 10px;
 
     if root.it.slot >= 0: Viewport {
+        arranged: root.large ? Arranged.live-large : Arranged.live-tiles;
         slot: root.it.slot;
         name: root.it.name;
         acts: !root.large;

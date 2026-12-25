@@ -337,6 +337,52 @@ fn flat_pictures_stand_in_for_what_is_not_drawn() {
 }
 
 #[test]
+fn a_result_keeps_its_camera_and_turns_about_the_middle_of_its_model() {
+    let (_, opened) = demo();
+    let stand = Stand::under(&opened);
+    let rank = opened.window.global::<Rank>();
+    opened.app.open("9-crate");
+    opened.settle();
+    // Of the one that shows.
+    let view = || stand.views.lock().unwrap()[0].clone();
+    let middle = || view().camera.middle((view().width, view().height));
+    let start = view().camera;
+    testing::wheel((450.0, 250.0), 600.0);
+    opened.settle();
+    let at = middle();
+    assert!(view().camera.zoom > start.zoom && at.0.abs() > 5.0 && at.1.abs() > 5.0);
+    for to in [(660.0, 300.0), (500.0, 420.0), (380.0, 180.0)] {
+        let before = view().camera;
+        testing::drag((500.0, 300.0), to);
+        opened.settle();
+        let (turned, now) = (view().camera, middle());
+        assert!((turned.yaw, turned.pitch) != (before.yaw, before.pitch));
+        assert!(
+            (now.0 - at.0).abs() < 0.1 && (now.1 - at.1).abs() < 0.1,
+            "{now:?} {at:?}"
+        );
+    }
+
+    // The next one starts where all do; back, it is as it was left.
+    let left = view().camera;
+    rank.invoke_stepped(1);
+    opened.settle();
+    assert_eq!(
+        (view().camera.yaw, view().camera.pitch),
+        (start.yaw, start.pitch)
+    );
+    assert_eq!(middle(), (0.0, 0.0));
+    rank.invoke_stepped(-1);
+    opened.settle();
+    assert_eq!(view().camera, left);
+
+    // Zooming out brings the model back to the middle.
+    testing::wheel((450.0, 250.0), -6000.0);
+    opened.settle();
+    let (x, y) = middle();
+    assert!(x.abs() < 0.1 && y.abs() < 0.1, "{x} {y}");
+}
+#[test]
 fn only_what_is_on_the_screen_is_drawn() {
     let (_, opened) = demo();
     let stand = Stand::under(&opened);

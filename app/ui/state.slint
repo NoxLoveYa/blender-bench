@@ -598,6 +598,10 @@ export struct ModelView {
     so-far: string,
 }
 
+// Where a viewport is written. One that is going away, or lies hidden, may still tell its size: it counts only while its
+// arrangement shows.
+export enum Arranged { compare, rank-one, rank-two, rank-overview, live-tiles, live-large }
+
 // The viewports of the screen that is open: see `viewport.slint`.
 export global Viewports {
     in property <[ModelView]> all;
@@ -610,14 +614,20 @@ export global Viewports {
     in property <bool> flat;
     // Another arrangement of them: each tells its size anew.
     in property <int> round;
-    // Slot, width and height, 0 when it is out of sight.
-    callback sized(int, int, int);
+    // Where it is written, slot, width and height, 0 when it is out of sight.
+    callback sized(Arranged, int, int, int);
+    // A button went down on the model in this slot.
+    callback grabbed(int);
     // Slot and way; true moves the model, false turns it.
     callback dragged(int, float, float, bool);
     // Slot, factor and the point that stays where it is.
     callback zoomed(int, float, float, float);
-    callback reset();
+    // Back to where it started.
+    callback reset(int);
     callback angle-picked(int);
+    // Where several results show: whether they turn as one, each at its own zoom.
+    in property <bool> together;
+    callback together-toggled();
     // So many tiles in so much room, none smaller than the fourth number and each with the last one for words under it:
     // how many stand side by side.
     pure callback across(int, length, length, length, length) -> int;

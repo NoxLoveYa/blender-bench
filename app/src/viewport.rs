@@ -1,6 +1,7 @@
 //! Models in 3D, for any screen. A screen puts `Viewport`s with slots 0, 1, 2… into its `.slint` file and says with
-//! `show` which run stands in which slot; the rest is done here. All viewports share one camera. Until a model is
-//! drawn, and for good when it cannot be, its flat picture from nearest to the camera stands at the same place.
+//! `show` which run stands in which slot; the rest is done here. Each run has a camera of its own while its benchmark
+//! is open; where several show, the user can have their angle turn together. Until a model is drawn, and for good when
+//! it cannot be, its flat picture from nearest to its camera stands at the same place.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -20,7 +21,7 @@ use crate::jobs::Post;
 use crate::pictures::{Shown, Want};
 use crate::screens::turn::{self, FRAMES};
 use crate::screens::update;
-use crate::ui::{Choice, MenuRow, ModelView, RankView, Viewports};
+use crate::ui::{Arranged, Choice, MenuRow, ModelView, RankView, Viewports};
 use crate::words;
 
 /// What draws the models: `Viewer`, or what stands in for it in a test.
@@ -75,15 +76,39 @@ pub enum Arrangement {
     },
 }
 
-/// Where all viewports look from.
+impl Arrangement {
+    /// What its viewports say they are written for. `None`: it has none.
+    fn written(self) -> Option<Arranged> {
+        Some(match self {
+            Self::Rank(RankView::One) => Arranged::RankOne,
+            Self::Rank(RankView::Two) => Arranged::RankTwo,
+            Self::Rank(RankView::Overview) => Arranged::RankOverview,
+            Self::Rank(RankView::Versions) => return None,
+            Self::Compare => Arranged::Compare,
+            Self::Live { large: false } => Arranged::LiveTiles,
+            Self::Live { large: true } => Arranged::LiveLarge,
+        })
+    }
+
+    /// Several results to compare, which the user may turn together.
+    fn may_turn_together(self) -> bool {
+        matches!(
+            self,
+            Self::Compare | Self::Rank(RankView::Two | RankView::Overview)
+        )
+    }
+}
+
+/// Where a result is looked at from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Look {
     yaw: f32,
     pitch: f32,
     /// 1: the model fills the viewport.
     zoom: f32,
-    /// As that of `Camera`, from where the model is in the middle of the viewport.
-    target: [f32; 3],
+    /// Where the middle of the model is, from the middle of the viewport: see `Camera::with_middle`. In the picture, so
+    /// that a turn leaves it there.
+    middle: (f32, f32),
 }
 
 impl Look {
@@ -92,9 +117,42 @@ impl Look {
             yaw,
             pitch,
             zoom: 1.0,
-            target: [0.0; 3],
+            middle: (0.0, 0.0),
         }
     }
+
+    fn angle(self) -> (f32, f32) {
+        (self.yaw, self.pitch)
+    }
+
+    /// From this angle, with its own zoom and place.
+    fn turned_to(self, (yaw, pitch): (f32, f32)) -> Self {
+        Self { yaw, pitch, ..self }
+    }
+
+    /// Closer or farther by a key, about the middle of the viewport: `Camera::zoom` there does the same.
+    fn zoomed(self, by: f32) -> Self {
+        let zoom = (self.zoom * by).clamp(LEAST_ZOOM, 30.0);
+        let by = zoom / self.zoom;
+        let middle = (self.middle.0 * by, self.middle.1 * by);
+        Self {
+            zoom,
+            middle: back(self, zoom).unwrap_or(middle),
+            ..self
+        }
+    }
+}
+
+/// Where the middle of the model is after zooming out to `zoom`: on its way back, and there when the model fills the
+/// viewport. `None`: it did not zoom out.
+fn back(from: Look, zoom: f32) -> Option<(f32, f32)> {
+    (zoom < from.zoom).then(|| {
+        if zoom <= 1.0 {
+            return (0.0, 0.0);
+        }
+        let left = (zoom - 1.0) / (from.zoom - 1.0);
+        (from.middle.0 * left, from.middle.1 * left)
+    })
 }
 
 impl Default for Look {
@@ -138,7 +196,13 @@ pub struct State {
     start: RefCell<Option<Start>>,
     engine: RefCell<Option<Arc<dyn Engine>>>,
     lost: Cell<bool>,
-    look: Cell<Look>,
+    /// By the folder of the run, while its benchmark is open. Not in it: from where the camera starts.
+    looks: RefCell<HashMap<PathBuf, Look>>,
+    /// The folder of the run whose model was touched last.
+    touched: RefCell<Option<PathBuf>>,
+    /// The user turns several together, and the angle they all have while they do.
+    together: Cell<bool>,
+    common: Cell<Option<(f32, f32)>>,
     /// The angle of the case whose flat pictures show in place of the models, until these are turned.
     picture: Cell<Option<usize>>,
     /// Where it starts.
@@ -189,6 +253,68 @@ impl State {
         self.angles.borrow().iter().map(|v| v.pitch).collect()
     }
 
+    /// From where this run is looked at.
+    fn look(&self, run: &Path) -> Look {
+        let looks = self.looks.borrow();
+        looks.get(run).copied().unwrap_or(self.first.get())
+    }
+
+    /// Looks at all that show from this angle of the case. False: it has no such angle.
+    fn see_from(&self, angle: usize) -> bool {
+        let place = self.angles.borrow().get(angle).map(|v| (v.yaw, v.pitch));
+        let Some(place) = place else { return false };
+        let look = Look::at(place);
+        let shown = self.runs().into_iter().map(|run| (run, look));
+        self.looks.borrow_mut().extend(shown);
+        self.common.set(Some(look.angle()));
+        true
+    }
+
+    /// The folders of the runs in the slots.
+    fn runs(&self) -> Vec<PathBuf> {
+        let slots = self.slots.borrow();
+        slots.iter().map(|slot| slot.run.dir.clone()).collect()
+    }
+
+    /// The slot of the model that was touched last, if it is there.
+    fn touched(&self) -> Option<usize> {
+        let touched = self.touched.borrow();
+        let slots = self.slots.borrow();
+        slots
+            .iter()
+            .position(|slot| Some(&slot.run.dir) == touched.as_ref())
+    }
+
+    /// From where the one that is meant where several show is looked at: that touched last, or else the first.
+    fn meant_look(&self) -> Look {
+        let slots = self.slots.borrow();
+        let meant = slots.get(self.touched().unwrap_or(0));
+        meant.map_or(self.first.get(), |slot| self.look(&slot.run.dir))
+    }
+
+    fn is_together(&self) -> bool {
+        let arranged = self.arranged.get();
+        self.together.get() && arranged.is_some_and(Arrangement::may_turn_together)
+    }
+
+    /// While they turn together, all that show have the angle of the one touched last; if that does not show, the one
+    /// they had.
+    fn join(&self) {
+        if !self.is_together() {
+            return;
+        }
+        let runs = self.runs();
+        let touched = self.touched().map(|slot| self.look(&runs[slot]).angle());
+        let angle = touched
+            .or(self.common.get())
+            .unwrap_or_else(|| self.meant_look().angle());
+        self.common.set(Some(angle));
+        for run in runs {
+            let look = self.look(&run).turned_to(angle);
+            self.looks.borrow_mut().insert(run, look);
+        }
+    }
+
     /// What shows the whole of this one from there.
     fn filling(&self, look: Look, run: &Run, size: (u32, u32)) -> Camera {
         let instead = self.instead(&run.dir).map(|copy| copy.1);
@@ -202,11 +328,8 @@ impl State {
 
     fn camera(&self, look: Look, run: &Run, size: (u32, u32)) -> Camera {
         let fills = self.filling(look, run, size);
-        Camera {
-            zoom: look.zoom * fills.zoom,
-            target: std::array::from_fn(|i| look.target[i] + fills.target[i]),
-            ..fills
-        }
+        let zoom = look.zoom * fills.zoom;
+        Camera { zoom, ..fills }.with_middle(look.middle)
     }
 
     /// Whether it is known how large this one is to be shown: a picture before that would jump.
@@ -393,7 +516,12 @@ pub fn connect(app: &App) {
         across(count.max(0) as usize, (width, height), least, foot) as i32
     });
     let this = app.clone();
-    viewports.on_sized(move |slot, width, height| {
+    viewports.on_sized(move |written, slot, width, height| {
+        // One that is going away, or is hidden with another arrangement, has no say on the slot.
+        let arranged = this.viewport().arranged.get();
+        if arranged.and_then(Arrangement::written) != Some(written) {
+            return;
+        }
         let size = (width as u32, height as u32);
         let sizes = &this.viewport().sizes;
         let old = sizes.borrow_mut().insert(slot as usize, size);
@@ -415,18 +543,57 @@ pub fn connect(app: &App) {
     });
     let this = app.clone();
     viewports.on_zoomed(move |slot, factor, x, y| {
+        touch(&this, slot as usize);
         change(&this, slot as usize, |camera, size| {
             camera.zoom(factor, x, y, size);
         });
     });
     let this = app.clone();
-    viewports.on_reset(move || look_from(&this, this.viewport().first.get()));
+    viewports.on_grabbed(move |slot| touch(&this, slot as usize));
+    let this = app.clone();
+    viewports.on_reset(move |slot| {
+        touch(&this, slot as usize);
+        let state = this.viewport();
+        if let Some(run) = state.runs().get(slot as usize) {
+            look_from(&this, std::slice::from_ref(run), state.first.get());
+        }
+    });
     let this = app.clone();
     viewports.on_angle_picked(move |i| {
+        let state = this.viewport();
         let picked = ANGLES.get((i - 1) as usize);
-        let look = picked.map_or(this.viewport().first.get(), |a| Look::at((a.1, a.2)));
-        look_from(&this, look);
+        let look = picked.map_or(state.first.get(), |a| Look::at((a.1, a.2)));
+        look_from(&this, &state.runs(), look);
     });
+    let this = app.clone();
+    viewports.on_together_toggled(move || turn_together(&this));
+}
+
+/// The model in this slot is the one that is meant now.
+pub fn touch(app: &App, slot: usize) {
+    let state = app.viewport();
+    let Some(run) = state.runs().into_iter().nth(slot) else {
+        return;
+    };
+    if state.touched.replace(Some(run.clone())) != Some(run) {
+        // The reference follows it.
+        app.camera_moved();
+    }
+}
+
+/// On: all that show take the angle of the meant one, and turn as one. Off: each stays as it is.
+fn turn_together(app: &App) {
+    let state = app.viewport();
+    let on = !state.together.get();
+    state.together.set(on);
+    app.window().global::<Viewports>().set_together(on);
+    if on {
+        state.common.take();
+        state.join();
+        push(app);
+        draw(app);
+        app.camera_moved();
+    }
 }
 
 /// Another benchmark: its camera starts at the corner.
@@ -442,7 +609,9 @@ pub fn opened(app: &App, experiment: Option<&Experiment>) {
         .map(|v| (v.yaw, v.pitch))
         .find(|(yaw, pitch)| (yaw - CORNER.0).abs() <= 20.0 && (pitch - CORNER.1).abs() <= 15.0);
     state.first.set(Look::at(near.unwrap_or(CORNER)));
-    state.look.set(state.first.get());
+    state.looks.borrow_mut().clear();
+    state.touched.take();
+    state.common.take();
     state.picture.take();
     state.angles.replace(angles);
     state.asked.borrow_mut().clear();
@@ -542,6 +711,11 @@ pub fn show(app: &App, runs: Vec<Run>, ahead: Vec<Run>) -> bool {
         }));
     }
     state.ahead.replace(ahead);
+    // Also one that comes while the pictures of an angle show is seen from there.
+    if let Some(angle) = state.picture.get() {
+        state.see_from(angle);
+    }
+    state.join();
     find(app);
     push(app);
     draw(app);
@@ -616,10 +790,16 @@ pub fn wants(app: &App) -> Vec<Want> {
     let shown = slots.iter().enumerate();
     let shown: Vec<_> = shown.filter(|(i, _)| state.size(*i).0 > 0).collect();
     if state.lost.get() && shown.len() <= 4 {
-        let around = angle(app).around(FRAMES);
-        for step in around {
-            wants.extend(shown.iter().filter_map(|(i, slot)| {
-                let path = step.picture(&[], &slot.run);
+        let around: Vec<_> = shown
+            .iter()
+            .map(|(_, slot)| nearest(state, state.look(&slot.run.dir)).around(FRAMES))
+            .collect();
+        // The nearest ones of all before the farther ones.
+        let longest = around.iter().map(Vec::len).max().unwrap_or(0);
+        for step in 0..longest {
+            let of_each = shown.iter().zip(&around);
+            wants.extend(of_each.filter_map(|((i, slot), around)| {
+                let path = around.get(step)?.picture(&[], &slot.run);
                 Some(Want {
                     path,
                     ..want(state, &slot.run, state.size(*i))?
@@ -630,18 +810,31 @@ pub fn wants(app: &App) -> Vec<Want> {
     wants
 }
 
-/// The angle of the flat pictures that is nearest to the camera, also for the reference beside the models.
+/// The angle of the flat pictures that is nearest to this camera.
+fn nearest(state: &State, look: Look) -> turn::Camera {
+    turn::Camera::nearest_to(&state.angles.borrow(), look.yaw, look.pitch)
+}
+
+/// The angle of the flat pictures that is nearest to the camera of the model that is meant: for the reference beside
+/// the models.
 pub fn angle(app: &App) -> turn::Camera {
     let state = app.viewport();
-    let look = state.look.get();
-    turn::Camera::nearest_to(&state.angles.borrow(), look.yaw, look.pitch)
+    nearest(state, state.meant_look())
+}
+
+/// The angle of the case that the pictures of all that show are from, if they are all from one.
+pub fn angle_of_all(app: &App) -> Option<usize> {
+    let state = app.viewport();
+    let runs = state.runs().into_iter();
+    let mut views = runs.map(|run| nearest(state, state.look(&run)).view);
+    let first = views.next().unwrap_or_else(|| angle(app).view);
+    first.filter(|_| views.all(|view| view == first))
 }
 
 /// The one where the camera starts: for small pictures that do not turn with it.
 pub fn first_angle(app: &App) -> turn::Camera {
     let state = app.viewport();
-    let look = state.first.get();
-    turn::Camera::nearest_to(&state.angles.borrow(), look.yaw, look.pitch)
+    nearest(state, state.first.get())
 }
 
 /// The angle of the case whose pictures show.
@@ -653,10 +846,8 @@ pub fn picture(app: &App) -> Option<usize> {
 /// turned or moved. `None`: the models are back, seen from there.
 pub fn show_picture(app: &App, angle: Option<usize>) {
     let state = app.viewport();
-    if let Some(angle) = angle {
-        let place = state.angles.borrow().get(angle).map(|v| (v.yaw, v.pitch));
-        let Some(place) = place else { return };
-        state.look.set(Look::at(place));
+    if angle.is_some_and(|angle| !state.see_from(angle)) {
+        return;
     }
     state.picture.set(angle);
     push(app);
@@ -688,17 +879,22 @@ pub fn key(app: &App, text: &str, shift: bool, control: bool) -> bool {
     use slint::platform::Key;
     let is = |key: Key| text == slint::SharedString::from(key).as_str();
     let state = app.viewport();
-    let zoomed = |by: f32| {
-        let look = state.look.get();
-        Look {
-            zoom: (look.zoom * by).clamp(LEAST_ZOOM, 30.0),
-            ..look
+    // The one touched last, or else the first that is in sight.
+    let slot = {
+        let is_seen = |i: &usize| state.size(*i).0 > 0;
+        let count = state.slots.borrow().len();
+        let touched = state.touched().filter(is_seen);
+        touched.or_else(|| (0..count).find(is_seen)).unwrap_or(0)
+    };
+    let turned = |turn: &dyn Fn(Look) -> Look| {
+        if let Some(run) = state.runs().get(slot) {
+            look_from(app, std::slice::from_ref(run), turn(state.look(run)));
         }
     };
-    let look = match text {
-        "+" | "=" if !control => zoomed(KEY_ZOOM),
-        "-" if !control => zoomed(1.0 / KEY_ZOOM),
-        _ if is(Key::Home) => state.first.get(),
+    match text {
+        "+" | "=" if !control => turned(&|look| look.zoomed(KEY_ZOOM)),
+        "-" if !control => turned(&|look| look.zoomed(1.0 / KEY_ZOOM)),
+        _ if is(Key::Home) => look_from(app, &state.runs(), state.first.get()),
         _ if shift || control => {
             let (x, y) = if is(Key::LeftArrow) {
                 (-1.0, 0.0)
@@ -712,60 +908,66 @@ pub fn key(app: &App, text: &str, shift: bool, control: bool) -> bool {
                 return false;
             };
             if control {
-                change(app, 0, |camera, size| {
+                change(app, slot, |camera, size| {
                     let step = size.0.min(size.1) as f32 / 12.0;
                     camera.pan(x * step, y * step, size);
                 });
-                return true;
-            }
-            let look = state.look.get();
-            Look {
-                yaw: (look.yaw - x * KEY_TURN).rem_euclid(360.0),
-                pitch: (look.pitch + y * KEY_TURN).clamp(-90.0, 90.0),
-                ..look
+            } else {
+                turned(&|look| Look {
+                    yaw: (look.yaw - x * KEY_TURN).rem_euclid(360.0),
+                    pitch: (look.pitch + y * KEY_TURN).clamp(-90.0, 90.0),
+                    ..look
+                });
             }
         }
         _ => return false,
-    };
-    look_from(app, look);
+    }
     true
 }
 
-/// Moves the camera as this slot shows it, and so all of them.
+/// Moves the camera as this slot shows it: that of its run.
 fn change(app: &App, slot: usize, change: impl FnOnce(&mut Camera, (u32, u32))) {
     let state = app.viewport();
     let size = state.size(slot);
-    let look = state.look.get();
     let camera = {
         let slots = state.slots.borrow();
         let slot = slots.get(slot).filter(|_| size.0 > 0);
         slot.map(|s| {
-            (
-                state.filling(look, &s.run, size),
-                state.camera(look, &s.run, size),
-            )
+            let look = state.look(&s.run.dir);
+            (s.run.dir.clone(), look, state.camera(look, &s.run, size))
         })
     };
-    let Some((fills, mut camera)) = camera else {
+    let Some((run, look, mut camera)) = camera else {
         return;
     };
-    let zoom = camera.zoom;
+    let before = camera.zoom;
     change(&mut camera, size);
-    look_from(
-        app,
-        Look {
-            yaw: camera.yaw,
-            pitch: camera.pitch,
-            zoom: (look.zoom * camera.zoom / zoom).max(LEAST_ZOOM),
-            target: std::array::from_fn(|i| camera.target[i] - fills.target[i]),
-        },
-    );
+    let zoom = (look.zoom * (camera.zoom / before)).max(LEAST_ZOOM);
+    let look = Look {
+        yaw: camera.yaw,
+        pitch: camera.pitch,
+        zoom,
+        middle: back(look, zoom).unwrap_or_else(|| camera.middle((1, 1))),
+    };
+    look_from(app, &[run], look);
 }
 
-fn look_from(app: &App, look: Look) {
+/// Looks at these runs from there. While they turn together, the others that show take the angle along.
+fn look_from(app: &App, runs: &[PathBuf], look: Look) {
     let state = app.viewport();
+    let mut looked: Vec<_> = runs.iter().map(|run| (run.clone(), look)).collect();
+    if state.is_together() {
+        state.common.set(Some(look.angle()));
+        let others = state.runs().into_iter().filter(|run| !runs.contains(run));
+        looked.extend(others.map(|run| {
+            let own = state.look(&run).turned_to(look.angle());
+            (run, own)
+        }));
+    }
     let had_picture = state.picture.take().is_some();
-    if state.look.replace(look) != look || had_picture {
+    let changed = had_picture || looked.iter().any(|(run, look)| state.look(run) != *look);
+    state.looks.borrow_mut().extend(looked);
+    if changed {
         push(app);
         draw(app);
         app.camera_moved();
@@ -780,9 +982,8 @@ fn is_building(run: &Run) -> bool {
 fn want(state: &State, run: &Run, size: (u32, u32)) -> Option<Want> {
     let first = state.camera(state.first.get(), run, size);
     let side = (first.pixels(size).ceil() as u32).clamp(1, FLAT);
-    let look = state.look.get();
+    let angle = nearest(state, state.look(&run.dir));
     let angles = state.angles.borrow();
-    let angle = turn::Camera::nearest_to(&angles, look.yaw, look.pitch);
     (size.0 > 0).then(|| Want {
         path: angle.picture(&angles, run),
         width: side,
@@ -975,7 +1176,6 @@ fn is_same(one: &Path, other: &Path) -> bool {
 fn push(app: &App) {
     let state = app.viewport();
     let Some(engine) = state.engine() else { return };
-    let look = state.look.get();
     let is_still = app.kit().reduced_motion();
     let turning = if is_still { Duration::ZERO } else { MORPH };
     let view = |id: u64, run: &Run, size: (u32, u32), look: Look| {
@@ -993,7 +1193,10 @@ fn push(app: &App) {
     let shown = slots.iter().enumerate();
     let mut views: Vec<View> = shown
         .filter(|(i, _)| state.size(*i).0 > 0)
-        .filter_map(|(i, slot)| view(slot.id, &slot.run, state.size(i), look))
+        .filter_map(|(i, slot)| {
+            let look = state.look(&slot.run.dir);
+            view(slot.id, &slot.run, state.size(i), look)
+        })
         .collect();
     // Drawn once only, from where the camera starts, so that the model is loaded. Nobody has the ids.
     let ahead = state.ahead.borrow();
@@ -1006,7 +1209,6 @@ fn push(app: &App) {
 /// What each slot shows. Also when flat pictures came.
 pub fn draw(app: &App) {
     let state = app.viewport();
-    let look = state.look.get();
     // Copies that flat pictures took the place of.
     let mut done_with = Vec::new();
     let row = |(i, slot): (usize, &mut Slot)| {
@@ -1053,7 +1255,7 @@ pub fn draw(app: &App) {
                 ..ModelView::default()
             };
         };
-        let camera = state.camera(look, &slot.run, size);
+        let camera = state.camera(state.look(&slot.run.dir), &slot.run, size);
         let (x, y) = camera.middle(size);
         let side = camera.pixels(size);
         ModelView {
@@ -1077,10 +1279,15 @@ pub fn draw(app: &App) {
         push(app);
         drop(done_with);
     }
+    // An angle is marked when all that show are seen from it.
+    let looks: Vec<Look> = state.runs().iter().map(|run| state.look(run)).collect();
     let at = [state.first.get()]
         .into_iter()
         .chain(ANGLES.map(|a| Look::at((a.1, a.2))))
-        .position(|a| (a.yaw, a.pitch) == (look.yaw, look.pitch));
+        .position(|a| {
+            let is_there = |look: &Look| (look.yaw, look.pitch) == (a.yaw, a.pitch);
+            !looks.is_empty() && looks.iter().all(is_there)
+        });
     let window = app.window();
     let viewports = window.global::<Viewports>();
     viewports.set_angle(at.map_or(-1, |i| i as i32));

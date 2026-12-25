@@ -58,7 +58,7 @@ impl Outline {
         Self::around(size.into(), &[(across, half.z), (across, -half.z)])
     }
 
-    fn of(points: &[Vec3]) -> Self {
+    pub(crate) fn of(points: &[Vec3]) -> Self {
         let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
         for point in points {
             (low, high) = (low.min(*point), high.max(*point));
