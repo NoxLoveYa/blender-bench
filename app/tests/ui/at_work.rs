@@ -299,10 +299,12 @@ fn a_build_at_work_shows_the_model_it_has_written_so_far() {
         bench.so_far.lock().unwrap().insert(run.into(), bytes);
         a_second_later(&opened);
     };
-    let end = |run: &str, bytes: Vec<u8>| {
+    // A build keeps its start when it is over.
+    let end = |run: &str, start: u8, bytes: Vec<u8>| {
         let model = bench.write_model("a", run);
         std::fs::write(&model, bytes).unwrap();
-        bench.write_outcome("a", run, r#"{"state":"built","started":1}"#);
+        let built = format!(r#"{{"state":"built","started":{start}}}"#);
+        bench.write_outcome("a", run, &built);
         a_second_later(&opened);
         model
     };
@@ -393,22 +395,25 @@ fn a_build_at_work_shows_the_model_it_has_written_so_far() {
     draw();
     assert_eq!(tile(), ("So far".into(), true));
 
-    // Its final model is another one: it takes over, and the one before shows until then.
-    let model = end("opus-1", glb(5));
+    // Its final model is another one: it takes over, and the one before shows until then. The other one is at work,
+    // so the page goes on looking.
+    bench.write_outcome("a", "opus-2", &building(3));
+    a_second_later(&opened);
+    let model = end("opus-1", 2, glb(5));
     assert_eq!(view(), model);
     let shown = opened.window.global::<Viewports>().get_all();
     assert!(shown.row_data(0).unwrap().picture.size().width > 0);
     draw();
     assert!(agents(&opened).iter().all(|a| a.so_far.is_empty()));
+    // The build is over and its model is drawn: no copy of its time at work stays.
+    assert_eq!(copies(), 0);
 
     // That of the other one is the same as the last copy, which stays in its view.
-    bench.write_outcome("a", "opus-2", &building(3));
-    a_second_later(&opened);
     write("opus-2", glb(6));
     draw();
     let copy = views().into_iter().find(|v| *v != model).unwrap();
     assert!(copy.starts_with(bench.root.join("copies")));
-    end("opus-2", glb(6));
+    end("opus-2", 3, glb(6));
     assert!(views().contains(&copy), "{:?}", views());
 
     // Left: the copies go.
@@ -426,6 +431,100 @@ fn a_build_at_work_shows_the_model_it_has_written_so_far() {
         std::thread::yield_now();
     }
     opened.app.finish();
+    assert_eq!(copies(), 0);
+}
+
+/// It stays with its mark until there are flat pictures of the finished build, or for good. And a lost graphics card
+/// leaves no copy behind.
+#[test]
+fn a_final_model_that_cannot_be_shown_leaves_the_last_good_one() {
+    let bench = Bench::new("at-work-broken-final");
+    bench.add_blind("a");
+    let building = r#"{"state":"building","started":1}"#;
+    bench.write_outcome("a", "opus-1", building);
+    bench.write_outcome("a", "opus-2", r#"{"state":"waiting"}"#);
+    bench.set_running("a", true);
+    let opened = open_with(bench.clone(), 1280, 800);
+    let stand = Stand::under(&opened);
+    let views = || {
+        let views = stand.views.lock().unwrap();
+        views.iter().map(|v| v.model.clone()).collect::<Vec<_>>()
+    };
+    let copies = || {
+        let folders = fs::read_dir(bench.root.join("copies")).unwrap();
+        let files = folders.flatten().filter(|f| f.path().is_dir());
+        files
+            .map(|f| fs::read_dir(f.path()).unwrap().count())
+            .sum::<usize>()
+    };
+    // What the tile of this model shows: its mark, whether it is only a picture, and whether there is one.
+    let tile = |model: usize| {
+        let agents = agents(&opened);
+        let slots = agents.iter().filter_map(|a| usize::try_from(a.slot).ok());
+        let viewports = opened.window.global::<Viewports>().get_all();
+        let slot = slots.into_iter().nth(model).expect("a viewport");
+        let view = viewports.row_data(slot).unwrap();
+        let there = view.picture.size().width > 0;
+        (view.so_far.to_string(), view.stuck, there)
+    };
+    // The last copy that was drawn, and then a final model that the viewer cannot show.
+    let fail_at_the_end = |run: &str| {
+        let before = views();
+        bench.so_far.lock().unwrap().insert(run.into(), glb(1));
+        a_second_later(&opened);
+        let copy = views().into_iter().find(|v| !before.contains(v));
+        stand.draw();
+        opened.settle();
+        let model = bench.write_model("a", run);
+        fs::write(&model, glb(2)).unwrap();
+        bench.write_outcome("a", run, r#"{"state":"built","started":1}"#);
+        a_second_later(&opened);
+        assert!(views().contains(&model));
+        stand.fail(model);
+        opened.settle();
+        copy.expect("a copy")
+    };
+
+    opened.app.open_at("a", Screen::Compare);
+    a_second_later(&opened);
+    let copy = fail_at_the_end("opus-1");
+    for _ in 0..3 {
+        stand.draw();
+        opened.settle();
+        a_second_later(&opened);
+    }
+    assert_eq!((views(), copies()), (vec![copy], 1));
+    assert_eq!(tile(0), ("So far".into(), false, true));
+
+    // With flat pictures of the finished build they take its place.
+    let turn = bench.root.join("experiments/a/runs/opus-2/shots/turn");
+    fs::create_dir_all(&turn).unwrap();
+    for frame in 0..36 {
+        let picture = RgbaImage::from_pixel(8, 8, Rgba([0, 0, 200, 255]));
+        picture.save(turn.join(format!("{frame:02}.png"))).unwrap();
+    }
+    bench.write_outcome("a", "opus-2", r#"{"state":"building","started":1}"#);
+    a_second_later(&opened);
+    fail_at_the_end("opus-2");
+    a_second_later(&opened);
+    // The copy of the other one is all that is left.
+    assert_eq!(copies(), 1);
+    let mut tiles = [tile(0), tile(1)];
+    tiles.sort();
+    assert_eq!(
+        tiles,
+        [("".into(), true, true), ("So far".into(), false, true)]
+    );
+
+    // The card is lost while one is at work again: neither its copy stays nor the one that stands in.
+    bench.write_outcome("a", "opus-2", r#"{"state":"building","started":2}"#);
+    bench.so_far.lock().unwrap().insert("opus-2".into(), glb(3));
+    a_second_later(&opened);
+    a_second_later(&opened);
+    assert_eq!(copies(), 2);
+    stand.lose();
+    opened.settle();
+    a_second_later(&opened);
     assert_eq!(copies(), 0);
 }
 

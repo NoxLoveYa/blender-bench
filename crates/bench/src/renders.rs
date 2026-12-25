@@ -3,12 +3,11 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::Run;
-use crate::written::{Stamp, files, is_still, work_folder};
+use crate::written::{Stamp, files, is_still, open_within, work_folder};
 
 const LARGEST: u64 = 32 << 20;
 /// Those of 8K. A small file can claim far more, and whoever shows it would have to hold them all.
@@ -46,7 +45,7 @@ impl Renders {
         found.sort_by_key(|(_, stamp)| Reverse(*stamp));
         let (path, stamp) = found
             .into_iter()
-            .find(|(path, stamp)| self.is_render(path, *stamp))?;
+            .find(|(path, stamp)| self.is_render(folder, path, *stamp))?;
         // An older one is no news: the latest is being written anew, or is gone.
         if let Some((given, at)) = &self.given
             && (at.0 > stamp.0 || (*given == path && *at == stamp))
@@ -57,12 +56,12 @@ impl Renders {
             return None;
         }
         // Its head was read before: it may have been written anew since.
-        let bytes = whole(&path).filter(|bytes| has_sane_size(bytes))?;
+        let bytes = whole(folder, &path).filter(|bytes| has_sane_size(bytes))?;
         self.given = Some((path, stamp));
         Some(bytes)
     }
 
-    fn is_render(&mut self, path: &Path, stamp: Stamp) -> bool {
+    fn is_render(&mut self, folder: &Path, path: &Path, stamp: Stamp) -> bool {
         if let Some(&(at, render)) = self.heads.get(path)
             && at == stamp
         {
@@ -70,10 +69,8 @@ impl Renders {
         }
         let mut head = Vec::new();
         // One that cannot be read now is looked at again.
-        if File::open(path)
-            .and_then(|file| file.take(HEAD).read_to_end(&mut head))
-            .is_err()
-        {
+        let read = open_within(folder, path).map(|file| file.take(HEAD).read_to_end(&mut head));
+        if !matches!(read, Some(Ok(_))) {
             return false;
         }
         let render = has_render_time(&head) && has_sane_size(&head);
@@ -115,11 +112,11 @@ fn has_sane_size(head: &[u8]) -> bool {
     size().is_some_and(|pixels| pixels <= MOST_PIXELS)
 }
 
-/// All of the PNG, or none while it is not all there. The file is open only meanwhile, and shared for all.
-fn whole(path: &Path) -> Option<Vec<u8>> {
+/// All of the PNG in the work folder `folder`, or none while it is not all there. The file is open only meanwhile, and
+/// shared for all.
+fn whole(folder: &Path, path: &Path) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
-    File::open(path)
-        .ok()?
+    open_within(folder, path)?
         .take(LARGEST)
         .read_to_end(&mut bytes)
         .ok()?;
@@ -128,7 +125,7 @@ fn whole(path: &Path) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::fs::{self, File};
     use std::process::Command;
     use std::time::{Duration, SystemTime};
 
@@ -275,6 +272,33 @@ mod tests {
         assert_eq!(follower().latest(&base.join("linked")), None);
         fs::remove_dir(folder.join("out")).unwrap();
         fs::remove_dir(base.join("linked")).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_link_that_takes_the_place_of_a_folder_after_the_search_is_not_read_through() {
+        let base = scratch("renders-swapped");
+        let (folder, elsewhere) = (base.join("work"), base.join("elsewhere"));
+        fs::create_dir_all(folder.join("out")).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        let file = folder.join("out/view.png");
+        write(&file, &png("RenderTime"), 30);
+        write(&elsewhere.join("view.png"), &png("RenderTime"), 30);
+        let [(found, stamp)] = <[_; 1]>::try_from(files(&folder, "png", LARGEST)).unwrap();
+        assert!(whole(&folder, &found).is_some());
+
+        fs::rename(folder.join("out"), folder.join("before")).unwrap();
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&folder.join("out"), &elsewhere])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        // The same name, and behind it a file of somewhere else.
+        assert!(found.is_file());
+        assert!(!follower().is_render(&folder, &found, stamp));
+        assert_eq!(whole(&folder, &found), None);
+        fs::remove_dir(folder.join("out")).unwrap();
         fs::remove_dir_all(&base).unwrap();
     }
 }

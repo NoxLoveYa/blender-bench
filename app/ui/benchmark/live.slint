@@ -38,6 +38,11 @@ global Said {
     public pure function empty(it: LiveAgent) -> string {
         it.slot < 0 || it.so-far != "" || Viewports.flat ? it.empty : Viewports.all[it.slot].none ? "No model" : ""
     }
+
+    // Also that of a finished build whose own model cannot be shown.
+    public pure function so-far(it: LiveAgent) -> string {
+        it.so-far != "" || it.slot < 0 ? it.so-far : Viewports.all[it.slot].so-far
+    }
 }
 
 // The latest render of an agent, or that there is none. A new one fades in over the one before; nothing moves.
@@ -171,11 +176,11 @@ component Build inherits Rectangle {
     }
 
     // Its model is not finished.
-    if root.it.so-far != "" && Viewports.all[root.it.slot].picture.width > 0: NamePlate {
+    if Said.so-far(root.it) != "" && Viewports.all[root.it.slot].picture.width > 0: NamePlate {
         x: number.x + number.width + 6px;
         y: root.edge;
         small: !root.large;
-        text: root.it.so-far;
+        text: Said.so-far(root.it);
     }
 
     if root.it.time != "": NowPlate {
@@ -282,7 +287,7 @@ export component LiveScreen inherits StageScreen {
                 name: agent.name + ". " + (agent.now != "" ? agent.now + ". " : "")
                     + (agent.silence != "" ? agent.silence + ". " : "")
                     + (agent.time != "" ? agent.time + " " + agent.limit + ". " : "")
-                    + (agent.so-far != "" ? agent.so-far + ". " : "")
+                    + (Said.so-far(agent) != "" ? Said.so-far(agent) + ". " : "")
                     + (agent.first.width > 0 || agent.second.width > 0 || Said.empty(agent) == "" ? "" : Said.empty(agent) + ". ")
                     + (agent.opens ? "Look at it large" : "");
                 enabled: agent.opens;

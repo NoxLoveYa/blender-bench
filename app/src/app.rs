@@ -345,6 +345,16 @@ impl App {
         self.work_on(&self.0.jobs.live, work, then);
     }
 
+    /// As `work`, for what reads the model of a finished build or waits until the viewer lets it go: nothing that
+    /// controls a benchmark waits for a model file.
+    pub(crate) fn work_on_models<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&dyn Source) -> T + Send + 'static,
+        then: impl FnOnce(&App, T) + Send + 'static,
+    ) {
+        self.work_on(&self.0.jobs.models, work, then);
+    }
+
     /// For threads that are not of the app, such as the one that draws the models.
     pub(crate) fn post(&self) -> Post {
         self.0.jobs.post.clone()
