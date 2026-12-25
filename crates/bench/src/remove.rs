@@ -92,7 +92,7 @@ pub fn remove(store: &Store, id: &str) -> Result<()> {
     check_id(id)?;
     // What an earlier one could not finish; its errors are no news of this one.
     if let Err(e) = finish_all(store) {
-        eprintln!("{e}");
+        aside!("{e}");
     }
     let folder = store.experiment_dir(id);
     let there = || is_link(&folder) || published(&folder);
@@ -114,6 +114,12 @@ pub fn remove(store: &Store, id: &str) -> Result<()> {
     let blind = store.experiment(id).is_ok_and(|e| e.hides_names());
     let refused = |e: String| format!("\"{id}\" was not removed: {e}");
     check_undone(store, id).map_err(refused)?;
+    let number = file_id(&folder).map_err(|e| {
+        refused(format!(
+            "its drive gives folders no number of their own, as exFAT does not, so what belongs to it is not sure ({e}). Delete its folder by hand: {}",
+            folder.display()
+        ))
+    })?;
     let (work, targets, emptied) = plan(&folder, blind).map_err(refused)?;
     let unowned = unowned(&folder, &work, blind).map_err(refused)?;
 
@@ -125,7 +131,7 @@ pub fn remove(store: &Store, id: &str) -> Result<()> {
         store: real_path(store.root()),
         id: id.into(),
         staged: format!("{REMOVING}{name}"),
-        folder: file_id(&folder).map_err(at(&folder))?,
+        folder: number,
         work,
         targets,
         emptied,

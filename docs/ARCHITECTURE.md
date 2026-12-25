@@ -130,7 +130,8 @@ also when the same run is built again. A place no build is left for closes, and 
 
 What the engine says of an error can name a run or a version. While the names of a benchmark are hidden, or it does not
 read, the window tells its own words instead (`App::told`), and `stderr` has the rest. The list does not say of which
-build a damaged file is either.
+build a damaged file is either. What the engine only says aside (`aside!`), such as a file it could not remove, `bbench`
+keeps to itself: it could name a run, and would garble the JSON on `stderr`. The background process logs it.
 
 `bbench wait` names no run while names are hidden: it gives the counts by state, and neither the state nor a time of any
 one run, as an agent that passed them on would tell the owner which "Agent 2" is which. `show` and `compare` give
@@ -184,8 +185,8 @@ other field. `agent.rs` is the one `match` between them. `providers::MODELS` is 
   folder (volume and number there, `files::file_id`), `created`, and the run or review. A note can be a copy: one whose
   record gives the folder to another is not followed, and a record under another name than the one it says gives its
   folder to nobody. A benchmark whose folder or store was renamed, or moved on its drive, still has its work. A copy, a
-  restored backup and a move to another drive do not. A record that says store and benchmark id instead of the file id
-  (unreleased builds wrote those) gives no folder to a removal, and lets the benchmark go on while it is where it says.
+  restored backup and a move to another drive do not. On a drive without file ids, such as exFAT, the record says store
+  and benchmark id instead: it lets the benchmark go on while it is where it says, and a removal there is refused.
   Before the note and logs of a session are cleared, its id is kept in the record. The record goes once the folder and
   the program's record of its sessions are gone. Work of 0.1.0 has none, and its note is taken as it is.
 - It holds the prompt's references in `refs/` and the frozen skills in `.claude/skills/` or `.agents/skills/`. The
@@ -498,6 +499,7 @@ What can stay:
   made of another spelling of the path.
 - The journal, and what it lists, of a store that was moved before it was worked off.
 - What the programs note beside their records, as after every build (below).
+
 ## Environment
 
 `BENCH_SKILLS_REPO` (read only for a benchmark with a version that has skills; it wins over the folder chosen in

@@ -269,7 +269,7 @@ pub fn id(model: &str, run: &Path) -> Result<Option<String>> {
 pub fn transcript(model: &str, run: &Path) -> Option<(String, PathBuf)> {
     let found = id(model, run).and_then(|id| Ok(id.zip(build::noted_work(run)?)));
     found.unwrap_or_else(|e| {
-        eprintln!("the transcript of {}: {e}", run.display());
+        aside!("the transcript of {}: {e}", run.display());
         None
     })
 }
@@ -278,7 +278,7 @@ pub fn transcript(model: &str, run: &Path) -> Option<(String, PathBuf)> {
 pub fn forget_transcript(model: &str, (id, folder): &(String, PathBuf)) {
     match agent::forget_session(model, id, folder) {
         Ok(()) => build::release(folder),
-        Err(e) => eprintln!("the transcript of {}: {e}", folder.display()),
+        Err(e) => aside!("the transcript of {}: {e}", folder.display()),
     }
 }
 
@@ -471,7 +471,7 @@ pub fn lose(run: &Path, outcome: &mut Outcome, why: &str) {
     if let Ok(Some(folder)) = build::noted_work(run)
         && let Err(e) = build::collect(&folder, run)
     {
-        eprintln!("{}: {e}", run.display());
+        aside!("{}: {e}", run.display());
     }
     *outcome = Outcome {
         reason: format!(

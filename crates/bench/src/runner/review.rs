@@ -48,7 +48,7 @@ fn next(work: &Work, tried: &[String]) -> Option<(Experiment, Review)> {
     let experiment = work
         .store
         .experiment(&work.experiment.id)
-        .map_err(|e| eprintln!("{e}"))
+        .map_err(|e| aside!("{e}"))
         .ok()?;
     if !Counts::of(&experiment).is_finished() {
         return None;
@@ -115,7 +115,7 @@ fn save(work: &Work, review: &Review) -> Result<()> {
     let experiment = work.store.experiment_dir(&work.experiment.id);
     let saved = reviews::save(&experiment, review);
     if let Err(e) = &saved {
-        eprintln!("{e}");
+        aside!("{e}");
         work.unwritable.store(true, Ordering::SeqCst);
     }
     (work.changed)();

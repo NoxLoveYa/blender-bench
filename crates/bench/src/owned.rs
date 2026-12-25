@@ -19,7 +19,8 @@ use crate::store::ExperimentFile;
 #[derive(Serialize, Deserialize)]
 struct Owner {
     /// The two random names of the work folder, as in the name of the record: one that says others is the record of no
-    /// folder. Empty, and `folder` none, in a record of the first form, which says `store` and `id` instead.
+    /// folder. Empty, and `folder` none, where the drive gives folders no number, as exFAT: that record says `store` and
+    /// `id` instead, which is enough to go on with a build, and not to remove anything.
     #[serde(default)]
     work: String,
     /// The folder of the benchmark: a rename of it or of its store keeps its number, a copy has another one.
@@ -85,15 +86,25 @@ pub fn record(work: &Path, part: &Path) -> Result<()> {
     let (benchmark, of) =
         split(part).ok_or_else(|| format!("{} is no run or review", part.display()))?;
     let file: ExperimentFile = read_json(&benchmark.join("experiment.json"))?;
-    let owner = Owner {
+    let mut owner = Owner {
         work: names(work),
-        folder: Some(file_id(benchmark).map_err(at(benchmark))?),
+        folder: file_id(benchmark).ok(),
         store: String::new(),
         id: String::new(),
         created: file.created,
         of,
         sessions: Vec::new(),
     };
+    if owner.folder.is_none()
+        && let (Some(store), Some(id)) = (
+            benchmark.parent().and_then(Path::parent),
+            benchmark.file_name(),
+        )
+    {
+        owner.work.clear();
+        owner.store = real_path(store);
+        owner.id = id.to_string_lossy().into_owned();
+    }
     let records = records();
     fs::create_dir_all(&records).map_err(at(&records))?;
     write_durable_json(&record_of(work), &owner)
@@ -151,7 +162,7 @@ pub fn of_benchmark(folder: &Path, created: Option<u64>) -> Result<Vec<Owned>> {
         let owner: Owner = match read_json(&file) {
             Ok(owner) => owner,
             Err(e) => {
-                eprintln!("{e}");
+                aside!("{e}");
                 continue;
             }
         };
@@ -206,7 +217,7 @@ pub fn remember(work: &Path, part: &Path, sessions: Vec<String>) -> Result<()> {
 pub fn clear(work: &Path) {
     let file = record_of(work);
     match patiently(|| fs::remove_file(&file)) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => eprintln!("{}", at(&file)(e)),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => aside!("{}", at(&file)(e)),
         _ => {}
     }
 }

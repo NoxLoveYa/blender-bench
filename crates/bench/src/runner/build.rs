@@ -91,7 +91,7 @@ pub fn clear_work(dir: &Path) {
     if let Ok(Some(folder)) = noted_work(dir)
         && let Err(e) = remove_work(&folder)
     {
-        eprintln!("{e}");
+        aside!("{e}");
     }
 }
 
@@ -111,7 +111,7 @@ pub fn release(folder: &Path) {
 /// The work folder of a session of which the program keeps nothing.
 pub fn discard(folder: &Path) {
     if let Err(e) = remove_work(folder) {
-        eprintln!("{e}");
+        aside!("{e}");
     }
     release(folder);
 }
@@ -298,7 +298,7 @@ pub fn build(work: &Work, run: &Run) {
         // It ran, and how it ended cannot be read: left `Building`, so that the next start looks again.
         Err(e) => {
             work.halt(provider);
-            return eprintln!("run \"{}\": {e}", run.id);
+            return aside!("run \"{}\": {e}", run.id);
         }
     };
     let failed = match verdict {
@@ -334,7 +334,7 @@ pub fn build(work: &Work, run: &Run) {
                     let transcript = session::transcript(&version.model, &run.dir);
                     let noted = session::note_nothing_spent(&run.dir);
                     if let Err(e) = noted.and_then(|()| collect(&folder, &run.dir)) {
-                        eprintln!("run \"{}\": {e}", run.id);
+                        aside!("run \"{}\": {e}", run.id);
                     }
                     if let Some(transcript) = transcript {
                         session::forget_transcript(&version.model, &transcript);
@@ -346,7 +346,7 @@ pub fn build(work: &Work, run: &Run) {
                 }
                 Ok(Fate::Lost(why)) => session::lose(&run.dir, &mut outcome, why),
                 // Left `Building`: the next start looks again.
-                Err(e) => return eprintln!("run \"{}\": {e}", run.id),
+                Err(e) => return aside!("run \"{}\": {e}", run.id),
             }
             let _ = work.save_end(run, &outcome);
             return;
@@ -365,7 +365,7 @@ pub fn build(work: &Work, run: &Run) {
     {
         // Left `Building`: the next start moves the files and finishes it.
         work.halt(provider);
-        return eprintln!("run \"{}\": {e}", run.id);
+        return aside!("run \"{}\": {e}", run.id);
     }
     if work.save_end(run, &outcome).is_ok() {
         session::forget(&version.model, &run.dir);
@@ -564,7 +564,7 @@ pub fn collect(folder: &Path, run: &Path) -> Result<()> {
     keep(folder, run)?;
     // What stays, its record still leads to.
     if let Err(e) = remove_work(folder) {
-        eprintln!("{e}");
+        aside!("{e}");
     }
     Ok(())
 }

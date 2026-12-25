@@ -274,7 +274,7 @@ pub fn remove_version(store: &Store, id: &str) -> Result<()> {
 pub fn mark_published(folder: &Path) {
     // Without it that file is still the sign, so a failure is no failure to make the experiment.
     if let Err(e) = fs::File::create(folder.join(worker::LOCK)) {
-        eprintln!("{}: {e}", folder.display());
+        aside!("{}: {e}", folder.display());
     }
 }
 
@@ -320,7 +320,7 @@ pub fn experiments(store: &Store) -> Result<Vec<Experiment>> {
     // A damaged one does not hide the others; `experiment` still says what is wrong with it.
     let (all, damaged) = scan(store)?;
     for Damaged { id, error } in damaged {
-        eprintln!("experiment {id} is left out: {error}");
+        aside!("experiment {id} is left out: {error}");
     }
     Ok(all)
 }
