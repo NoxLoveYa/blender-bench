@@ -11,7 +11,7 @@ use std::time::SystemTime;
 
 use crate::Run;
 use crate::files::{is_link, is_reparse};
-use crate::written::{Stamp, files, is_still, work_folder};
+use crate::written::{Stamp, files, is_still, open_within, work_folder};
 
 const LARGEST: u64 = 256 << 20;
 
@@ -57,7 +57,7 @@ impl Models {
         if !is_still(stamp) {
             return None;
         }
-        let bytes = whole(&path)?;
+        let bytes = whole(folder, &path)?;
         self.read = Some((path, stamp));
         let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(&bytes);
         let before = self.given.replace((hash, stamp.0));
@@ -79,10 +79,10 @@ fn named(folder: &Path) -> Option<(PathBuf, Stamp)> {
     Some((path, (data.modified().ok()?, data.len())))
 }
 
-/// All of the GLB, or none while it is not all there: its head says how long it is. The file is open only meanwhile,
-/// and shared for all.
-fn whole(path: &Path) -> Option<Vec<u8>> {
-    let mut file = File::open(path).ok()?;
+/// All of the GLB in the work folder `folder`, or none while it is not all there: its head says how long it is. The
+/// file is open only meanwhile, and shared for all.
+fn whole(folder: &Path, path: &Path) -> Option<Vec<u8>> {
+    let mut file = open_within(folder, path)?;
     let length = file.metadata().ok()?.len();
     if length > LARGEST {
         return None;

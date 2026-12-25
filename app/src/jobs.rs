@@ -72,6 +72,8 @@ pub struct Jobs {
     pub looks: Tasks,
     /// The reads of what the builds at work do: a long log or a large render holds up nothing the user asks for.
     pub live: Tasks,
+    /// The models of finished builds: reading one, or waiting until the viewer lets it go, holds up no stop or start.
+    pub models: Tasks,
     pub post: Post,
     done: Receiver<Done>,
     /// Asked for and not back yet.
@@ -111,7 +113,7 @@ impl Jobs {
                 open: open.clone(),
             }
         };
-        let (tasks, looks, live) = (worker(), worker(), worker());
+        let (tasks, looks, live, models) = (worker(), worker(), worker(), worker());
         let board = Arc::new(Board::default());
         let cores = thread::available_parallelism().map_or(4, |n| n.get());
         for _ in 0..cores.saturating_sub(2).clamp(1, 4) {
@@ -122,6 +124,7 @@ impl Jobs {
             tasks,
             looks,
             live,
+            models,
             post: Post {
                 back,
                 open: open.clone(),

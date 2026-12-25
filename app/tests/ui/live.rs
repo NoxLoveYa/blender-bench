@@ -15,7 +15,7 @@ use slint::platform::Key;
 use slint::{ComponentHandle as _, Model as _};
 
 use crate::bench_on_disk::{Bench, a_second_later};
-use crate::support::{Opened, open_with};
+use crate::support::{Opened, Stand, open_with};
 
 fn titles(opened: &Opened) -> Vec<String> {
     let rows = opened.window.global::<Home>().get_rows();
@@ -488,4 +488,35 @@ fn stop_does_not_wait_for_a_live_read_that_hangs() {
     drop(hangs);
     opened.settle();
     assert_eq!(bench.asked.lock().unwrap().len(), asked);
+}
+
+#[test]
+fn stop_does_not_wait_for_a_model_that_is_read() {
+    let bench = Bench::new("slow-model");
+    bench.add_blind("a");
+    for run in ["opus-1", "opus-2"] {
+        bench.write_model("a", run);
+    }
+    bench.set_running("a", true);
+    let opened = open_with(bench.clone(), 1280, 800);
+    // Without one that draws the models, none is read.
+    let _stand = Stand::under(&opened);
+
+    let slow = bench.slow.lock().unwrap();
+    let reads = || bench.models.lock().unwrap().len();
+    opened.app.open_at("a", Screen::Compare);
+    testing::advance(1000);
+    until("read of a model", || reads() > 0);
+    opened.window.global::<Benchmark>().invoke_stopped();
+    let question = opened.window.global::<Question>();
+    if question.get_open() {
+        question.invoke_answered(Answer::Main);
+    }
+    until("stop", || *bench.stopped.lock().unwrap() == ["a"]);
+
+    // And once the page is left, the other model is not read for nobody.
+    opened.app.go(Screen::Home);
+    drop(slow);
+    opened.settle();
+    assert_eq!(reads(), 1);
 }

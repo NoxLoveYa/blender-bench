@@ -384,12 +384,14 @@ is whose. A command runs Blender if it names the program and gives it an argumen
 script of its own counts as another command.
 
 What it renders and models is read from its work folder, once a file has not changed for 1 s, and nothing there is held
-open (`written.rs`). `Renders` gives its latest render. `Models` gives its model so far: `out/model.glb`, else the newest
-other `.glb`, 256 MB at most, and only a whole one, as long as its head says. The same bytes again are no new model. A
-session that goes on has the same folder, so what it had written shows again. The app copies each model into a folder of
-its own in the temp folder, `blender-bench-models`, under random names (`Snapshots`), and reads only that copy. A copy
-is removed when nothing shows it, all of them when the page is left or the app ends, and what a crash left at a later
-start.
+open (`written.rs`). No link leads out of it: a file or folder is read only if its open handle says that it lies in the
+work folder (`open_within`), as a link may have taken its place since it was found. `Renders` gives its latest render.
+`Models` gives its model so far: `out/model.glb`, else the newest other `.glb`, 256 MB at most, and only a whole one, as
+long as its head says. The same bytes again are no new model. A session that goes on has the same folder, so what it had
+written shows again. The app copies each model into a folder of its own in the temp folder, `blender-bench-models`, under
+random names (`Snapshots`), and reads only that copy. A copy is removed when nothing shows it, all of them when the page
+is left, the graphics card is lost or the app ends, and what a crash left at a later start. These reads run on a thread of
+their own, so a long log or a large file holds up nothing that the user asks for.
 
 ## Pictures
 
@@ -479,7 +481,9 @@ benchmark that runs. That page shows the model of a build at work as soon as the
 each newer one in its place: the one before turns into it, or just gives way if Windows is set to show no animations.
 Until the new one is drawn, the one before stays, and also when it cannot be shown (`State::is_update` knows that a
 model takes the place of another). When the build is over its own model takes over,
-unless it is the same bytes. Without a graphics card, and with names shown (Runs), there are renders only.
+unless it is the same bytes. If that one cannot be shown, the last one of the build at work stays, marked "So far",
+until there are flat pictures, and for good if there are none. Without a graphics card, and with names shown (Runs),
+there are renders only.
 Its `.slint` side is `Viewport { slot }` (`app/ui/viewport.slint`), with what these screens share:
 `ModelGrid` places many, `ModelAngles`, `ModelButton`, `ModelHelp`, `NamePlate` and `MarkPlate` lie on one, and
 `ReferenceLarge` stands beside them. Only one screen has the viewports at a time (`Arrangement`). To use them on another:
@@ -505,7 +509,9 @@ Its `.slint` side is `Viewport { slot }` (`app/ui/viewport.slint`), with what th
   `viewport::show_picture` puts the pictures of one angle there, those a reviewer sees, until the models are turned.
 - **Threads**: `App::draw_models_with` says how to start the viewer; it starts with the first `show`. Its pictures come
   on its own thread, are copied there and wake the window once for all that came. `Outline::read` and `forget` run off
-  the UI thread. Before a benchmark is removed its models are forgotten, as an open file would stop the removal.
+  the UI thread. The models of finished builds are read and let go on a queue of their own (`App::work_on_models`), in
+  order, so a stop or a start never waits for a model file; reads that nobody needs any more, as the screen was left,
+  are skipped. Before a benchmark is removed its models are forgotten, as an open file would stop the removal.
 - **Tests** have no graphics card: without `draw_models_with` pictures show, and `Stand` (`app/tests/ui/support.rs`)
   stands in for the viewer. Ignored tests use the real one: in `app/tests/ui/rank_pictures.rs` pictures of the ranking
   and the time from a drag to the finished frame, with `BENCH_REAL=<id>` and `BLENDER_BENCH_ROOT` for a real benchmark

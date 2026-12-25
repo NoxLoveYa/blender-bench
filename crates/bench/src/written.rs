@@ -2,11 +2,12 @@
 //! here may disturb them.
 
 use std::collections::VecDeque;
-use std::fs;
+use std::fs::{self, File};
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::files::{is_link, is_reparse};
+use crate::files::{final_path, is_link, is_reparse, real_path};
 use crate::runner::{check_links, noted_work};
 
 /// Copies of frozen files: nothing in them was made by the build.
@@ -31,8 +32,27 @@ pub fn is_still((written, _): Stamp) -> bool {
     written.elapsed().is_ok_and(|age| age >= STILL)
 }
 
+/// Opens the file or folder at `path` to read it, only if the open handle says that it lies in the work folder
+/// `folder`: since it was found, a link may have taken its place, or that of a folder above it. Shared for all.
+pub fn open_within(folder: &Path, path: &Path) -> Option<File> {
+    // Lets a folder be opened too.
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let file = File::options()
+        .read(true)
+        .custom_flags(BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
+    // The work folder, its parent and the work root are taken by their names: none of them may be a link.
+    let above = folder.ancestors().nth(3)?;
+    let names = folder.strip_prefix(above).ok()?.to_str()?;
+    let own = format!("{}\\{}", real_path(above), names.to_lowercase());
+    let real = final_path(&file)?;
+    let below = real.strip_prefix(&own)?;
+    (below.is_empty() || below.starts_with('\\')).then_some(file)
+}
+
 /// The files of the folder with this extension that have `largest` bytes at most. No link is followed, the folder
-/// itself included.
+/// itself included. One may have taken the place of a folder since: whoever reads a file opens it with `open_within`.
 pub fn files(folder: &Path, extension: &str, largest: u64) -> Vec<(PathBuf, Stamp)> {
     let mut found = Vec::new();
     if is_link(folder) {
@@ -41,8 +61,11 @@ pub fn files(folder: &Path, extension: &str, largest: u64) -> Vec<(PathBuf, Stam
     // The upper folders first, so that a large tree further down does not use up the entries.
     let mut folders = VecDeque::from([(folder.to_path_buf(), 0)]);
     let mut entries = 0;
-    while let Some((folder, depth)) = folders.pop_front() {
-        let Ok(listing) = fs::read_dir(folder) else {
+    while let Some((listed, depth)) = folders.pop_front() {
+        if open_within(folder, &listed).is_none() {
+            continue;
+        }
+        let Ok(listing) = fs::read_dir(listed) else {
             continue;
         };
         for entry in listing.flatten() {

@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use crate::pictures::{Shown, Want};
 use crate::screens::turn::{self, FRAMES};
 use crate::screens::update;
 use crate::ui::{Choice, MenuRow, ModelView, RankView, Viewports};
+use crate::words;
 
 /// What draws the models: `Viewer`, or what stands in for it in a test.
 pub trait Engine: Send + Sync {
@@ -154,6 +156,8 @@ pub struct State {
     /// By the folder of the run, of those with a model that could be measured.
     outlines: RefCell<HashMap<PathBuf, Outline>>,
     asked: RefCell<HashSet<PathBuf>>,
+    /// Set, and another one taken, when what is being read of the models is of no use any more.
+    unneeded: RefCell<Arc<AtomicBool>>,
     /// By the folder of the run, of those whose build was at work: see `Version`.
     so_far: RefCell<HashMap<PathBuf, Version>>,
     /// The models that cannot be shown.
@@ -187,7 +191,8 @@ impl State {
 
     /// What shows the whole of this one from there.
     fn filling(&self, look: Look, run: &Run, size: (u32, u32)) -> Camera {
-        let outline = self.outlines.borrow().get(&run.dir).copied();
+        let instead = self.instead(&run.dir).map(|copy| copy.1);
+        let outline = instead.or_else(|| self.outlines.borrow().get(&run.dir).copied());
         let outline = outline.unwrap_or_else(|| {
             let checks = run.outcome.checks.as_ref();
             Outline::of_box(checks.map_or([0.0; 3], |c| c.size))
@@ -209,16 +214,43 @@ impl State {
         self.lost.get() || self.models.borrow().contains_key(&run.dir)
     }
 
-    /// The model of this run, if it is known to have one that can be shown.
+    /// The model of this run, or what stands in for it, if there is one that can be shown.
     fn model(&self, run: &Run) -> Option<PathBuf> {
+        if self.lost.get() {
+            return None;
+        }
+        if let Some(copy) = self.instead(&run.dir) {
+            return Some(copy.0.path().into());
+        }
         let model = self.models.borrow().get(&run.dir).cloned().flatten()?;
-        (!self.lost.get() && !self.stuck.borrow().contains(&model)).then_some(model)
+        (!self.stuck.borrow().contains(&model)).then_some(model)
+    }
+
+    /// Whether the model of this run cannot be shown.
+    fn is_stuck(&self, run: &Path) -> bool {
+        let models = self.models.borrow();
+        let model = models.get(run).and_then(Option::as_ref);
+        model.is_some_and(|m| self.stuck.borrow().contains(m))
+    }
+
+    /// The model of a finished build cannot be shown, and this copy from its time at work stays in its place until
+    /// there are flat pictures. Only the page of a benchmark at work has copies.
+    fn instead(&self, run: &Path) -> Option<SoFar> {
+        if !self.is_stuck(run) {
+            return None;
+        }
+        let so_far = self.so_far.borrow();
+        let version = so_far.get(run).filter(|v| v.copy.is_none())?;
+        let stuck = self.stuck.borrow();
+        let before = version.before.clone();
+        before.filter(|copy| !stuck.contains(copy.0.path()))
     }
 
     /// Whether the model of this run takes the place of one that its viewport showed, and is not drawn yet.
     fn is_update(&self, run: &Path) -> bool {
         let so_far = self.so_far.borrow();
-        so_far.get(run).is_some_and(|v| v.before.is_some())
+        let has_before = so_far.get(run).is_some_and(|v| v.before.is_some());
+        has_before && self.instead(run).is_none()
     }
 
     /// The model that takes the place of another is drawn: the one before it is not needed any more.
@@ -275,7 +307,8 @@ impl State {
         self.models.borrow_mut().insert(run, model);
     }
 
-    /// A copy that cannot be shown leaves its place to the last one that could, if there was one. True: it did.
+    /// A copy, or the model of a finished build, that cannot be shown leaves its place to the last copy that could, if
+    /// there was one. True: it did.
     fn fall_back(&self, model: &Path) -> bool {
         let run = {
             let (so_far, models) = (self.so_far.borrow(), self.models.borrow());
@@ -287,6 +320,14 @@ impl State {
             so_far.keys().find(is_it).cloned()
         };
         let Some(run) = run else { return false };
+        // The build is over: the last copy that was drawn stays in its place, see `instead`.
+        if let Some(version) = self.so_far.borrow_mut().get_mut(&run)
+            && version.before.is_some()
+            && (version.copy.is_none() || version.is_final)
+        {
+            version.copy = None;
+            return true;
+        }
         let Some(version) = self.so_far.borrow_mut().remove(&run) else {
             return false;
         };
@@ -298,7 +339,7 @@ impl State {
                 self.blank(&run);
                 true
             }
-            // The model of a build that is over: as for any other.
+            // Nothing stands behind it: as for any other.
             (None, _) => false,
         }
     }
@@ -310,6 +351,12 @@ impl State {
                 slot.drawn = None;
             }
         }
+    }
+
+    /// What is being read of the models is of no use any more: it does not hold up what is asked next.
+    fn stop_reading(&self) {
+        self.unneeded.take().store(true, Ordering::SeqCst);
+        self.asked.borrow_mut().clear();
     }
 
     /// No copy is shown any more. Returns them, to be dropped, which removes them, once the engine has let go.
@@ -398,6 +445,7 @@ pub fn opened(app: &App, experiment: Option<&Experiment>) {
     state.look.set(state.first.get());
     state.picture.take();
     state.angles.replace(angles);
+    state.asked.borrow_mut().clear();
     state.so_far.borrow_mut().clear();
     state.models.borrow_mut().clear();
     state.outlines.borrow_mut().clear();
@@ -525,12 +573,16 @@ pub fn left(app: &App) {
     state.arranged.take();
     rearranged(app);
     state.ahead.borrow_mut().clear();
+    state.stop_reading();
     draw(app);
-    let models: Vec<PathBuf> = state.models.borrow().values().flatten().cloned().collect();
+    let mut models: Vec<PathBuf> = state.models.borrow().values().flatten().cloned().collect();
     let copies = state.let_go();
+    // Also those that stand behind, or in place of, a model that is known.
+    let behind = copies.iter().flat_map(|v| v.copy.iter().chain(&v.before));
+    models.extend(behind.map(|copy| copy.0.path().to_path_buf()));
     let Some(engine) = state.engine() else { return };
     engine.show(Vec::new());
-    app.work(
+    app.work_on_models(
         move |_| {
             models.iter().for_each(|model| engine.forget(model));
             drop(copies);
@@ -546,7 +598,11 @@ pub fn wants(app: &App) -> Vec<Want> {
     let slots = state.slots.borrow();
     let shown = slots.iter().enumerate();
     let mut wants: Vec<Want> = shown
-        .filter(|(_, slot)| slot.drawn.is_none() || state.picture.get().is_some())
+        .filter(|(_, slot)| {
+            // Flat pictures take the place of what stands in for a model that cannot be shown.
+            let is_wanted = slot.drawn.is_none() || state.is_stuck(&slot.run.dir);
+            is_wanted || state.picture.get().is_some()
+        })
         .filter(|(_, slot)| state.is_measured(&slot.run) && !is_building(&slot.run))
         .filter_map(|(i, slot)| want(state, &slot.run, state.size(i)))
         .collect();
@@ -792,6 +848,9 @@ fn teller(fresh: Arc<Mutex<Fresh>>, post: Post) -> Tell {
             let state = app.viewport();
             state.lost.set(true);
             state.engine.take();
+            state.stop_reading();
+            // Nothing draws them any more.
+            drop(state.let_go());
             for slot in state.slots.borrow_mut().iter_mut() {
                 slot.drawn = None;
             }
@@ -860,20 +919,34 @@ fn find(app: &App) {
     for dir in unknown {
         let of = dir.clone();
         let copy = state.so_far.borrow().get(&dir).and_then(|v| v.copy.clone());
-        app.work(
+        let unneeded = state.unneeded.borrow().clone();
+        let was_unneeded = unneeded.clone();
+        app.work_on_models(
             move |source| {
+                // Also between the steps: each may read a large file.
+                let is_unneeded = || unneeded.load(Ordering::SeqCst);
+                if is_unneeded() {
+                    return None;
+                }
                 let model = source.model(&of);
                 // The same as the copy that shows: that one stays, and nothing flashes.
                 let same = copy.zip(model.as_deref());
                 if same.is_some_and(|(copy, model)| is_same(copy.0.path(), model)) {
                     return None;
                 }
+                if is_unneeded() {
+                    return None;
+                }
                 // One that cannot be measured cannot be drawn either, and the engine says so.
                 let outline = model.as_deref().and_then(|m| Outline::read(m).ok());
                 Some((model, outline))
             },
-            |app, found| {
+            move |app, found| {
                 let state = app.viewport();
+                // Left since: it is asked for anew when it is shown again.
+                if was_unneeded.load(Ordering::SeqCst) {
+                    return;
+                }
                 state.asked.borrow_mut().remove(&dir);
                 match found {
                     Some((model, outline)) => state.take_over(dir, model, outline),
@@ -934,18 +1007,19 @@ fn push(app: &App) {
 pub fn draw(app: &App) {
     let state = app.viewport();
     let look = state.look.get();
+    // Copies that flat pictures took the place of.
+    let mut done_with = Vec::new();
     let row = |(i, slot): (usize, &mut Slot)| {
         let size = state.size(i);
-        let stuck = !state.lost.get() && {
-            let models = state.models.borrow();
-            let model = models.get(&slot.run.dir).and_then(Option::as_ref);
-            model.is_some_and(|m| state.stuck.borrow().contains(m))
-        };
+        let instead = state.instead(&slot.run.dir).is_some();
+        // A copy that stands in is not "only a picture".
+        let mut stuck = !state.lost.get() && !instead && state.is_stuck(&slot.run.dir);
         let drawn = slot.drawn.as_ref().filter(|_| !stuck);
         let drawn = drawn.map(|(picture, (width, height))| ModelView {
             picture: picture.clone(),
             width: *width as f32,
             height: *height as f32,
+            so_far: if instead { words::SO_FAR } else { "" }.into(),
             ..ModelView::default()
         });
         // It has no flat pictures, and that it has no model so far is nothing to say.
@@ -953,7 +1027,7 @@ pub fn draw(app: &App) {
             return drawn.unwrap_or_default();
         }
         let is_picture = state.picture.get().is_some();
-        if let Some(drawn) = drawn.clone().filter(|_| !is_picture) {
+        if let Some(drawn) = drawn.clone().filter(|_| !is_picture && !instead) {
             return drawn;
         }
         if !state.is_measured(&slot.run) {
@@ -962,6 +1036,12 @@ pub fn draw(app: &App) {
         let there = want(state, &slot.run, size).and_then(|want| app.picture(&want));
         if there.is_some() {
             slot.flat = there;
+            // Flat pictures of the finished build: the copy that stood in has done its part.
+            if instead {
+                done_with.extend(state.so_far.borrow_mut().remove(&slot.run.dir));
+                slot.drawn = None;
+                stuck = true;
+            }
         } else if let Some(drawn) = drawn {
             // Until the picture is there.
             return drawn;
@@ -984,7 +1064,7 @@ pub fn draw(app: &App) {
             width: side,
             height: side,
             stuck,
-            none: false,
+            ..ModelView::default()
         }
     };
     let rows = {
@@ -992,6 +1072,11 @@ pub fn draw(app: &App) {
         slots.iter_mut().enumerate().map(row).collect()
     };
     update(&state.rows, rows);
+    // The engine lets go of them before they are removed.
+    if !done_with.is_empty() {
+        push(app);
+        drop(done_with);
+    }
     let at = [state.first.get()]
         .into_iter()
         .chain(ANGLES.map(|a| Look::at((a.1, a.2))))

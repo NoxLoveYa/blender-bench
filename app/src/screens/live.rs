@@ -92,13 +92,22 @@ impl Places {
         }
     }
 
+    /// The copy of a build that is over is the viewport's alone, until the model of the build is drawn there.
+    fn over(&mut self, runs: &[Run]) {
+        for run in runs.iter().filter(|r| viewport::is_over(r)) {
+            if let Some(seen) = self.seen.get_mut(&build(run)) {
+                seen.model = None;
+            }
+        }
+    }
+
     /// Those of which only a newer model is news.
     fn followed(&self) -> HashSet<Build> {
         let followed = self.seen.iter().filter(|(_, seen)| seen.follows);
         followed.map(|(build, _)| build.clone()).collect()
     }
 
-    /// The page is left: no copy of a model stays for it.
+    /// The page is left, or nothing can draw: no copy of a model stays for it.
     fn let_go(&mut self) {
         for seen in self.seen.values_mut() {
             seen.model = None;
@@ -318,8 +327,8 @@ pub fn look(app: &App) {
             let shown = app.data(|d| d.opened().map(shown).unwrap_or_default());
             let mut places = app.live().places.borrow_mut();
             places.answered(looks, &shown, size);
-            // Left while it read them.
-            if was_left.load(Ordering::SeqCst) {
+            // Left, or the graphics card lost, while it read them.
+            if was_left.load(Ordering::SeqCst) || viewport::is_flat(app) {
                 places.let_go();
             }
             drop(places);
@@ -398,6 +407,7 @@ pub fn draw(app: &App) {
             let runs = runs.filter(|r| r.outcome.state != RunState::LeftOut);
             let runs: Vec<_> = runs.map(|r| r.id.as_str()).collect();
             places.settle(&runs, &shown(experiment));
+            places.over(&experiment.runs);
         } else {
             *places = Places::default();
         }

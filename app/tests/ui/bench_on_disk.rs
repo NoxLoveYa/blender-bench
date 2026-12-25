@@ -38,6 +38,8 @@ pub struct Bench {
     pub renders: Mutex<HashMap<String, RgbaImage>>,
     /// The folders of the runs whose models were asked for.
     pub models: Mutex<Vec<PathBuf>>,
+    /// Held by a test: asking for a model hangs, as reading a large one takes its time.
+    pub slow: Mutex<()>,
     /// The model that a build at work has written so far, by its run.
     pub so_far: Mutex<HashMap<String, Vec<u8>>>,
     /// What was given of those last.
@@ -77,6 +79,7 @@ impl Bench {
             asked: Mutex::default(),
             renders: Mutex::default(),
             models: Mutex::default(),
+            slow: Mutex::default(),
             refuses: Mutex::default(),
             with_skip: Mutex::default(),
             removal: Mutex::default(),
@@ -316,6 +319,7 @@ impl Source for Bench {
     }
     fn model(&self, run: &Path) -> Option<PathBuf> {
         self.models.lock().unwrap().push(run.into());
+        drop(self.slow.lock().unwrap_or_else(|e| e.into_inner()));
         self.disk.model(run)
     }
     fn open_folder(&self, folder: &Path) -> Result<()> {

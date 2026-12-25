@@ -23,6 +23,7 @@ unsafe extern "system" {
         size: u32,
     ) -> i32;
     fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    fn GetFinalPathNameByHandleW(file: *mut c_void, path: *mut u16, room: u32, flags: u32) -> u32;
 }
 
 #[link(name = "ntdll")]
@@ -310,6 +311,20 @@ pub fn real_path(path: &Path) -> String {
     plain(&found.unwrap_or(path).to_string_lossy())
         .trim_end_matches('\\')
         .to_lowercase()
+}
+
+/// Where what is open really is, through whatever link it was opened, in the form of `real_path`.
+pub fn final_path(file: &File) -> Option<String> {
+    // As long as a path can be.
+    let mut path = vec![0; 1 << 15];
+    let room = path.len() as u32;
+    // SAFETY: an open handle, and room of the size that is said.
+    let length =
+        unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), path.as_mut_ptr(), room, 0) }
+            as usize;
+    let path = path.get(..length).filter(|path| !path.is_empty())?;
+    let path = plain(&String::from_utf16_lossy(path));
+    Some(path.trim_end_matches('\\').to_lowercase())
 }
 
 /// Again for a moment while it fails for another reason than something that is not there, as when a virus scanner
