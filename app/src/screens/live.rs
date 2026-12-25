@@ -1,35 +1,140 @@
-//! What each agent does now: the page that stands for a blind benchmark while it runs, and the line of a build in Runs.
-//! The page names versions, but shows nothing by which a result could be known again: no picture, no name of a file, no
-//! words of an agent, and neither time nor cost of a build that ended.
+//! What each agent does now: the page that stands for a blind benchmark while it runs, and the line and the picture of a
+//! build in Runs.
+//! The page shows what the agents render, so nothing on it may tell whose it is: no version, run, file or word of an
+//! agent, no number of a result, and not the order of the runs either.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher as _, RandomState};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use bench::figures::Counts;
-use bench::{Activity, Experiment, Run, State as RunState, Step};
-use slint::{ComponentHandle as _, ModelRc, VecModel};
+use bench::{Activity, Experiment, Run, State as RunState};
+use slint::{ComponentHandle as _, Image, ModelRc, VecModel};
 
 use super::{runs, update, update_by};
 use crate::App;
-use crate::reviews;
-use crate::ui::{Glyphs, Icons, Live, LiveBuild, LiveCell, LiveVersion, Screen, StepKind};
+use crate::pictures::{self, Loaded, Shown};
+use crate::source::Source;
+use crate::ui::{Live, LiveAgent, Screen};
 use crate::words;
 
-/// So many of the latest steps go to the page: more than fit into the widest window.
-const MOST_STEPS: usize = 320;
+/// A build at work, by its run and its start: one that is built again is another one.
+type Build = (String, Option<u64>);
+/// Of a place for a picture, in pixels of the screen.
+type Size = (u32, u32);
+
+/// What the looks at a build brought.
+struct Seen {
+    activity: Activity,
+    /// Its latest render, and the size it was made for.
+    render: Option<(Shown, Size)>,
+    /// The one before, which fades out.
+    before: Image,
+    /// The latest one lies in the second layer of its viewport.
+    turned: bool,
+}
+
+/// Where an agent stands. The number is that of the place, not of a run.
+struct Place {
+    number: usize,
+    build: Option<Build>,
+}
+
+/// Which build has which place, in this window only.
+#[derive(Default)]
+struct Places {
+    /// By their numbers.
+    open: Vec<Place>,
+    seen: HashMap<Build, Seen>,
+}
+
+/// What a look brought of one build.
+type Look = (Build, Activity, Option<Loaded>);
+
+impl Places {
+    /// A build that ended leaves its place, with its render. One that is new gets any free place, and keeps it.
+    /// `coming`: so many more start soon, and `most` are at work at once. A place without a build for it closes.
+    fn settle(&mut self, at_work: &[Build], coming: usize, most: usize) {
+        self.seen.retain(|build, _| at_work.contains(build));
+        for place in &mut self.open {
+            place.build.take_if(|build| !at_work.contains(build));
+        }
+        let most = most.max(at_work.len());
+        let wanted = (at_work.len() + coming).min(most);
+        while self.open.len() < wanted {
+            let is_new = |n: &usize| self.open.iter().all(|place| place.number != *n);
+            let numbers: Vec<_> = (1..=most).filter(is_new).collect();
+            let number = numbers[any(numbers.len())];
+            let at = self.open.partition_point(|place| place.number < number);
+            self.open.insert(
+                at,
+                Place {
+                    number,
+                    build: None,
+                },
+            );
+        }
+        for build in at_work {
+            if self.open.iter().any(|p| p.build.as_ref() == Some(build)) {
+                continue;
+            }
+            let free = self.open.iter_mut().filter(|p| p.build.is_none());
+            let mut free: Vec<_> = free.collect();
+            let at = any(free.len());
+            free[at].build = Some(build.clone());
+        }
+        while self.open.len() > wanted
+            && let Some(at) = self.open.iter().rposition(|p| p.build.is_none())
+        {
+            self.open.remove(at);
+        }
+    }
+
+    /// A look may come late: what it says of a build that has ended since is dropped.
+    fn answered(&mut self, looks: Vec<Look>, at_work: &[Build], size: Size) {
+        for (build, activity, render) in looks {
+            if !at_work.contains(&build) {
+                continue;
+            }
+            let seen = self.seen.entry(build).or_insert_with(|| Seen {
+                activity: activity.clone(),
+                render: None,
+                before: Image::default(),
+                turned: false,
+            });
+            seen.activity = activity;
+            if let Some(render) = render {
+                let before = seen.render.replace((render.into(), size));
+                seen.before = before.map(|(shown, _)| shown.image).unwrap_or_default();
+                seen.turned = !seen.turned;
+            }
+        }
+    }
+
+    /// Those of which only a newer render is of use. One that was made for a smaller place is read again.
+    fn known(&self, size: Size) -> HashSet<Build> {
+        let is_known = |seen: &Seen| match seen.render {
+            Some((_, of)) => of.0 >= size.0 && of.1 >= size.1,
+            None => true,
+        };
+        let known = self.seen.iter().filter(|(_, seen)| is_known(seen));
+        known.map(|(build, _)| build.clone()).collect()
+    }
+}
+
+/// Any number below `of`.
+fn any(of: usize) -> usize {
+    RandomState::new().hash_one(of) as usize % of
+}
 
 #[derive(Default)]
 pub struct State {
-    builds: Rc<VecModel<LiveBuild>>,
-    versions: Rc<VecModel<LiveVersion>>,
-    /// Of each build on the page, by its run.
-    steps: RefCell<HashMap<String, Rc<VecModel<StepKind>>>>,
-    /// Of each version, in the same order.
-    cells: RefCell<Vec<Rc<VecModel<LiveCell>>>>,
-    /// What the last look at the open benchmark brought, by run.
-    seen: RefCell<HashMap<String, Activity>>,
+    agents: Rc<VecModel<LiveAgent>>,
+    places: RefCell<Places>,
+    /// Of a viewport.
+    size: Cell<Size>,
     /// A look is under way: no other one is needed.
     looking: Cell<bool>,
 }
@@ -37,20 +142,39 @@ pub struct State {
 pub fn connect(app: &App) {
     let window = app.window();
     let live = window.global::<Live>();
-    live.set_builds(ModelRc::from(app.live().builds.clone()));
-    live.set_versions(ModelRc::from(app.live().versions.clone()));
+    live.set_agents(ModelRc::from(app.live().agents.clone()));
+    let this = app.clone();
+    live.on_sized(move |width, height| {
+        // A window that is being resized waits for the next second.
+        if this.live().size.replace((width as u32, height as u32)).0 == 0 {
+            look(&this);
+        }
+    });
 }
 
 /// Another benchmark is open now.
 pub fn opened(app: &App) {
-    app.live().seen.borrow_mut().clear();
+    app.live().places.take();
     app.window().global::<Live>().set_at(0.0);
+}
+
+fn is_at_work(run: &&Run) -> bool {
+    run.outcome.state == RunState::Building
+}
+
+fn build(run: &Run) -> Build {
+    (run.id.clone(), run.outcome.started)
+}
+
+fn at_work(experiment: &Experiment) -> Vec<Build> {
+    let runs = experiment.runs.iter();
+    runs.filter(is_at_work).map(build).collect()
 }
 
 /// What this build of the open benchmark does now, in words. `None` until a look brought it.
 pub fn doing(app: &App, run: &Run) -> Option<String> {
-    let seen = app.live().seen.borrow();
-    let activity = seen.get(&run.id)?;
+    let places = app.live().places.borrow();
+    let activity = &places.seen.get(&build(run))?.activity;
     let silence = words::silence(activity.heard, app.now());
     let now = words::step(activity.now);
     Some(if silence.is_empty() {
@@ -58,6 +182,13 @@ pub fn doing(app: &App, run: &Run) -> Option<String> {
     } else {
         format!("{now}. {silence}")
     })
+}
+
+/// The latest render of this build of the open benchmark, while it is at work.
+pub fn render(app: &App, run: &Run) -> Option<Shown> {
+    let places = app.live().places.borrow();
+    let (shown, _) = places.seen.get(&build(run))?.render.as_ref()?;
+    Some(shown.clone())
 }
 
 /// The open benchmark, if this screen tells what its builds do and one is at work.
@@ -71,13 +202,12 @@ fn watched(app: &App) -> Option<Arc<Experiment>> {
             Screen::Compare | Screen::Ranking | Screen::Rank => experiment.hides_names(),
             _ => false,
         };
-        let mut runs = experiment.runs.iter();
-        let builds = runs.any(|r| r.outcome.state == RunState::Building);
+        let builds = experiment.runs.iter().any(|r| is_at_work(&r));
         (tells && builds && data.is_running(id)).then(|| experiment.clone())
     })
 }
 
-/// Reads what the builds at work do, if the screen that is open tells it.
+/// Reads what the builds at work do and render, if the screen that is open tells it.
 pub fn look(app: &App) {
     let Some(experiment) = watched(app) else {
         return;
@@ -86,14 +216,23 @@ pub fn look(app: &App) {
         return;
     }
     let id = experiment.id.clone();
+    let size = if experiment.hides_names() {
+        app.live().size.get()
+    } else {
+        app.runs().picture_size()
+    };
+    let known = app.live().places.borrow().known(size);
     app.work(
-        move |source| source.activity(&experiment),
-        move |app, seen| {
+        move |source| read(source, &experiment, &known, size),
+        move |app, looks| {
             app.live().looking.set(false);
             if app.data(|d| d.open.as_deref() != Some(&id)) {
                 return look(app);
             }
-            app.live().seen.replace(seen);
+            let at_work = app.data(|d| d.opened().map(at_work).unwrap_or_default());
+            let mut places = app.live().places.borrow_mut();
+            places.answered(looks, &at_work, size);
+            drop(places);
             draw(app);
             if app.screen() == Screen::Runs {
                 runs::draw(app);
@@ -102,132 +241,208 @@ pub fn look(app: &App) {
     );
 }
 
+/// Off the UI thread. One render after the other, so that only one is in memory in its full size.
+fn read(
+    source: &dyn Source,
+    experiment: &Experiment,
+    known: &HashSet<Build>,
+    size: Size,
+) -> Vec<Look> {
+    let mut activities = source.activity(experiment);
+    let runs = experiment.runs.iter().filter(is_at_work);
+    let look = |run: &Run| {
+        let (build, (width, height)) = (build(run), size);
+        let activity = activities.remove(&run.id)?;
+        // Until its place is laid out nobody knows how large it is to be.
+        let is_laid_out = width > 0 && height > 0;
+        let render = is_laid_out
+            .then(|| source.render(run, !known.contains(&build), width.min(height)))
+            .flatten()
+            .and_then(|picture| pictures::fitted(picture, width, height));
+        Some((build, activity, render))
+    };
+    runs.filter_map(look).collect()
+}
+
+/// How many builds start by themselves as soon as another one ends.
+fn coming(experiment: &Experiment) -> usize {
+    let outcomes = || experiment.runs.iter().map(|r| &r.outcome);
+    if outcomes().any(words::waits_for_place) || !words::halted(experiment).is_empty() {
+        return 0;
+    }
+    let waiting = |o: &&bench::Outcome| o.state == RunState::Waiting && !o.lost;
+    outcomes().filter(waiting).count()
+}
+
 pub fn draw(app: &App) {
     let window = app.window();
     let live = window.global::<Live>();
     let state = app.live();
     app.data(|data| {
-        let shown = data.opened().filter(|e| e.hides_names());
-        let Some(experiment) = shown.filter(|e| data.is_running(&e.id)) else {
-            // Names of a blind one must not stay behind another.
-            update(&state.builds, Vec::new());
-            update(&state.versions, Vec::new());
+        let mut places = state.places.borrow_mut();
+        let running = data.opened().filter(|e| data.is_running(&e.id));
+        if let Some(experiment) = running {
+            let most = experiment.runs.len().min(experiment.parallel as usize);
+            places.settle(&at_work(experiment), coming(experiment), most);
+        } else {
+            *places = Places::default();
+        }
+        let Some(experiment) = running.filter(|e| e.hides_names()) else {
+            // The renders of a blind one must not stay behind another.
+            update(&state.agents, Vec::new());
             return;
         };
-        update_by(&state.builds, builds(app, experiment), |b| {
-            (b.name.clone(), b.build.clone())
-        });
-        update(&state.versions, versions(app, experiment));
-        let of = |v: &bench::Version| of_version(experiment, &v.id).count();
-        let most = experiment.versions.iter().map(of).max().unwrap_or(0);
-        live.set_most(most as i32);
+        let agent = |place: &Place| agent(app, experiment, place, &places.seen);
+        update_by(
+            &state.agents,
+            places.open.iter().map(agent).collect(),
+            |a| a.name.clone(),
+        );
         let (pause, text) = words::pause(experiment);
         live.set_pause(pause.into());
         live.set_pause_text(text.into());
         let counts = Counts::of(experiment);
         live.set_share(counts.share());
         live.set_finished(words::finished(counts).into());
-        let building = match counts.building {
-            0 => String::new(),
-            n => format!("{n} building"),
-        };
-        live.set_building(building.into());
+        live.set_left(words::left(experiment).into());
         live.set_note(words::RANK_LATER.into());
     });
 }
 
-fn of_version<'a>(experiment: &'a Experiment, version: &'a str) -> impl Iterator<Item = &'a Run> {
-    experiment.runs.iter().filter(move |r| r.version == version)
+fn agent(
+    app: &App,
+    experiment: &Experiment,
+    place: &Place,
+    seen: &HashMap<Build, Seen>,
+) -> LiveAgent {
+    let name = words::agent(place.number).into();
+    let Some(build) = &place.build else {
+        return LiveAgent {
+            name,
+            empty: words::NEXT_BUILD.into(),
+            ..LiveAgent::default()
+        };
+    };
+    let started = build.1.unwrap_or(app.now());
+    let agent = LiveAgent {
+        name,
+        empty: words::NO_RENDER.into(),
+        time: words::duration(app.now().saturating_sub(started) as f64).into(),
+        limit: format!("of {}", words::minutes(experiment.case.minutes)).into(),
+        ..LiveAgent::default()
+    };
+    let Some(seen) = seen.get(build) else {
+        return agent;
+    };
+    let latest = seen.render.as_ref().map(|(shown, _)| shown.image.clone());
+    let layers = (seen.before.clone(), latest.unwrap_or_default());
+    let (first, second) = if seen.turned {
+        layers
+    } else {
+        (layers.1, layers.0)
+    };
+    LiveAgent {
+        now: words::blind_step(seen.activity.now).into(),
+        silence: words::silence(seen.activity.heard, app.now()).into(),
+        first,
+        second,
+        turned: seen.turned,
+        ..agent
+    }
 }
 
-fn builds(app: &App, experiment: &Experiment) -> Vec<LiveBuild> {
-    let seen = app.live().seen.borrow();
-    let mut steps = app.live().steps.borrow_mut();
-    let runs = experiment.runs.iter();
-    let runs: Vec<_> = runs
-        .filter(|r| r.outcome.state == RunState::Building)
-        .collect();
-    steps.retain(|id, _| runs.iter().any(|r| r.id == *id));
-    let build = |run: &&Run| {
-        let mut versions = experiment.versions.iter();
-        let version = versions.find(|v| v.id == run.version);
-        let activity = seen.get(&run.id);
-        let did = activity.map_or(&[][..], |a| &a.steps);
-        let latest = &did[did.len().saturating_sub(MOST_STEPS)..];
-        let model = steps.entry(run.id.clone()).or_default();
-        update(model, latest.iter().filter_map(|s| kind(*s)).collect());
-        let count = |step: Step| did.iter().filter(|s| **s == step).count();
-        let started = run.outcome.started.unwrap_or(app.now());
-        LiveBuild {
-            name: version.map_or("", |v| v.title.as_str()).into(),
-            build: words::build_of(run.number, of_version(experiment, &run.version).count()).into(),
-            now: activity.map_or("", |a| words::step(a.now)).into(),
-            silence: activity
-                .map(|a| words::silence(a.heard, app.now()))
-                .unwrap_or_default()
-                .into(),
-            time: words::duration(app.now().saturating_sub(started) as f64).into(),
-            limit: format!("of {}", words::minutes(experiment.case.minutes)).into(),
-            steps: ModelRc::from(model.clone()),
-            count: did.len() as i32,
-            blender: count(Step::Blender) as i32,
-            looking: count(Step::Looking) as i32,
-            writing: count(Step::Writing) as i32,
-            reading: count(Step::Reading) as i32,
-            command: count(Step::Command) as i32,
-            said: words::did(did).into(),
-        }
-    };
-    runs.iter().map(build).collect()
-}
+#[cfg(test)]
+mod tests {
+    use bench::Step;
+    use image::RgbaImage;
 
-/// The mark of a step in the strip; the other two are no steps.
-fn kind(step: Step) -> Option<StepKind> {
-    Some(match step {
-        Step::Reading => StepKind::Reading,
-        Step::Writing => StepKind::Writing,
-        Step::Blender => StepKind::Blender,
-        Step::Command => StepKind::Command,
-        Step::Looking => StepKind::Looking,
-        Step::Starting | Step::Thinking => return None,
-    })
-}
+    use super::*;
 
-fn versions(app: &App, experiment: &Experiment) -> Vec<LiveVersion> {
-    let window = app.window();
-    let icons = window.global::<Icons>();
-    let left_out = window.global::<Glyphs>().get_left_out();
-    let cell = |run: &Run| {
-        let state = run.outcome.state;
-        let lost = reviews::is_lost(&run.outcome);
-        LiveCell {
-            icon: match state {
-                _ if lost => icons.get_alert(),
-                RunState::Waiting => icons.get_clock(),
-                RunState::Building => icons.get_play(),
-                RunState::Photographing => icons.get_presets(),
-                RunState::Built | RunState::Done => icons.get_check(),
-                RunState::Failed => icons.get_alert(),
-                RunState::LeftOut => left_out.clone(),
-            },
-            text: words::short_state(&run.outcome).into(),
-            works: state == RunState::Building,
-            rests: !lost && matches!(state, RunState::Waiting | RunState::LeftOut),
+    const SIZE: Size = (8, 8);
+
+    fn at_work(ids: &[&str]) -> Vec<Build> {
+        ids.iter().map(|id| ((*id).into(), Some(1))).collect()
+    }
+
+    fn look(build: &Build) -> Look {
+        let activity = Activity {
+            now: Step::Blender,
+            steps: Vec::new(),
+            heard: None,
+        };
+        let render = pictures::fitted(RgbaImage::new(4, 4), 8, 8);
+        (build.clone(), activity, render)
+    }
+
+    fn number(places: &Places, build: &Build) -> usize {
+        let mut open = places.open.iter();
+        let place = open.find(|p| p.build.as_ref() == Some(build));
+        place.expect("it has a place").number
+    }
+
+    #[test]
+    fn a_place_stays_with_its_build_while_others_end() {
+        // The places are drawn, so one try proves little.
+        for _ in 0..50 {
+            let mut places = Places::default();
+            let four = at_work(&["a", "b", "c", "d"]);
+            places.settle(&four[..2], 6, 4);
+            let first = [0, 1].map(|i| number(&places, &four[i]));
+            assert_eq!(places.open.len(), 4);
+            places.settle(&four, 4, 4);
+            assert_eq!([0, 1].map(|i| number(&places, &four[i])), first);
+
+            let kept = number(&places, &four[3]);
+            let next = at_work(&["d", "e"]);
+            places.settle(&next, 1, 4);
+            assert_eq!(number(&places, &next[0]), kept);
+            assert_eq!(places.open.len(), 3);
+            places.settle(&next[..1], 0, 4);
+            assert_eq!(number(&places, &next[0]), kept);
+            assert_eq!(places.open.len(), 1);
         }
-    };
-    let mut cells = app.live().cells.borrow_mut();
-    cells.resize_with(experiment.versions.len(), Rc::default);
-    let one = |(version, model): (&bench::Version, &Rc<VecModel<LiveCell>>)| {
-        update(
-            model,
-            of_version(experiment, &version.id).map(cell).collect(),
-        );
-        LiveVersion {
-            name: version.title.as_str().into(),
-            builds: ModelRc::from(model.clone()),
-            said: words::builds_said(of_version(experiment, &version.id)).into(),
+    }
+
+    #[test]
+    fn a_place_does_not_follow_the_order_of_the_runs() {
+        let four = at_work(&["a", "b", "c", "d"]);
+        let first = |_| {
+            let mut places = Places::default();
+            places.settle(&four, 0, 4);
+            number(&places, &four[0])
+        };
+        let numbers: HashSet<usize> = (0..200).map(first).collect();
+        assert_eq!(numbers.len(), 4);
+    }
+
+    #[test]
+    fn a_new_build_never_shows_the_render_of_the_one_before() {
+        let mut places = Places::default();
+        let old = at_work(&["a"]);
+        places.settle(&old, 1, 1);
+        places.answered(vec![look(&old[0])], &old, SIZE);
+        assert!(places.seen[&old[0]].render.is_some());
+
+        // The next run, and the same one built again.
+        for new in [at_work(&["b"]), vec![("a".into(), Some(2))]] {
+            places.settle(&new, 0, 1);
+            assert_eq!(number(&places, &new[0]), 1);
+            assert!(places.seen.is_empty());
+            // It was under way when the old one ended.
+            places.answered(vec![look(&old[0])], &new, SIZE);
+            assert!(places.seen.is_empty());
         }
-    };
-    let versions = experiment.versions.iter().zip(cells.iter());
-    versions.map(one).collect()
+    }
+
+    #[test]
+    fn a_render_is_read_again_only_for_a_larger_place() {
+        let mut places = Places::default();
+        let one = at_work(&["a"]);
+        places.settle(&one, 0, 1);
+        assert!(places.known(SIZE).is_empty());
+        places.answered(vec![look(&one[0])], &one, SIZE);
+        assert_eq!(places.known(SIZE).len(), 1);
+        assert_eq!(places.known((4, 4)).len(), 1);
+        assert!(places.known((9, 8)).is_empty());
+    }
 }

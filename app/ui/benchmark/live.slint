@@ -1,117 +1,121 @@
-import { Button, ButtonKind, H2, Icon, Label, PageBody, PageScreen, Progress, Soft, Tokens, Words } from "@nuk/nuk.slint";
-import { Benchmark, Live, LiveBuild, LiveCell, LiveVersion, Nav, Screen, StepKind } from "../state.slint";
+import { Button, ButtonKind, Curve, H2, Label, PageBody, PageScreen, Progress, Soft, Tokens, Words } from "@nuk/nuk.slint";
+import { Benchmark, Live, LiveAgent, Nav, Screen } from "../state.slint";
 import { BenchmarkHead } from "head.slint";
 
 global Sizes {
-    out property <length> pad: Tokens.narrow ? 20px : 24px;
-    // Of one build at work. Fixed, so that nothing moves when its words change.
-    out property <length> build: 160px;
-    // From one mark of a strip to the next.
-    out property <length> pitch: 9px;
-    out property <length> mark: 26px;
-    // Of one build of a version in the table.
-    out property <length> cell: Tokens.narrow ? 88px : 100px;
-    out property <length> row: 34px;
+    // Between two agents, and between the agents and what is under them.
+    out property <length> gap: Tokens.gap-large;
+    // How far the whole benchmark is.
+    out property <length> whole: Tokens.narrow ? 88px : 44px;
+    // Round a render on its field.
+    out property <length> inset: 10px;
+    // Lower than this a render says little: then the page scrolls.
+    out property <length> lowest: 190px;
+    // All that is free under the head. The two paddings are those of `PageBody`.
+    out property <length> free: Tokens.window-height - Tokens.notices-height - Tokens.bar - Tokens.head-page - 5px - 32px;
 }
 
-// One step of an agent. The kinds differ in shape, not only in shade.
-component Mark inherits Rectangle {
-    in property <StepKind> kind;
-    // Beside a word, where the full height would look like a divider.
-    in property <bool> small;
+// One render, always whole, with the field beside it. Nothing lies under the picture: the renderer fades each item for
+// itself, and a field there would show in the middle of a fade.
+component Layer inherits Rectangle {
+    in property <image> picture;
 
-    property <bool> looks: root.kind == StepKind.looking;
+    property <float> scale: min(root.width / 1px / max(1, root.picture.width), root.height / 1px / max(1, root.picture.height));
+    // What is free on each side of it. The picture lies over the last pixel, so that there is no seam.
+    property <length> beside: max(0px, (root.width - root.picture.width * root.scale * 1px) / 2);
+    property <length> above: max(0px, (root.height - root.picture.height * root.scale * 1px) / 2);
 
-    width: 8px;
-    height: Sizes.mark;
-
-    Rectangle {
-        width: root.looks ? 7px : 4px;
-        height: root.kind == StepKind.blender ? (root.small ? 18px : Sizes.mark) : root.looks ? 7px : root.kind == StepKind.writing ? 14px : root.kind == StepKind.command ? 4px : 8px;
-        border-radius: self.width / 2;
-        border-width: root.looks ? 2px : 0px;
-        border-color: Tokens.ink;
-        background: root.looks ? transparent : root.kind == StepKind.blender ? Tokens.ink : Tokens.soft.with-alpha(0.75);
+    for end in root.picture.width > 0 ? [0, 1] : []: Rectangle {
+        property <bool> is-wide: root.above > root.beside;
+        x: end * (root.width - self.width);
+        y: end * (root.height - self.height);
+        width: self.is-wide ? root.width : root.beside == 0px ? 0px : root.beside + 1px;
+        height: self.is-wide ? root.above + 1px : root.height;
+        background: Tokens.sheet;
     }
-}
 
-// What an agent did so far, the oldest step first. When it is full the oldest ones make room.
-component Strip inherits Rectangle {
-    in property <[StepKind]> steps;
-    // Also those that are not in `steps` any more.
-    in property <int> count;
-
-    property <bool> full: root.count * Sizes.pitch > root.width + 1px;
-    property <length> start: root.full ? 88px : 0px;
-    property <int> fits: max(0, floor((root.width - root.start) / Sizes.pitch));
-    property <int> skipped: max(0, root.steps.length - root.fits);
-
-    height: Sizes.mark;
-
-    if root.full: Label {
-        x: 0px;
+    if root.picture.width > 0: Image {
+        width: 100%;
         height: 100%;
-        text: (root.count - min(root.fits, root.steps.length)) + " earlier";
-        accessible-role: none;
-    }
-
-    if root.count == 0: Label {
-        x: 0px;
-        height: 100%;
-        text: "Its steps show here.";
-        accessible-role: none;
-    }
-
-    for kind[i] in root.steps: Mark {
-        x: root.start + (i - root.skipped) * Sizes.pitch;
-        visible: i >= root.skipped;
-        kind: kind;
+        source: root.picture;
+        image-fit: contain;
     }
 }
 
-// How often it did one kind of step. All of them together tell what the marks mean.
-component Tally inherits HorizontalLayout {
-    in property <StepKind> kind;
-    in property <string> name;
-    in property <int> count;
+// The latest render of an agent. A new one fades in over the one before; nothing moves.
+component Viewport inherits Rectangle {
+    in property <LiveAgent> it;
+    // It tells its size in pixels of the screen, now and when it changes.
+    in property <bool> tells;
 
-    horizontal-stretch: 0;
-    spacing: 5px;
-
-    Mark {
-        kind: root.kind;
-        small: true;
+    property <int> px-width: floor((root.width - 2 * Sizes.inset) / 1phx + 0.5);
+    property <int> px-height: floor((root.height - 2 * Sizes.inset) / 1phx + 0.5);
+    function tell() {
+        if (root.tells && root.px-width > 0 && root.px-height > 0) { Live.sized(root.px-width, root.px-height); }
     }
+    init => { root.tell(); }
+    changed px-width => { root.tell(); }
+    changed px-height => { root.tell(); }
+    changed tells => { root.tell(); }
 
-    Label {
-        text: root.name;
-        accessible-role: none;
-    }
-
-    Label {
-        text: root.count;
-        color: Tokens.ink;
-        font-weight: Tokens.weight-title;
-        accessible-role: none;
-    }
-}
-
-component Build inherits Rectangle {
-    in property <LiveBuild> it;
-    in property <int> index;
-
-    accessible-role: list-item;
-    accessible-item-index: root.index;
-    accessible-label: root.it.name + ", " + root.it.build + ". " + (root.it.now != "" ? root.it.now + ". " : "")
-        + (root.it.silence != "" ? root.it.silence + ". " : "") + root.it.time + " " + root.it.limit + ". " + root.it.said;
-    height: Sizes.build;
     border-radius: Tokens.radius-sheet;
     background: Tokens.sheet;
 
+    Layer {
+        x: Sizes.inset;
+        y: Sizes.inset;
+        width: root.width - 2 * Sizes.inset;
+        height: root.height - 2 * Sizes.inset;
+        picture: root.it.first;
+    }
+
+    if root.it.first.width == 0: Soft {
+        width: parent.width - 32px;
+        height: 100%;
+        horizontal-alignment: center;
+        text: root.it.empty;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
+    Layer {
+        x: Sizes.inset;
+        y: Sizes.inset;
+        width: root.width - 2 * Sizes.inset;
+        height: root.height - 2 * Sizes.inset;
+        picture: root.it.second;
+        opacity: root.it.turned ? 1 : 0;
+        animate opacity { duration: Tokens.dur-slow; easing: Curve.ease-out; }
+    }
+}
+
+component Agent inherits Rectangle {
+    in property <LiveAgent> it;
+    in property <int> index;
+    // The words are on two lines.
+    in property <bool> tight;
+    in property <length> words;
+
+    accessible-role: list-item;
+    accessible-item-index: root.index;
+    accessible-label: root.it.name + ". " + (root.it.now != "" ? root.it.now + ". " : "")
+        + (root.it.silence != "" ? root.it.silence + ". " : "")
+        + (root.it.time != "" ? root.it.time + " " + root.it.limit + ". " : "")
+        + (root.it.first.width > 0 || root.it.second.width > 0 ? "Its latest render shows." : root.it.empty + ".");
+
+    Viewport {
+        y: 0px;
+        height: root.height - root.words;
+        it: root.it;
+        tells: root.index == 0;
+    }
+
     VerticalLayout {
-        padding: 16px;
-        padding-left: Sizes.pad;
-        padding-right: Sizes.pad;
+        y: root.height - root.words;
+        height: root.words;
+        padding-top: 8px;
+        padding-left: 4px;
+        padding-right: 4px;
 
         HorizontalLayout {
             height: 22px;
@@ -119,34 +123,15 @@ component Build inherits Rectangle {
 
             Words {
                 horizontal-stretch: 0;
-                min-width: 0px;
                 text: root.it.name;
-                font-weight: Tokens.weight-strong;
-                overflow: elide;
-                accessible-role: none;
-            }
-
-            Soft {
-                horizontal-stretch: 1;
-                text: root.it.build;
-                accessible-role: none;
-            }
-        }
-
-        HorizontalLayout {
-            height: 34px;
-            spacing: 12px;
-
-            H2 {
-                horizontal-stretch: 0;
-                text: root.it.now;
+                font-weight: Tokens.weight-title;
                 accessible-role: none;
             }
 
             Soft {
                 horizontal-stretch: 1;
                 min-width: 0px;
-                text: root.it.silence;
+                text: root.tight ? "" : root.it.now + (root.it.silence != "" ? ". " + root.it.silence : "");
                 overflow: elide;
                 accessible-role: none;
             }
@@ -157,7 +142,6 @@ component Build inherits Rectangle {
 
                 Words {
                     text: root.it.time;
-                    font-weight: Tokens.weight-title;
                     accessible-role: none;
                 }
 
@@ -168,39 +152,45 @@ component Build inherits Rectangle {
             }
         }
 
-        Rectangle { height: 12px; }
-
-        Strip {
-            steps: root.it.steps;
-            count: root.it.count;
+        if root.tight: Soft {
+            height: 20px;
+            min-width: 0px;
+            text: root.it.now + (root.it.silence != "" ? ". " + root.it.silence : "");
+            font-size: Tokens.text-small;
+            overflow: elide;
+            accessible-role: none;
         }
+    }
+}
 
-        Rectangle { height: 8px; }
+// All agents at work, as large as the window allows.
+component Agents inherits Rectangle {
+    property <int> count: Live.agents.length;
+    property <int> columns: root.count < 2 ? 1 : root.count <= 4 || Tokens.narrow ? 2 : root.count <= 6 ? 3 : 4;
+    property <int> rows: ceil(root.count / root.columns);
+    property <length> wide: (root.width - (root.columns - 1) * Sizes.gap) / root.columns;
+    property <bool> tight: root.wide < 480px;
+    property <length> words: root.tight ? 50px : 30px;
+    // Between two rows: the words are above it already.
+    property <length> between: 16px;
+    property <length> free: Sizes.free - Sizes.gap - Sizes.whole;
+    property <length> fits: (root.free - (root.rows - 1) * root.between) / root.rows - root.words;
+    property <length> high: root.fits >= Sizes.lowest ? root.fits : max(Sizes.lowest, min(root.wide * 0.72, root.free - root.words));
 
-        HorizontalLayout {
-            height: Sizes.mark;
-            spacing: 18px;
+    accessible-role: list;
+    accessible-label: "Agents at work";
+    accessible-item-count: root.count;
+    height: root.rows * (root.high + root.words + root.between) - root.between;
 
-            if root.it.count > 0: Label {
-                horizontal-stretch: 0;
-                text: root.it.count == 1 ? "1 step" : root.it.count + " steps";
-                color: Tokens.ink;
-                font-weight: Tokens.weight-title;
-                accessible-role: none;
-            }
-
-            if root.it.count > 0: Tally { kind: StepKind.blender; name: "Blender"; count: root.it.blender; }
-
-            if root.it.count > 0: Tally { kind: StepKind.looking; name: "Pictures"; count: root.it.looking; }
-
-            if root.it.count > 0: Tally { kind: StepKind.writing; name: "Writing"; count: root.it.writing; }
-
-            if root.it.count > 0: Tally { kind: StepKind.reading; name: "Reading"; count: root.it.reading; }
-
-            if root.it.count > 0: Tally { kind: StepKind.command; name: "Commands"; count: root.it.command; }
-
-            Rectangle { horizontal-stretch: 1; }
-        }
+    for agent[i] in Live.agents: Agent {
+        x: mod(i, root.columns) * (root.wide + Sizes.gap);
+        y: floor(i / root.columns) * (root.high + root.words + root.between);
+        width: root.wide;
+        height: root.high + root.words;
+        it: agent;
+        index: i;
+        tight: root.tight;
+        words: root.words;
     }
 }
 
@@ -211,8 +201,6 @@ component Pause inherits Rectangle {
 
     HorizontalLayout {
         padding: 28px;
-        padding-left: Sizes.pad;
-        padding-right: Sizes.pad;
         spacing: 32px;
 
         VerticalLayout {
@@ -245,127 +233,38 @@ component Pause inherits Rectangle {
     }
 }
 
-// How far the whole benchmark is.
-component Whole inherits VerticalLayout {
-    alignment: start;
-    spacing: 14px;
+// How far the whole benchmark is, and what comes at its end. On the columns of two agents.
+component Whole inherits Rectangle {
+    property <length> half: (root.width - Sizes.gap) / 2;
+    property <bool> stacked: Tokens.narrow;
+
+    height: Sizes.whole;
 
     Progress {
+        x: 4px;
+        y: 0px;
+        width: (root.stacked || Benchmark.rankable ? root.width : root.half) - 8px;
+        height: 38px;
         value: Live.share;
         label: Live.finished;
-        text: Live.building;
+        text: Live.left;
     }
 
     if !Benchmark.rankable: Soft {
+        x: root.stacked ? 4px : root.half + Sizes.gap + 4px;
+        y: root.stacked ? 46px : 0px;
+        width: (root.stacked ? root.width : root.half) - 8px;
+        height: 42px;
+        vertical-alignment: top;
         text: Live.note;
+        font-size: Tokens.text-small;
         wrap: word-wrap;
     }
 }
 
-component Cell inherits HorizontalLayout {
-    in property <LiveCell> it;
-
-    width: Sizes.cell;
-    spacing: 6px;
-
-    Icon {
-        cross-axis-self-alignment: center;
-        size: 15px;
-        glyph: root.it.icon;
-        tint: root.it.rests ? Tokens.soft : Tokens.ink;
-    }
-
-    Label {
-        horizontal-stretch: 1;
-        text: root.it.text;
-        color: root.it.rests ? Tokens.soft : Tokens.ink;
-        font-weight: root.it.works ? Tokens.weight-title : Tokens.weight-text;
-        accessible-role: none;
-    }
-}
-
-// Every version with the state of its builds, which stand close to its name.
-component Table inherits VerticalLayout {
-    // It shrinks when the columns need the room.
-    property <length> name: max(names.preferred-width + 40px, 320px);
-
-    alignment: start;
-    accessible-role: list;
-    accessible-label: "All builds";
-    accessible-item-count: Live.versions.length;
-
-    // Only tells how wide the longest name is.
-    Rectangle {
-        height: 0px;
-        visible: false;
-
-        names := VerticalLayout {
-            width: self.preferred-width;
-
-            for version in Live.versions: Words {
-                text: version.name;
-                accessible-role: none;
-            }
-        }
-    }
-
-    HorizontalLayout {
-        height: 24px;
-
-        Label {
-            horizontal-stretch: 0;
-            min-width: 0px;
-            preferred-width: root.name;
-            text: "Version";
-            accessible-role: none;
-        }
-
-        for i in Live.most: Label {
-            width: Sizes.cell;
-            text: "Build " + (i + 1);
-            accessible-role: none;
-        }
-
-        Rectangle { horizontal-stretch: 1; }
-    }
-
-    for version[i] in Live.versions: HorizontalLayout {
-        accessible-role: list-item;
-        accessible-item-index: i;
-        accessible-label: version.name + ". " + version.said;
-        height: Sizes.row;
-
-        Rectangle {
-            horizontal-stretch: 0;
-            min-width: 0px;
-            preferred-width: root.name;
-
-            Words {
-                x: 0px;
-                width: parent.width - 16px;
-                height: 100%;
-                text: version.name;
-                overflow: elide;
-                accessible-role: none;
-            }
-        }
-
-        for cell in version.builds: Cell { it: cell; }
-
-        Rectangle {
-            horizontal-stretch: 1;
-            // A version with fewer builds than another keeps its columns.
-            min-width: (Live.most - version.builds.length) * Sizes.cell;
-        }
-    }
-}
-
-// In place of what would tell who made a result, while the benchmark runs: what each agent does now, and how far it all
-// is. It shows no picture, no words of an agent and no number of a result.
+// In place of what would tell who made a result, while the benchmark runs: the latest render of each agent at work, what
+// it does now, and how far it all is. It names no version, run or file and tells no number of a result.
 export component LiveScreen inherits PageScreen {
-    // Many columns need the whole width.
-    property <bool> stacked: Tokens.narrow || (Live.most > 3 && Tokens.window-width < 1600px);
-
     entered => { head.focus-back(); }
 
     // The page has nothing to choose, so the keys scroll it.
@@ -393,49 +292,13 @@ export component LiveScreen inherits PageScreen {
             body := PageBody {
                 content-y <=> Live.at;
 
-                if Live.builds.length > 0: builds := Rectangle {
-                    property <int> columns: Tokens.narrow || Live.builds.length < 2 ? 1
-                        : Live.builds.length > 2 || Tokens.window-width >= 1600px ? 2 : 1;
-                    property <length> step: Sizes.build + Tokens.gap-card;
-                    property <length> wide: (self.width - (self.columns - 1) * Tokens.gap-card) / self.columns;
+                if Live.agents.length > 0: Agents { }
 
-                    accessible-role: list;
-                    accessible-label: "At work now";
-                    accessible-item-count: Live.builds.length;
-                    height: ceil(Live.builds.length / self.columns) * self.step - Tokens.gap-card;
+                if Live.agents.length == 0 && Live.pause != "": Pause { }
 
-                    for build[i] in Live.builds: Build {
-                        x: mod(i, builds.columns) * (builds.wide + Tokens.gap-card);
-                        y: floor(i / builds.columns) * builds.step;
-                        width: builds.wide;
-                        it: build;
-                        index: i;
-                    }
-                }
+                Rectangle { height: Sizes.gap; }
 
-                if Live.builds.length == 0 && Live.pause != "": Pause { }
-
-                Rectangle { height: 28px; }
-
-                if !root.stacked: HorizontalLayout {
-                    padding-left: Sizes.pad;
-                    padding-right: Sizes.pad;
-                    spacing: 64px;
-
-                    Whole { width: 270px; }
-
-                    Table { horizontal-stretch: 1; }
-                }
-
-                if root.stacked: VerticalLayout {
-                    padding-left: Sizes.pad;
-                    padding-right: Sizes.pad;
-                    spacing: 28px;
-
-                    Whole { }
-
-                    Table { }
-                }
+                Whole { }
             }
         }
     }

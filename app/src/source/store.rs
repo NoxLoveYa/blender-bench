@@ -9,21 +9,24 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use bench::{
-    Activity, Case, Experiment, Follower, Judgement, NewExperiment, Result, Reviewer, Run,
+    Activity, Case, Experiment, Follower, Judgement, NewExperiment, Renders, Result, Reviewer, Run,
     SkillCommit, State, Store, Version,
 };
-use image::{ImageReader, RgbaImage};
+use image::{ImageFormat, ImageReader, RgbaImage};
 
 use super::Source;
 
 /// How many commits the picker of a version offers.
 const COMMITS: usize = 40;
 
+/// A folder and a start: a run that is built again is another one.
+type Build = (PathBuf, Option<u64>);
+
 pub struct Disk {
     /// Why there is none, else.
     store: Result<Store>,
-    /// Of the builds at work that were asked for last, by folder and start: one that is built again is another one.
-    followers: Mutex<HashMap<(PathBuf, Option<u64>), Follower>>,
+    /// Of the builds at work that were asked for last.
+    followers: Mutex<HashMap<Build, (Follower, Renders)>>,
 }
 
 impl Disk {
@@ -179,16 +182,30 @@ impl Source for Disk {
         let at_work = runs.filter(|r| r.outcome.state == State::Building);
         let look = |run: &Run| {
             let key = (run.dir.clone(), run.outcome.started);
-            let mut follower = before.remove(&key).unwrap_or_else(|| {
+            let (mut follower, renders) = before.remove(&key).unwrap_or_else(|| {
                 let mut versions = experiment.versions.iter();
                 let version = versions.find(|v| v.id == run.version);
-                Follower::new(run, version.map_or("", |v| &v.model))
+                let follower = Follower::new(run, version.map_or("", |v| &v.model));
+                (follower, Renders::new(run))
             });
             let activity = follower.look();
-            followers.insert(key, follower);
+            followers.insert(key, (follower, renders));
             (run.id.clone(), activity)
         };
         at_work.map(look).collect()
+    }
+
+    fn render(&self, run: &Run, anew: bool, _side: u32) -> Option<RgbaImage> {
+        let bytes = {
+            let mut followers = self.followers.lock().unwrap_or_else(|e| e.into_inner());
+            let (_, renders) = followers.get_mut(&(run.dir.clone(), run.outcome.started))?;
+            if anew {
+                *renders = Renders::new(run);
+            }
+            renders.look()?
+        };
+        let picture = image::load_from_memory_with_format(&bytes, ImageFormat::Png);
+        Some(picture.ok()?.into_rgba8())
     }
 
     fn limit(&self) -> u32 {

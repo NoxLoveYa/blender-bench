@@ -201,63 +201,40 @@ export global Benchmark {
     callback leave-asked();
 }
 
-// What an agent did, by kind.
-export enum StepKind { reading, writing, blender, command, looking }
-
-// A build at work.
-export struct LiveBuild {
+// A place for an agent on the page of a blind benchmark. Nothing in it may tell which run or version it is.
+export struct LiveAgent {
+    // "Agent 2": the number of the place.
     name: string,
-    // "Build 1 of 3"
-    build: string,
+    // Said where it has no render.
+    empty: string,
     // "Running Blender"; "" until it is known.
     now: string,
     // "No sign for 4 min"; "" while it is short.
     silence: string,
+    // "4 min 22 s", "of 10 min"; "" while nobody is in the place.
     time: string,
-    // "of 20 min"
     limit: string,
-    // The latest ones, the oldest first, and how many there are in all.
-    steps: [StepKind],
-    count: int,
-    blender: int,
-    looking: int,
-    writing: int,
-    reading: int,
-    command: int,
-    // The counts in words, for a screen reader.
-    said: string,
+    // Two layers, the second over the first: the latest render is in the second when it is `turned`, and the one before
+    // in the other, so that one fades into the other.
+    first: image,
+    second: image,
+    turned: bool,
 }
 
-// One build of a version, in the table of all.
-export struct LiveCell {
-    icon: string,
-    text: string,
-    works: bool,
-    // It waits or counts for nothing.
-    rests: bool,
-}
-
-export struct LiveVersion {
-    name: string,
-    builds: [LiveCell],
-    said: string,
-}
-
-// A blind benchmark while it runs. It names versions, but tells nothing of a result.
+// A blind benchmark while it runs. It names no version.
 export global Live {
-    in property <[LiveBuild]> builds;
-    in property <[LiveVersion]> versions;
-    // The most builds a version has.
-    in property <int> most;
-    // What goes on while no build is at work.
+    in property <[LiveAgent]> agents;
+    // What goes on while no agent is at work.
     in property <string> pause;
     in property <string> pause-text;
     in property <float> share;
-    // "7 of 18 builds finished", "2 building"
+    // "7 of 18 builds finished", "2 building, 9 waiting, 1 failed"
     in property <string> finished;
-    in property <string> building;
+    in property <string> left;
     in property <string> note;
     in-out property <length> at;
+    // The place of a render, in pixels of the screen. All are of one size.
+    callback sized(int, int);
 }
 
 export struct RunItem {

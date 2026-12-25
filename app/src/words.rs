@@ -187,7 +187,7 @@ const FREE_PLACE: &str = "Waits for a free place";
 /// The reason of a run that lets another one of its version fill the prompt cache first.
 const SAME_VERSION: &str = "Waits for the first answer of another build of its version";
 
-fn waits_for_place(outcome: &Outcome) -> bool {
+pub fn waits_for_place(outcome: &Outcome) -> bool {
     outcome.state == State::Waiting && outcome.reason.trim_end_matches('.') == FREE_PLACE
 }
 
@@ -489,7 +489,7 @@ pub fn place(number: usize) -> String {
 /// What the choice of a new benchmark means.
 pub fn when_to_rank(first: bool) -> &'static str {
     if first {
-        "It waits for you: which version made which result, its time and its cost stay hidden until you have ranked them."
+        "It waits for you: you can watch the builds, but which version made which result stays hidden until you have ranked them."
     } else {
         "It finishes without you. Rank the results and write notes whenever you like."
     }
@@ -638,8 +638,17 @@ pub fn agreement(is_same: bool, best: &[&str], reviewer: &str) -> String {
 
 // ---- What the agents do now ----
 
-/// The page of a blind one names versions and kinds of step, so it must not lead to a result.
-pub const RANK_LATER: &str = "Once every build is finished you rank the results here, without knowing which version made which.";
+/// Under the agents of a blind one.
+pub const RANK_LATER: &str = "Once every build is finished you rank the results here. Which version each agent belongs to stays hidden until you have ranked them.";
+/// Where a render of an agent will be.
+pub const NO_RENDER: &str = "No render yet";
+/// Where an agent will be.
+pub const NEXT_BUILD: &str = "The next build starts here";
+
+/// Its number is that of its place on the page: it stands for no run and no version.
+pub fn agent(place: usize) -> String {
+    format!("Agent {place}")
+}
 
 /// Shorter ones are common and say nothing.
 const LONG_SILENCE: u64 = 120;
@@ -656,6 +665,14 @@ pub fn step(step: Step) -> &'static str {
     }
 }
 
+/// On the page of a blind one: how often a model reads, writes or runs commands could tell which one it is.
+pub fn blind_step(step: Step) -> &'static str {
+    match step {
+        Step::Reading | Step::Writing | Step::Command => "Working on files",
+        Step::Starting | Step::Thinking | Step::Blender | Step::Looking => self::step(step),
+    }
+}
+
 /// "No sign for 4 min"; "" while it is short.
 pub fn silence(heard: Option<u64>, now: u64) -> String {
     let silent = heard.map_or(0, |heard| now.saturating_sub(heard));
@@ -663,32 +680,6 @@ pub fn silence(heard: Option<u64>, now: u64) -> String {
         return String::new();
     }
     format!("No sign for {}", minutes((silent / 60) as u32))
-}
-
-/// "Build 1 of 3"
-pub fn build_of(number: u32, all: usize) -> String {
-    format!("Build {number} of {all}")
-}
-
-/// What an agent did so far, for a screen reader.
-pub fn did(steps: &[Step]) -> String {
-    let kinds = [
-        (Step::Blender, "Blender run", "Blender runs"),
-        (Step::Looking, "picture looked at", "pictures looked at"),
-        (Step::Writing, "file written", "files written"),
-        (Step::Reading, "time reading", "times reading"),
-        (Step::Command, "other command", "other commands"),
-    ];
-    let of = |step| steps.iter().filter(|s| **s == step).count() as u32;
-    let kinds = kinds.map(|(step, one, more)| (of(step), one, more));
-    let kinds = kinds.iter().filter(|(n, ..)| *n > 0);
-    let kinds: Vec<_> = kinds.map(|(n, one, more)| count(*n, one, more)).collect();
-    let all = count(steps.len() as u32, "step", "steps");
-    if kinds.is_empty() {
-        "No step yet.".into()
-    } else {
-        format!("{all}: {}.", kinds.join(", "))
-    }
 }
 
 /// "7 of 18 builds finished": one that still waits for its pictures is not.
@@ -700,24 +691,26 @@ pub fn finished(counts: Counts) -> String {
     )
 }
 
-/// The state of a build in a narrow column.
-pub fn short_state(outcome: &Outcome) -> &'static str {
-    match outcome.state {
-        _ if reviews::is_lost(outcome) => "Cut off",
-        State::Waiting => "Waiting",
-        State::Building => "Building",
-        State::Built => "Built",
-        State::Photographing => "Pictures",
-        State::Done => "Done",
-        State::Failed => "Failed",
-        State::LeftOut => "Left out",
-    }
-}
-
-/// "Build 1 done, build 2 building"
-pub fn builds_said<'a>(runs: impl Iterator<Item = &'a Run>) -> String {
-    let runs = runs.map(|r| format!("build {} {}", r.number, small(short_state(&r.outcome))));
-    capital(&runs.collect::<Vec<_>>().join(", "))
+/// Of the builds of a blind one, beside how many are finished: "2 building, 9 waiting, 1 failed".
+pub fn left(experiment: &Experiment) -> String {
+    let count = |is: fn(&Outcome) -> bool| {
+        let outcomes = experiment.runs.iter().map(|r| &r.outcome);
+        outcomes.filter(|o| is(o)).count()
+    };
+    let parts = [
+        (count(|o| o.state == State::Building), "building"),
+        (
+            count(|o| matches!(o.state, State::Built | State::Photographing)),
+            "getting pictures",
+        ),
+        (count(|o| o.state == State::Waiting && !o.lost), "waiting"),
+        (count(reviews::is_lost), "cut off"),
+        (count(|o| o.state == State::Failed), "failed"),
+        (count(|o| o.state == State::LeftOut), "left out"),
+    ];
+    let parts = parts.iter().filter(|(count, _)| *count > 0);
+    let parts: Vec<_> = parts.map(|(count, how)| format!("{count} {how}")).collect();
+    parts.join(", ")
 }
 
 /// What goes on while the benchmark runs and no build is at work, a title and a text.

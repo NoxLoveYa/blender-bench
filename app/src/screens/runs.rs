@@ -27,6 +27,13 @@ pub struct State {
     details_size: Cell<(u32, u32)>,
 }
 
+impl State {
+    /// Of the picture on a row, in pixels of the screen.
+    pub fn picture_size(&self) -> (u32, u32) {
+        self.size.get()
+    }
+}
+
 pub fn connect(app: &App) {
     let window = app.window();
     let runs = window.global::<Runs>();
@@ -247,9 +254,12 @@ fn row(app: &App, icons: &Icons, experiment: &Experiment, run: &Run, running: bo
         _ if has_ended => words::duration(outcome.seconds),
         _ => String::new(),
     };
-    let shown = want(app, experiment, run)
-        .and_then(|w| app.picture(&w))
-        .unwrap_or_default();
+    let shown = if at_work && running {
+        live::render(app, run)
+    } else {
+        want(app, experiment, run).and_then(|w| app.picture(&w))
+    };
+    let shown = shown.unwrap_or_default();
     let line = words::run_line(experiment, run, running);
     let doing = live::doing(app, run).filter(|_| at_work && running);
     RunItem {

@@ -1,10 +1,8 @@
 //! Invented work of the agents: the same run did the same after the same time, so it goes on as the clock does.
 
-use bench::{
-    Activity, Case, Experiment, Outcome, ReviewState, Reviewer, Skills, State, Step, Version,
-};
+use bench::{Activity, Case, Experiment, ReviewState, Reviewer, State, Step, Version};
 
-use super::{building, done, ended, experiment, reviews, version, waiting};
+use super::{building, done, ended, experiment, left_out, reviews, waiting};
 
 /// What this run did in the `worked` seconds since it began.
 pub fn of(run: &str, started: u64, worked: u64) -> Activity {
@@ -65,10 +63,6 @@ pub fn stages(now: u64, case: &Case, versions: &[Version]) -> Vec<Experiment> {
     let all: Vec<&Version> = versions.iter().collect();
     let built = || ended(State::Built, "", 700.0, 1.2);
     let failed = || ended(State::Failed, "It ran out of time.", 1800.0, 2.0);
-    let left_out = || Outcome {
-        state: State::LeftOut,
-        ..Outcome::default()
-    };
 
     let usual = experiment(
         "usual",
@@ -86,42 +80,37 @@ pub fn stages(now: u64, case: &Case, versions: &[Version]) -> Vec<Experiment> {
         ],
     );
 
-    let long = |i: usize, title: &str| {
-        let model = &versions[i % versions.len()].model;
-        version(&format!("long-{i}"), title, model, "high", Skills::None)
-    };
-    let titles = [
-        "Opus 5.6 at very high effort with the skills and the agent of last week",
-        "Opus 5.6 at high effort with the skills as they are on this PC now",
-        "Sonnet 5.6 at very high effort with the shorter rules for UV unwrapping",
-        "Sonnet 5.6 at medium effort, no skills at all",
-        "Haiku 5.5 at the highest effort with every skill, also those for animation",
-        "GPT-6.3 Astra at very high effort with the skills and the agent of last week",
-        "GPT-6.3 Astra at high effort without the skills, only the plain brief",
-        "GPT-6.1 Terra at very high effort with the skills as they were in November",
-    ];
-    let long: Vec<_> = (titles.iter().enumerate())
-        .map(|(i, title)| long(i, title))
-        .collect();
-    let first = [
-        done(872.0, 1.94, 3264),
-        failed(),
-        done(604.0, 0.71, 2048),
-        left_out(),
-    ];
-    let outcomes = (0..long.len()).map(|i| {
-        let begun = now - 90 - 173 * i as u64;
-        let rest = [waiting(""), waiting(""), waiting("")];
-        let begin = [first[i % first.len()].clone(), building(begun)];
-        begin.into_iter().chain(rest).collect()
-    });
+    // One is new, and one says nothing for a while.
+    let mut four = experiment(
+        "four",
+        "Does more effort help?",
+        now - 5200,
+        case,
+        &all[..4],
+        vec![
+            vec![done(872.0, 1.94, 3264), building(now - 1130), waiting("")],
+            vec![failed(), building(now - 21), waiting("")],
+            vec![building(now - 262), waiting(""), waiting("")],
+            vec![building(now - 704), waiting(""), waiting("")],
+        ],
+    );
+    four.parallel = 4;
+
+    let begun = |i: u64| building(now - 90 - 173 * i);
     let mut many = experiment(
         "many",
-        "Eight versions of the wooden crate with very long names",
+        "Six versions of the wooden crate",
         now - 5000,
         case,
-        &long.iter().collect::<Vec<_>>(),
-        outcomes.collect(),
+        &all,
+        vec![
+            vec![done(872.0, 1.94, 3264), begun(0), waiting("")],
+            vec![failed(), begun(1), waiting("")],
+            vec![done(604.0, 0.71, 2048), begun(2), waiting("")],
+            vec![left_out(), begun(3), waiting("")],
+            vec![begun(4), begun(5), waiting("")],
+            vec![begun(6), begun(7), waiting("")],
+        ],
     );
     many.parallel = 8;
 
@@ -139,13 +128,13 @@ pub fn stages(now: u64, case: &Case, versions: &[Version]) -> Vec<Experiment> {
     );
     let mut hours = case.clone();
     hours.minutes = 240;
-    let hundreds = experiment(
-        "hundreds",
+    let one = experiment(
+        "one",
         "Four hours for one crate",
         now - 11_400,
         &hours,
         &all[..2],
-        vec![vec![building(now - 11_300)], vec![building(now - 7000)]],
+        vec![vec![building(now - 11_300)], vec![done(9300.0, 8.2, 5120)]],
     );
     let pictures = experiment(
         "pictures",
@@ -176,7 +165,7 @@ pub fn stages(now: u64, case: &Case, versions: &[Version]) -> Vec<Experiment> {
     review.started = Some(now - 130);
     reviewed.reviews.push(review);
 
-    let mut stages = vec![usual, many, first_seconds, hundreds, pictures, reviewed];
+    let mut stages = vec![one, usual, four, many, first_seconds, pictures, reviewed];
     for experiment in &mut stages {
         experiment.human_first = true;
     }
