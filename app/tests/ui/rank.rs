@@ -41,7 +41,7 @@ fn told(opened: &Opened) -> String {
             })*
         };
     }
-    texts!(Benchmark: get_sub get_own get_hidden_title get_hidden_text get_hidden_count get_hidden_now);
+    texts!(Benchmark: get_sub get_own get_hidden_title get_hidden_text get_hidden_count);
     texts!(Details: get_title get_text get_outside get_own_line);
     texts!(Ranking: get_verdict get_own get_now);
     texts!(Rank: get_sub get_next get_tie get_reference_line get_their_order get_overall);

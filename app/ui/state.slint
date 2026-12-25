@@ -191,15 +191,73 @@ export global Benchmark {
     in property <string> hidden-title;
     in property <string> hidden-text;
     in property <float> hidden-share;
-    // "7 of 9 done", "2 building"
+    // "7 of 9 done"
     in property <string> hidden-count;
-    in property <string> hidden-now;
     // The way to the user's own ranking, once nothing is hidden: "Rank yourself".
     in property <string> own;
     callback stopped();
     callback continued();
     callback again-asked();
     callback leave-asked();
+}
+
+// What an agent did, by kind.
+export enum StepKind { reading, writing, blender, command, looking }
+
+// A build at work.
+export struct LiveBuild {
+    name: string,
+    // "Build 1 of 3"
+    build: string,
+    // "Running Blender"; "" until it is known.
+    now: string,
+    // "No sign for 4 min"; "" while it is short.
+    silence: string,
+    time: string,
+    // "of 20 min"
+    limit: string,
+    // The latest ones, the oldest first, and how many there are in all.
+    steps: [StepKind],
+    count: int,
+    blender: int,
+    looking: int,
+    writing: int,
+    reading: int,
+    command: int,
+    // The counts in words, for a screen reader.
+    said: string,
+}
+
+// One build of a version, in the table of all.
+export struct LiveCell {
+    icon: string,
+    text: string,
+    works: bool,
+    // It waits or counts for nothing.
+    rests: bool,
+}
+
+export struct LiveVersion {
+    name: string,
+    builds: [LiveCell],
+    said: string,
+}
+
+// A blind benchmark while it runs. It names versions, but tells nothing of a result.
+export global Live {
+    in property <[LiveBuild]> builds;
+    in property <[LiveVersion]> versions;
+    // The most builds a version has.
+    in property <int> most;
+    // What goes on while no build is at work.
+    in property <string> pause;
+    in property <string> pause-text;
+    in property <float> share;
+    // "7 of 18 builds finished", "2 building"
+    in property <string> finished;
+    in property <string> building;
+    in property <string> note;
+    in-out property <length> at;
 }
 
 export struct RunItem {

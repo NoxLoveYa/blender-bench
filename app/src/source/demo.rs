@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use bench::figures::Counts;
 use bench::{
-    Case, Checks, Experiment, Judgement, MOST_SESSIONS, NewExperiment, Outcome, Result, Review,
-    ReviewState, Reviewer, Run, SkillCommit, Skills, State, Version, View,
+    Activity, Case, Checks, Experiment, Judgement, MOST_SESSIONS, NewExperiment, Outcome, Result,
+    Review, ReviewState, Reviewer, Run, SkillCommit, Skills, State, Version, View,
 };
 use image::RgbaImage;
 
@@ -17,6 +17,7 @@ use crate::art::{self, Look, Thing};
 
 mod judgements;
 mod reviews;
+mod work;
 
 /// The grey behind the real pictures, and the paper of a reference.
 const GREY: [f32; 3] = [0.486; 3];
@@ -39,6 +40,8 @@ struct Data {
     stopped: HashMap<String, SystemTime>,
     changes: u64,
     now: u64,
+    /// The work of the agents goes on from here.
+    opened: Instant,
 }
 
 fn view(name: &str, yaw: f32, pitch: f32, has_reference: bool) -> View {
@@ -622,6 +625,7 @@ impl Demo {
                 stopped: HashMap::new(),
                 changes: 0,
                 now,
+                opened: Instant::now(),
             }),
         }
     }
@@ -632,6 +636,18 @@ impl Demo {
         demo.state().experiments.clear();
         demo.state().damaged.clear();
         demo.state().running.clear();
+        demo
+    }
+
+    /// Only blind ones that run, in every stage: "usual", "many", "first", "hundreds", "pictures" and "review".
+    pub fn blind_at_work(now: u64) -> Self {
+        let demo = Self::new(now);
+        let mut state = demo.state();
+        let stages = work::stages(now, &state.cases[0], &state.versions);
+        state.running = stages.iter().map(|e| e.id.clone()).collect();
+        state.experiments = stages;
+        state.damaged.clear();
+        drop(state);
         demo
     }
 
@@ -987,6 +1003,19 @@ impl Source for Demo {
 
     fn is_running(&self, id: &str) -> bool {
         self.state().running.iter().any(|r| r == id)
+    }
+
+    fn activity(&self, experiment: &Experiment) -> HashMap<String, Activity> {
+        let state = self.state();
+        let now = state.now + state.opened.elapsed().as_secs();
+        let runs = experiment.runs.iter();
+        let at_work = runs.filter(|r| r.outcome.state == State::Building);
+        let look = |run: &Run| {
+            let started = run.outcome.started.unwrap_or(now);
+            let activity = work::of(&run.id, started, now.saturating_sub(started));
+            (run.id.clone(), activity)
+        };
+        at_work.map(look).collect()
     }
 
     fn picture(&self, path: &Path, side: u32) -> Result<RgbaImage> {

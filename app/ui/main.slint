@@ -1,6 +1,6 @@
 import { AppWindow, Bar, CardMenu, Dialog, Frame, Icons, Shell, Tokens } from "@nuk/nuk.slint";
 import {
-    Answer, Benchmark, Compare, Details, Glyphs, Home, Nav, New, NewReview, NewVersion, Preferences, Question, Rank, RankView, Ranking,
+    Answer, Benchmark, Compare, Details, Glyphs, Home, Live, Nav, New, NewReview, NewVersion, Preferences, Question, Rank, RankView, Ranking,
     RowMenu, Runs, Screen
 } from "state.slint";
 import { HomeScreen } from "home.slint";
@@ -11,12 +11,13 @@ import { RunsScreen } from "benchmark/runs.slint";
 import { RankingScreen } from "benchmark/ranking.slint";
 import { RankScreen } from "benchmark/rank.slint";
 import { HiddenScreen } from "benchmark/hidden.slint";
+import { LiveScreen } from "benchmark/live.slint";
 import { ReviewDialog } from "reviewer.slint";
 import { DetailsDialog } from "details.slint";
 import { SettingsScreen } from "settings.slint";
 
 export {
-    Benchmark, CardMenu, Compare, Details, Frame, Glyphs, Home, Icons, Nav, New, NewReview, NewVersion, Preferences, Question, Rank, RankView, Ranking,
+    Benchmark, CardMenu, Compare, Details, Frame, Glyphs, Home, Icons, Live, Nav, New, NewReview, NewVersion, Preferences, Question, Rank, RankView, Ranking,
     RowMenu, Runs, Screen, Shell, Tokens
 }
 
@@ -77,7 +78,9 @@ export component MainWindow inherits AppWindow {
 
         if Nav.screen == Screen.rank && !root.hidden: RankScreen { }
 
-        if root.hidden: HiddenScreen { }
+        if root.hidden && !Benchmark.running: HiddenScreen { }
+
+        if root.hidden && Benchmark.running: LiveScreen { }
 
         if Nav.screen == Screen.settings: SettingsScreen { }
     }
