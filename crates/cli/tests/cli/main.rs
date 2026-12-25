@@ -1463,6 +1463,11 @@ fn the_owner_ranks_blind_and_agents_read_it_after() {
     let shown = bench.ok(&["show", &id]);
     assert_eq!(shown["reviews"][0]["scores"], serde_json::json!([]));
     assert!(shown["note"].is_string(), "{shown}");
+    // Listed as ever, not in the mixed order they were built in.
+    assert_eq!(
+        (&shown["runs"][0]["id"], &shown["runs"][1]["id"]),
+        (&"a-1".into(), &"b-1".into())
+    );
     for command in ["ranking", "notes"] {
         let (code, said) = bench.run(&[command, &id]);
         assert_eq!(code, 1, "{said}");

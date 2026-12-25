@@ -151,6 +151,14 @@ other field. `agent.rs` is the one `match` between them. `providers::MODELS` is 
 - The model must write `out/model.blend` and `out/model.glb`: front towards -Y, standing on z = 0, textures packed.
 - Nobody answers: a question from the model ends the build.
 
+`Renders` (`renders.rs`) gives the latest render that a build at work made for itself, for a live look that tells
+nothing of whose it is. It reads the work folder that `work.txt` names, without `refs/`, `.claude/` and `.agents/`,
+4 folders deep, 5000 entries, no link followed. A render is a `.png` of at most 32 MB with a `tEXt` chunk `RenderTime`
+before its picture data, as Blender writes; textures and contact sheets have none. It does not disturb the build: a
+file is opened to read, shared for all, and only for a moment (its head once per change, all of it once it has not
+changed for a second; one without its end waits). A folder cannot be renamed while something in it is open, so at the
+end of a build `move_dir` may copy instead, and removes with patience.
+
 ## Claude Code
 
 `claude -p` (`claude.rs`).
@@ -376,6 +384,9 @@ only reads (`notes`).
   pictures come early, until the owner ranked or skipped; both need all pictures. The window and `bbench` then hide who
   is who, and the review's scores. No process waits for the owner: it is only this state. When every build failed,
   nothing is hidden.
+- With `human_first` the order of the versions is drawn anew for each round (`freeze::run_order`), so that the first
+  builds seen are not those of the first versions. A round still has every version once and is begun before the next.
+  `Experiment.runs` is in that order; `bbench` lists runs round by round with the versions in their own order.
 - The screen is `app/src/screens/rank.rs` (`--screen rank`). While names are hidden, every screen that would tell
   them reads `Data::revealed`, which is empty then, and `HiddenScreen` stands in its place.
 - Notes save themselves 0.8 s after the last key and when the screen is left (`rank/keep.rs`). When another window
