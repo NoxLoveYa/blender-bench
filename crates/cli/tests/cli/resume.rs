@@ -44,6 +44,10 @@ pub const TESTS: &[(&str, fn())] = &[
         an_unreadable_record_leaves_the_run_waiting,
     ),
     (
+        "no_session_goes_through_a_link_to_the_work",
+        no_session_goes_through_a_link_to_the_work,
+    ),
+    (
         "a_cut_run_is_built_anew_when_asked",
         a_cut_run_is_built_anew_when_asked,
     ),
@@ -621,6 +625,54 @@ fn an_unreadable_record_leaves_the_run_waiting() {
     bench.ok(&["continue", &id]);
     finishes(&bench, &id);
     assert_eq!(runs(&bench, &id)[0]["resumed"], 1);
+}
+
+/// A junction in the place of the work root or of a folder below it: nothing is gone on with, removed or started
+/// through it, and the session stays as it is.
+fn no_session_goes_through_a_link_to_the_work() {
+    let bench = Bench::new("linked-work");
+    bench.hold();
+    let id = bench.start("a", "1");
+    building(&bench, 1);
+    bench.ok(&["stop", &id]);
+    bench.release();
+    let dir = bench.root.join("experiments").join(&id).join("runs/a-1");
+    let work = bench.root.join("state/work");
+    let folder = work.join(fs::read_to_string(dir.join("work.txt")).unwrap());
+    let moved = bench.root.join("moved");
+    for link in [&work, folder.parent().unwrap(), &folder] {
+        fs::rename(link, &moved).unwrap();
+        removal::junction(link, &moved);
+        bench.ok(&["continue", &id]);
+        waits(&bench, &id);
+        let run = &runs(&bench, &id)[0];
+        assert_eq!(run["lost"], false, "{run}");
+        let reason = run["reason"].as_str().unwrap();
+        assert!(reason.contains("is a link"), "{reason}");
+        let (code, said) = bench.run(&["again", &id, "--run", "a-1"]);
+        assert_eq!(code, 1, "{said}");
+        assert!(
+            said["error"].as_str().unwrap().contains("is a link"),
+            "{said}"
+        );
+        assert_eq!(calls(&bench, "-p").len(), 1);
+        fs::remove_dir(link).unwrap();
+        fs::rename(&moved, link).unwrap();
+    }
+    bench.ok(&["continue", &id]);
+    finishes(&bench, &id);
+    assert_eq!(runs(&bench, &id)[0]["resumed"], 1);
+
+    // Nor is a new session started through one.
+    fs::rename(&work, &moved).unwrap();
+    removal::junction(&work, &moved);
+    let new = bench.start("a", "1");
+    waits(&bench, &new);
+    let run = &runs(&bench, &new)[0];
+    let reason = run["reason"].as_str().unwrap();
+    assert!(reason.contains("is a link"), "{reason}");
+    assert_eq!(calls(&bench, "-p").len(), 2);
+    fs::remove_dir(&work).unwrap();
 }
 
 fn a_cut_run_is_built_anew_when_asked() {

@@ -208,10 +208,15 @@ fn config_dir() -> PathBuf {
     env::var_os("CLAUDE_CONFIG_DIR").map_or_else(|| home().join(".claude"), PathBuf::from)
 }
 
+/// The folder of the project folders.
+pub fn projects() -> PathBuf {
+    config_dir().join("projects")
+}
+
 /// The transcripts of the session, `projects/<project>/<id>.jsonl`.
 pub fn records(id: &str) -> Result<Vec<PathBuf>> {
     let transcript = format!("{id}.jsonl");
-    find_named(&config_dir().join("projects"), 1, &|name, is_dir| {
+    find_named(&projects(), 1, &|name, is_dir| {
         !is_dir && name == transcript
     })
 }
@@ -237,7 +242,7 @@ pub fn project_of(folder: &str) -> Option<PathBuf> {
             _ => '-',
         })
         .collect();
-    (name.len() <= 200).then(|| config_dir().join("projects").join(name))
+    (name.len() <= 200).then(|| projects().join(name))
 }
 
 /// What goes of these transcripts of the session `id`: in the project folder of each what else has its name and the

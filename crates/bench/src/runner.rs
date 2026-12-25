@@ -7,7 +7,7 @@ mod review;
 pub(crate) mod session;
 mod stagger;
 
-pub use build::{check_removable, named, noted_work, read_note, remove_work, work_root};
+pub use build::{check_links, named, noted_work, read_note, work_root};
 pub use review::may_have_answer;
 
 use std::collections::VecDeque;
@@ -142,7 +142,7 @@ impl Work {
 
     fn saved(&self, written: Result<()>) -> Result<()> {
         if let Err(e) = &written {
-            eprintln!("{e}");
+            aside!("{e}");
             self.unwritable.store(true, Ordering::SeqCst);
         }
         (self.changed)();
@@ -353,13 +353,17 @@ fn forget_session(experiment: &mut Experiment, run: &str) -> Result<()> {
     let at = with_session(experiment, run)?;
     let run = &mut experiment.runs[at];
     let model = recover::model(&experiment.versions, run);
+    // Not given up while its work folder cannot be removed with it.
+    if let Some(folder) = read_note(&run.dir)? {
+        check_links(&folder)?;
+    }
     // Read while the note still names it.
     let transcript = model.and_then(|model| session::transcript(model, &run.dir));
     // This gives the old session up: nothing of it is removed before, and nothing after is an error.
     session::note_nothing_spent(&run.dir)?;
     run.outcome = Outcome::default();
     if let Err(e) = write_json(&run.dir.join("outcome.json"), &run.outcome) {
-        eprintln!("{e}");
+        aside!("{e}");
     }
     build::clear_work(&run.dir);
     if let (Some(model), Some(transcript)) = (model, &transcript) {
@@ -367,7 +371,7 @@ fn forget_session(experiment: &mut Experiment, run: &str) -> Result<()> {
     }
     // What stays, the build removes before it launches anything.
     if let Err(e) = session::clear(&run.dir) {
-        eprintln!("{e}");
+        aside!("{e}");
     }
     Ok(())
 }
@@ -430,13 +434,13 @@ fn run(work: &Work) {
                 .name(THREAD.into())
                 .spawn_scoped(scope, || builder(work));
             if let Err(e) = spawned {
-                eprintln!("no thread: {e}");
+                aside!("no thread: {e}");
             }
         }
     });
     let now = match work.store.experiment(&work.experiment.id) {
         Ok(now) => now,
-        Err(e) => return eprintln!("{e}"),
+        Err(e) => return aside!("{e}"),
     };
     for run in now.runs.iter().filter(|r| r.outcome.state == State::Built) {
         if work.stopped() {

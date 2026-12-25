@@ -129,6 +129,7 @@ fn main() -> ExitCode {
     if bench::is_worker() {
         return ExitCode::SUCCESS;
     }
+    bench::no_asides();
     let argv = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())

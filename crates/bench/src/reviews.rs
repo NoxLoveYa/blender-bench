@@ -238,7 +238,7 @@ pub fn admit(experiment: &Path, id: &str) -> Result<()> {
 fn remove(experiment: &Path, id: &str) {
     let folder = folder(experiment, id);
     if let Err(e) = fs::remove_dir_all(&folder) {
-        eprintln!("{}", at(&folder)(e));
+        aside!("{}", at(&folder)(e));
     }
 }
 
@@ -266,7 +266,7 @@ pub fn withdraw(experiment: &Path, id: &str) -> Result<Option<bool>> {
     if review.reason != ASKED {
         review.reason = ASKED.into();
         if let Err(e) = save(experiment, &review) {
-            eprintln!("{e}");
+            aside!("{e}");
             return Ok(None);
         }
     }

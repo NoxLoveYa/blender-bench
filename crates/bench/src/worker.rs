@@ -95,11 +95,15 @@ fn hold_file(store: &Store, id: &str) -> Result<(File, PathBuf)> {
 /// Held by every start, stop, review request and save of a benchmark, shared among them, so that no removal comes in
 /// between. It waits for a removal that is under way, and so says when the benchmark is gone.
 pub fn hold(store: &Store, id: &str) -> Result<File> {
+    // What a crash in a removal left set aside is put back before anything here looks for it. Its errors are said by
+    // the window and the next removal: on stderr they would garble what an agent reads of this request.
+    let _ = crate::remove::finish_all(store);
     let (file, path) = hold_file(store, id)?;
     file.lock_shared().map_err(at(&path))?;
     if !store.experiment_dir(id).is_dir() {
         return Err(format!("there is no benchmark \"{id}\""));
     }
+    crate::remove::check_undone(store, id).map_err(|e| format!("\"{id}\": {e}"))?;
     Ok(file)
 }
 
@@ -496,7 +500,7 @@ fn answer(note: &Path, text: &str) -> bool {
             Ok(()) => return true,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
             // A virus scanner can hold the file for a moment.
-            Err(e) => eprintln!("{}", at(from)(e)),
+            Err(e) => aside!("{}", at(from)(e)),
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -569,7 +573,7 @@ pub fn run_if_asked() -> bool {
     }
     match Store::open(Path::new(root)) {
         Ok(store) => work(&store, &id, &token, why),
-        Err(e) => eprintln!("{e}"),
+        Err(e) => aside!("{e}"),
     }
     true
 }
@@ -580,7 +584,7 @@ fn work(store: &Store, id: &str, token: &str, why: Start) {
     let log = folder.join(LOG);
     match File::create(&log) {
         Ok(file) => take_stderr(file),
-        Err(e) => eprintln!("{}", at(&log)(e)),
+        Err(e) => aside!("{}", at(&log)(e)),
     }
     let note = folder.join(token);
     let mut parts = token.split('-').skip(1);
@@ -612,7 +616,7 @@ fn work(store: &Store, id: &str, token: &str, why: Start) {
             runner.join();
         }
         Err(e) => {
-            eprintln!("{e}");
+            aside!("{e}");
             // Another one is at work on it: that is what was asked for, but not by who wants to change a run.
             let there = !matches!(why, Start::Again(_))
                 && is_running(store, id)
@@ -626,7 +630,7 @@ fn work(store: &Store, id: &str, token: &str, why: Start) {
 fn keep_alive(path: &Path) {
     match lock(path) {
         Ok(file) => std::mem::forget(file),
-        Err(e) => eprintln!("{}", at(path)(e)),
+        Err(e) => aside!("{}", at(path)(e)),
     }
 }
 

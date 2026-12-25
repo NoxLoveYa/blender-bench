@@ -160,7 +160,7 @@ fn without_skills(folders: &[PathBuf]) -> Result<Option<String>> {
 
 /// Where Codex keeps its sessions, and how far down: `sessions/<year>/<month>/<day>/`. Tests have a folder of their
 /// own.
-fn kept() -> [(PathBuf, u32); 2] {
+pub fn kept() -> [(PathBuf, u32); 2] {
     let home = if testing() {
         state_dir().join("codex")
     } else {
