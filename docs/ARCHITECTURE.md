@@ -17,6 +17,7 @@ experiments/<id>/                          not tracked
   lock                                     held by the runner at work, so there is only one; made with the experiment
   alive, starting, stop, stop.lock, stopped-at, worker.log      the background process: see below
   case/                                    frozen copy of the case; its `minutes` may be the owner's for this benchmark
+  running-blender.md                       frozen copy of the text that tells every build how to run Blender
   versions/<id>/version.json, skills/, agent.md     frozen; no skills or agent.md for `none`
   runs/<version>-<n>/outcome.json, prompt.md, log.jsonl, stderr.log, photograph.log, work.txt,
                      session.txt, resume.md, log.<n>.jsonl and stderr.<n>.log (earlier parts of a resumed build),
@@ -141,8 +142,9 @@ other field. `agent.rs` is the one `match` between them. `providers::MODELS` is 
 - `work.txt`, of a run or a review, holds the two random names only, and nothing but such a folder under `work` is ever
   removed. Junctions and symlinks, as a folder itself or left in it by the model, are never followed.
 - It holds the prompt's references in `refs/` and the frozen skills in `.claude/skills/` or `.agents/skills/`. The
-  prompt comes on stdin: the case's `prompt.md` and a footer that depends on the case only. The agent prompt is
-  `agent.md` without its frontmatter, added to the program's own instructions.
+  prompt comes on stdin: the case's `prompt.md`, a footer that depends on the case only, and `running-blender.md`, the
+  same for all versions (Cycles on the GPU, small checks in EEVEE, how to run a script; nothing on modelling). The
+  agent prompt is `agent.md` without its frontmatter, added to the program's own instructions.
 - The whole shell of the owner's account, and no prompts for permission.
 - Inherited `CLAUDE*`, `CODEX*` and `OPENCODE*` variables are removed, except those of the sign-in (`agent.rs`).
 - The program runs in a Windows job object: all that it starts ends with the build, a stop, or the death of its runner.

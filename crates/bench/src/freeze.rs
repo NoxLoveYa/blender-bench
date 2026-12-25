@@ -14,7 +14,7 @@ use crate::{
     Case, Experiment, MOST_MINUTES, NewExperiment, Outcome, Result, ReviewState, SkillCommit,
     Skills, Store, Version,
 };
-use crate::{process, reviews};
+use crate::{process, prompt, reviews};
 
 const SKILLS_REPO: &str = r"D:\Project\blender-dev-agents";
 
@@ -286,6 +286,7 @@ fn fill(
             extract_frames(&file)?;
         }
     }
+    prompt::freeze(folder)?;
     let repo = skills_repo()?;
     for version in versions {
         let target = folder.join("versions").join(&version.id);
@@ -563,6 +564,16 @@ mod tests {
             fs::read_to_string(experiment.case_dir.join("prompt.md")).unwrap(),
             "A box."
         );
+        // Every build is told how to run Blender; a benchmark from before there was such a text goes on without.
+        let text = || prompt::build(&experiment, Path::new("blender.exe")).unwrap();
+        assert!(text().contains("always on the GPU"));
+        fs::remove_file(
+            root.join("experiments")
+                .join(&id)
+                .join("running-blender.md"),
+        )
+        .unwrap();
+        assert!(!text().contains("always on the GPU"));
         assert_eq!(experiment.title, "Box");
         assert_eq!(experiment.versions, [version]);
         let runs: Vec<_> = experiment

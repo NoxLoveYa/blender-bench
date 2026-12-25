@@ -1,11 +1,12 @@
 //! The text a build gets: the case's prompt, a footer that is the same for all versions, and the agent prompt.
 
 use std::fmt::Write;
+use std::io::ErrorKind;
 use std::path::Path;
 
-use crate::files::entries;
+use crate::files::{at, entries, write_text};
 use crate::freeze::is_video;
-use crate::{Case, Result};
+use crate::{Case, Experiment, Result};
 
 /// `agent.md` without its frontmatter.
 pub fn without_frontmatter(text: &str) -> &str {
@@ -75,10 +76,31 @@ fn references(case: &Case, case_dir: &Path) -> Result<String> {
     ))
 }
 
-/// The whole prompt: it depends on the case only, never on the version.
-pub fn build(case: &Case, case_dir: &Path, blender: &Path) -> Result<String> {
+/// How to run Blender, the same for every build of a benchmark, with skills or without.
+const RUNNING_BLENDER: &str = include_str!("running-blender.md");
+const FROZEN: &str = "running-blender.md";
+
+/// Keeps the text in the experiment, so that all its builds get the same one, also after an update of this program.
+pub fn freeze(experiment: &Path) -> Result<()> {
+    write_text(&experiment.join(FROZEN), RUNNING_BLENDER)
+}
+
+/// What `freeze` kept; empty for a benchmark made before there was such a text.
+fn running_blender(experiment: &Path) -> Result<String> {
+    let file = experiment.join(FROZEN);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => Ok(format!("\n---\n\n{text}")),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(at(&file)(e)),
+    }
+}
+
+/// The whole prompt: it depends on the benchmark only, never on the version.
+pub fn build(experiment: &Experiment, blender: &Path) -> Result<String> {
+    let (case, case_dir) = (&experiment.case, &experiment.case_dir);
+    let folder = case_dir.parent().unwrap_or(case_dir);
     let task = case_dir.join("prompt.md");
-    let task = std::fs::read_to_string(&task).map_err(crate::files::at(&task))?;
+    let task = std::fs::read_to_string(&task).map_err(at(&task))?;
     Ok(format!(
         "{task}\n\n---\n\n{references}\n\n\
          Deliver both, in this folder:\n\
@@ -89,11 +111,12 @@ pub fn build(case: &Case, case_dir: &Path, blender: &Path) -> Result<String> {
          - Use Blender headless only, never with a window. It is at \"{blender}\", also in $BLENDER_EXE.\n\
          - Stay inside this folder: read and write nothing outside it. Running Blender is fine.\n\
          - Nobody will answer you. Where something is open, choose yourself and go on; never stop to ask.\n\
-         - You have {minutes} minutes. The work is cut off at that time and then counts as failed.\n",
+         - You have {minutes} minutes. The work is cut off at that time and then counts as failed.\n{running}",
         task = task.trim_end(),
         references = references(case, case_dir)?.trim_end(),
         blender = blender.display(),
         minutes = case.minutes,
+        running = running_blender(folder)?,
     ))
 }
 

@@ -388,7 +388,7 @@ fn attempt(
             fs::create_dir_all(folder).map_err(at(folder))?;
             note_work(&run.dir, folder)?;
             let agent_prompt = fill(work, version, provider, folder)?;
-            let text = prompt::build(&experiment.case, &experiment.case_dir, &agent::blender())?;
+            let text = prompt::build(experiment, &agent::blender())?;
             (run.dir.join("prompt.md"), text, agent_prompt)
         }
         Some(_) => (
