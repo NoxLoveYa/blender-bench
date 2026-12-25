@@ -149,6 +149,8 @@ component Build inherits Rectangle {
     in property <bool> tells;
     in property <bool> seen: true;
     in property <bool> scrolls;
+    // How high what lies in its lower left corner is, with the gap over it: what the agent does now stands above that.
+    in property <length> below;
     callback tapped();
 
     property <length> edge: root.large ? 12px : 10px;
@@ -186,7 +188,7 @@ component Build inherits Rectangle {
 
     if root.it.time != "": NowPlate {
         x: root.edge;
-        y: root.height - self.height - root.edge;
+        y: root.height - self.height - root.edge - root.below;
         small: !root.large;
         most: root.width - 2 * root.edge;
         it: root.it;
@@ -328,6 +330,8 @@ export component LiveScreen inherits StageScreen {
                 it: Live.agents[root.large];
                 large: true;
                 tells: true;
+                // The angles.
+                below: alone.turns ? 28px + 8px : 0px;
             }
 
             HorizontalLayout {

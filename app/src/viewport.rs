@@ -215,6 +215,8 @@ pub struct State {
     slots: RefCell<Vec<Slot>>,
     /// `None`: no screen with viewports is open.
     arranged: Cell<Option<Arrangement>>,
+    /// The last one was the page of a benchmark at work, also while no viewports show since.
+    was_live: Cell<bool>,
     /// Those that come next: their models are loaded already.
     ahead: RefCell<Vec<Run>>,
     /// By the folder of the run: its model, or that it has none. Not in it: not asked for yet.
@@ -259,6 +261,13 @@ impl State {
     fn look(&self, run: &Path) -> Look {
         let looks = self.looks.borrow();
         looks.get(run).copied().unwrap_or(self.first.get())
+    }
+
+    /// Every camera is back at the start.
+    fn start_over(&self) {
+        self.looks.borrow_mut().clear();
+        self.touched.take();
+        self.common.take();
     }
 
     /// Looks at all that show from this angle of the case. False: it has no such angle.
@@ -615,9 +624,7 @@ pub fn opened(app: &App, experiment: Option<&Experiment>) {
         .map(|v| (v.yaw, v.pitch))
         .find(|(yaw, pitch)| (yaw - CORNER.0).abs() <= 20.0 && (pitch - CORNER.1).abs() <= 15.0);
     state.first.set(Look::at(near.unwrap_or(CORNER)));
-    state.looks.borrow_mut().clear();
-    state.touched.take();
-    state.common.take();
+    state.start_over();
     state.picture.take();
     state.angles.replace(angles);
     state.asked.borrow_mut().clear();
@@ -676,10 +683,17 @@ pub fn is_flat(app: &App) -> bool {
 
 /// Before `show`: how the viewports stand now. In another arrangement each one tells its size anew.
 pub fn arrange(app: &App, arrangement: Arrangement) {
-    if app.viewport().arranged.replace(Some(arrangement)) != Some(arrangement) {
+    let state = app.viewport();
+    if state.arranged.replace(Some(arrangement)) != Some(arrangement) {
+        let is_live = matches!(arrangement, Arrangement::Live { .. });
+        let was_live = state.was_live.replace(is_live);
         // Only the page of a benchmark at work shows copies.
-        if !matches!(arrangement, Arrangement::Live { .. }) {
-            app.viewport().let_go();
+        if !is_live {
+            state.let_go();
+        }
+        // How the user looked at a model at work must not favour or harm it in the ranking: there all start alike.
+        if was_live && !is_live {
+            state.start_over();
         }
         rearranged(app);
     }

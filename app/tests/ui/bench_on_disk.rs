@@ -32,6 +32,8 @@ pub struct Bench {
     pub looked: Mutex<Vec<String>>,
     /// What each `allow_converting` said.
     pub converting: Mutex<Vec<bool>>,
+    /// What a build does now, by its run, in place of what its log tells.
+    pub doing: Mutex<HashMap<String, Activity>>,
     /// Held by a test: a look at the agents hangs.
     pub hangs: Mutex<()>,
     /// The runs whose renders were asked for.
@@ -78,6 +80,7 @@ impl Bench {
             read: Mutex::default(),
             looked: Mutex::default(),
             converting: Mutex::default(),
+            doing: Mutex::default(),
             hangs: Mutex::default(),
             asked: Mutex::default(),
             renders: Mutex::default(),
@@ -295,7 +298,9 @@ impl Source for Bench {
     fn activity(&self, experiment: &Experiment) -> HashMap<String, Activity> {
         self.looked.lock().unwrap().push(experiment.id.clone());
         drop(self.hangs.lock().unwrap_or_else(|e| e.into_inner()));
-        self.disk.activity(experiment)
+        let mut all = self.disk.activity(experiment);
+        all.extend(self.doing.lock().unwrap().clone());
+        all
     }
     fn render(&self, run: &Run, _anew: bool, _side: u32) -> Option<RgbaImage> {
         self.asked.lock().unwrap().push(run.id.clone());

@@ -527,7 +527,8 @@ Its `.slint` side is `Viewport { arranged, slot }` (`app/ui/viewport.slint`), wi
 `ModelGrid` places many, `ModelAngles`, `ModelButton`, `ModelHelp`, `NamePlate` and `MarkPlate` lie on one, and
 `ReferenceLarge` stands beside them. Only one screen has the viewports at a time (`Arrangement`). To use them on another:
 
-1. `viewport::opened` when another benchmark opens there: every camera goes back to the start.
+1. `viewport::opened` when another benchmark opens there: every camera goes back to the start, as it does from the page of
+   one at work to another screen.
 2. Place `Viewport`s with the slots 0, 1, 2… Each tells its own size, with the arrangement it is written for
    (`arranged`): one that is going away or lies hidden may still speak, and is not heard. With `seen: false` it is not
    drawn. In something
@@ -544,11 +545,12 @@ Its `.slint` side is `Viewport { arranged, slot }` (`app/ui/viewport.slint`), wi
    `viewport::key` handles the keys.
 
 - **A camera for each run**, kept by its folder while its benchmark is open, so it stays between tiles and the large
-  view, between results, and when a newer model takes over. Drag, wheel and double click move the camera of that model;
-  the keys that of the one used last (else the first in sight), which the reference and its flat pictures follow. The
-  angle buttons turn all that show, each at its own zoom and place, and Home takes all back to the start. On Compare and
-  in the ranking with several results, `Turn together` gives all the angle of the one used last and turns them as one;
-  zoom and place stay each one's own. It holds while the app runs.
+  view, between results, and when a newer model takes over. From the page of a benchmark at work to the ranking none is
+  kept: there all start in the same whole view (`viewport::arrange`). Drag, wheel and double click move the camera of
+  that model; the keys that of the one used last (else the first in sight), which the reference and its flat pictures
+  follow. The angle buttons turn all that show, each at its own zoom and place, and Home takes all back to the start. On
+  Compare and in the ranking with several results, `Turn together` gives all the angle of the one used last and turns
+  them as one; zoom and place stay each one's own. It holds while the app runs.
 - **What a camera keeps**: angle, zoom (from where the model fills its own viewport, so large and small show the same
   part of it) and where the middle of the model is in the picture. So a turn leaves the middle where it is, wherever a
   drag or a zoom at the pointer put it. Zooming out brings it back to the middle, and it is there again when the model

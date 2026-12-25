@@ -232,6 +232,58 @@ fn a_grade_goes_to_its_letter_and_outlives_the_window() {
     assert_eq!(result(&rank, 5).grade, 9);
 }
 
+/// The ring of a button would look like a grade of the result that shows by then.
+#[test]
+fn a_click_on_a_grade_leaves_no_ring_on_the_next_result() {
+    let (_, opened) = demo();
+    let rank = opened.window.global::<Rank>();
+    opened.app.open("9-crate");
+    opened.settle();
+    // The button of a grade, and the row of them without the pointer.
+    let button = |grade: u8| (644.0 - 238.0 + 22.0 + 48.0 * f32::from(grade - 1), 680.0);
+    let row = || {
+        testing::move_to((640.0, 300.0));
+        opened.settle();
+        let picture = testing::render();
+        let width = picture.width() as usize;
+        picture.as_slice()[652 * width..708 * width].to_vec()
+    };
+    let press = |key: slint::SharedString, then: &str| {
+        testing::press(key.clone());
+        opened.settle();
+        assert_eq!(large(&rank), then, "after {key:?}");
+    };
+    press(Key::RightArrow.into(), "B");
+    press(Key::RightArrow.into(), "C");
+    let without = row();
+    press("a".into(), "A");
+
+    testing::click(button(4));
+    opened.settle();
+    assert_eq!((large(&rank).as_str(), result(&rank, 0).grade), ("B", 4));
+    press(Key::RightArrow.into(), "C");
+    assert!(row() == without, "a ring on C");
+    // Nor is the button pressed.
+    press(" ".into(), "C");
+    assert_eq!(result(&rank, 2).grade, 0);
+    // The keys go on.
+    press("7".into(), "D");
+    assert_eq!(result(&rank, 2).grade, 7);
+
+    // Tab goes to the grades. There the ring shows, and a click takes it away, also one on the same button.
+    let without = row();
+    testing::press(Key::Tab);
+    assert!(row() != without, "no ring after Tab");
+    testing::click(button(1));
+    opened.settle();
+    assert_eq!((large(&rank).as_str(), result(&rank, 3).grade), ("E", 1));
+    press(Key::RightArrow.into(), "F");
+    assert!(row() == without, "a ring on F");
+    testing::press(Key::Tab);
+    press(" ".into(), "B");
+    assert_eq!(result(&rank, 5).grade, 1);
+}
+
 #[test]
 fn it_ends_only_when_every_result_has_a_grade() {
     let (demo, opened) = demo();

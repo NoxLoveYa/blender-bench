@@ -4,8 +4,11 @@ use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bench::{Activity, Step};
 use blender_bench::source::Demo;
-use blender_bench::ui::{Answer, Benchmark, Live, LiveAgent, Question, Screen, Viewports};
+use blender_bench::ui::{
+    Answer, Benchmark, Live, LiveAgent, Question, Rank, RankView, Screen, Viewports,
+};
 use image::{Rgba, RgbaImage};
 use nuk::testing::{self, resize};
 use slint::platform::Key;
@@ -767,6 +770,156 @@ fn the_large_view_and_the_tiles_are_each_drawn_in_their_own_size() {
     yaws.sort_by_key(|yaw| *yaw != start);
     assert_eq!(yaws, [start, turned]);
 }
+
+/// One that was turned or enlarged while it was at work would not be judged as the others are. Within the ranking each
+/// keeps its own camera.
+#[test]
+fn in_the_ranking_all_start_in_the_same_whole_view() {
+    // The page gives way to the ranking when the last build ends, or the user goes there from another screen later.
+    for by_itself in [true, false] {
+        let bench = Bench::new(&format!("at-work-then-rank-{by_itself}"));
+        bench.add_blind("a");
+        for run in ["opus-1", "opus-2"] {
+            bench.write_outcome("a", run, r#"{"state":"building","started":1}"#);
+            bench.so_far.lock().unwrap().insert(run.into(), glb(1));
+        }
+        bench.set_running("a", true);
+        let opened = open_with(bench.clone(), 1280, 800);
+        let stand = Stand::under(&opened);
+        let cameras = || {
+            let views = stand.views.lock().unwrap();
+            let shown = views.iter().filter(|v| v.id < 1000);
+            shown.map(|v| v.camera).collect::<Vec<_>>()
+        };
+        let live = opened.window.global::<Live>();
+        let rank = opened.window.global::<Rank>();
+        opened.app.open_at("a", Screen::Rank);
+        a_second_later(&opened);
+        a_second_later(&opened);
+        testing::press("1");
+        opened.settle();
+        assert_eq!(live.get_large(), 0);
+        let before = cameras();
+        testing::drag((500.0, 400.0), (650.0, 330.0));
+        testing::wheel((400.0, 300.0), 600.0);
+        opened.settle();
+        assert!(before.len() == 1 && cameras() != before);
+
+        if !by_itself {
+            opened.app.go(Screen::Home);
+            opened.settle();
+        }
+        for run in ["opus-1", "opus-2"] {
+            let model = bench.write_model("a", run);
+            fs::write(model, glb(1)).unwrap();
+            bench.write_outcome("a", run, r#"{"state":"done","started":1,"seconds":60}"#);
+        }
+        bench.set_running("a", false);
+        a_second_later(&opened);
+        if !by_itself {
+            opened.app.open_at("a", Screen::Rank);
+        }
+        a_second_later(&opened);
+        assert!(rank.get_loaded() && rank.get_trouble().is_empty());
+        rank.invoke_view_picked(RankView::Overview);
+        opened.settle();
+        let first = cameras();
+        assert_eq!(first.len(), 2);
+        // Where Home takes all of them.
+        testing::press(Key::Home);
+        opened.settle();
+        assert_eq!(first, cameras(), "by itself: {by_itself}");
+
+        testing::drag((300.0, 400.0), (380.0, 400.0));
+        opened.settle();
+        let turned = cameras();
+        assert!(turned != first);
+        for view in [RankView::One, RankView::Overview] {
+            rank.invoke_view_picked(view);
+            opened.settle();
+        }
+        assert_eq!(cameras(), turned);
+    }
+}
+
+/// The angles and the help stay as they are without it, in every size of the window, and it shows above them.
+#[test]
+fn what_an_agent_does_covers_no_button_of_the_large_view() {
+    let bench = Bench::new("at-work-large-status");
+    bench.add_blind("a");
+    let case = bench.root.join("experiments/a/case/case.json");
+    fs::write(case, r#"{"title":"Crate","minutes":170,"views":[]}"#).unwrap();
+    // The longest there is.
+    let building = format!(r#"{{"state":"building","started":{}}}"#, NOW - 10_000);
+    for run in ["opus-1", "opus-2"] {
+        bench.write_outcome("a", run, &building);
+        let activity = Activity {
+            now: Step::Looking,
+            steps: Vec::new(),
+            heard: Some(NOW - 9_500),
+        };
+        bench.doing.lock().unwrap().insert(run.into(), activity);
+    }
+    bench.so_far.lock().unwrap().insert("opus-1".into(), glb(1));
+    bench.set_running("a", true);
+    let opened = open_with(bench.clone(), 1280, 800);
+    let stand = Stand::under(&opened);
+    opened.app.open_at("a", Screen::Compare);
+    a_second_later(&opened);
+    a_second_later(&opened);
+    let open_large = |with_model: bool| {
+        // Only among all of them each one with a model has a slot. Without a large one, Escape would leave the page.
+        if opened.window.global::<Live>().get_large() >= 0 {
+            testing::press(Key::Escape);
+            opened.settle();
+        }
+        let agents = agents(&opened);
+        let at = agents.iter().position(|a| (a.slot >= 0) == with_model);
+        testing::press((at.unwrap() + 1).to_string());
+        opened.settle();
+    };
+    // The rows of the window from `from` to `to` above its lower edge.
+    let rows = |from: u32, to: u32| {
+        let picture = testing::render();
+        let (width, height) = (picture.width() as usize, picture.height() as usize);
+        let all = picture.as_slice();
+        all[(height - from as usize) * width..(height - to as usize) * width].to_vec()
+    };
+    let sizes = [(1280, 800), (900, 600), (1920, 1080), (2560, 1400)];
+    let look = |name: &str| {
+        sizes.map(|(width, height)| {
+            resize(width, height);
+            opened.settle();
+            stand.draw();
+            save(&opened, &format!("live-large-{name}-{width}"));
+            (rows(56, 28), rows(100, 64))
+        })
+    };
+    open_large(false);
+    look("no-model");
+    open_large(true);
+    let agent = agents(&opened).into_iter().find(|a| a.slot >= 0).unwrap();
+    assert_eq!(
+        [&agent.now, &agent.silence, &agent.time, &agent.limit],
+        [
+            "Looking at a picture",
+            "No sign for 2 h 38 min",
+            "2 h 46 min",
+            "of 2 h 50 min"
+        ]
+    );
+    let at_work = look("status");
+    // Its build ends and says nothing any more; the other one goes on.
+    bench.write_model("a", "opus-1");
+    bench.write_outcome("a", "opus-1", &building.replace("building", "built"));
+    a_second_later(&opened);
+    let over = look("over");
+    for ((size, at_work), over) in sizes.iter().zip(&at_work).zip(&over) {
+        assert!(at_work.0 == over.0, "{size:?}: it lies over the buttons");
+        assert!(at_work.1 != over.1, "{size:?}: it does not show");
+    }
+}
+
 fn at_work(id: &str, width: u32, height: u32) -> Opened {
     let opened = open_with(Arc::new(Demo::blind_at_work(NOW)), width, height);
     opened.app.open_at(id, Screen::Runs);
