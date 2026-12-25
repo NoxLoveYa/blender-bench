@@ -9,6 +9,7 @@ To *run* benchmarks, read `docs/AGENT-GUIDE.md` instead. How it works: `docs/ARC
 - `app`: the window.
 - `blender/photograph.py`: checks and renders one result. `cases/`, `versions/`: data, tracked.
 - `tools/build.ps1`: release build into `E:\tools\blender-bench` (or `-To <folder>`), which agents use.
+- `tools/package.ps1`: the zip of a release. Release: version in `Cargo.toml`, `CHANGELOG.md`, tag `v<version>`, zip.
 
 ## Checks
 

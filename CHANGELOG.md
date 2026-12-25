@@ -1,0 +1,20 @@
+# Changelog
+
+## 0.1.0 - 2026-12-25
+
+First release.
+
+- Builds the same Blender model from the same prompt and pictures with several versions (a Claude or GPT model, an
+  effort, a state of the Blender skills), up to 5 times each, and shows the results side by side from every angle.
+- A model of your choice reviews the results blind; the versions are ranked by quality and time.
+- You can rank the results yourself, blind or not, and write notes.
+- `bbench` does the same for AI agents without a window; several windows and benchmarks work side by side.
+- A build that was stopped or cut off goes on in the same session, in the time it had left. When that is not certain,
+  it is built again only if you say so.
+- Builds of one version share the prompt cache, and a review answer that is paid for is never bought twice.
+
+Known limits:
+
+- Going on with a cut session was tried with stand-ins, not yet with the real Claude Code and Codex.
+- The cost of a stopped Claude build is unknown.
+- The programs are not signed, so Windows may warn at the first start.
