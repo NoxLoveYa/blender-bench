@@ -41,6 +41,9 @@ const STOPPED_AT: &str = "stopped-at";
 pub const STOP_LOCK: &str = "stop.lock";
 /// A stop this far ahead of the clock is from before the clock was set back: no start gives way to it.
 const AHEAD: Duration = Duration::from_secs(60);
+/// The folder in `experiments` of the files that `hold` locks: not in the folder of a benchmark, which a removal
+/// renames.
+pub const HOLDS: &str = ".holds";
 /// Why a start gives way to a stop.
 pub const STOPPED_START: &str = "it was stopped while it started";
 /// How long a stop may take to end what it stops.
@@ -73,6 +76,45 @@ fn lock(path: &Path) -> io::Result<File> {
         .open(path)?;
     file.lock()?;
     Ok(file)
+}
+
+fn hold_file(store: &Store, id: &str) -> Result<(File, PathBuf)> {
+    check_id(id)?;
+    let holds = store.experiment_dir(HOLDS);
+    fs::create_dir_all(&holds).map_err(at(&holds))?;
+    let path = holds.join(format!("{id}.hold"));
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(at(&path))?;
+    Ok((file, path))
+}
+
+/// Held by every start, stop, review request and save of a benchmark, shared among them, so that no removal comes in
+/// between. It waits for a removal that is under way, and so says when the benchmark is gone.
+pub fn hold(store: &Store, id: &str) -> Result<File> {
+    // What a crash in a removal left set aside is put back before anything here looks for it. Its errors are said by
+    // the window and the next removal: on stderr they would garble what an agent reads of this request.
+    let _ = crate::remove::finish_all(store);
+    let (file, path) = hold_file(store, id)?;
+    file.lock_shared().map_err(at(&path))?;
+    if !store.experiment_dir(id).is_dir() {
+        return Err(format!("there is no benchmark \"{id}\""));
+    }
+    crate::remove::check_undone(store, id).map_err(|e| format!("\"{id}\": {e}"))?;
+    Ok(file)
+}
+
+/// For a removal, alone: none while any of those holds it. It never waits.
+pub fn hold_alone(store: &Store, id: &str) -> Result<Option<File>> {
+    let (file, path) = hold_file(store, id)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(at(&path)(e)),
+    }
 }
 
 pub fn is_running(store: &Store, id: &str) -> bool {
@@ -210,6 +252,7 @@ impl From<String> for NoStart {
 pub fn start(store: &Store, id: &str, why: Start, asked: SystemTime) -> Result<()> {
     // Says what is wrong with an experiment that is not there or damaged.
     store.experiment(id)?;
+    let _hold = hold(store, id)?;
     let _starting = lock_starting(&store.experiment_dir(id))?;
     begin(store, id, why, asked).map_err(|e| match e.unresolved {
         true => format!("it is unknown whether it started: {}", e.why),
@@ -227,6 +270,7 @@ pub fn review(
 ) -> Result<String> {
     store.experiment(id)?;
     let folder = store.experiment_dir(id);
+    let _hold = hold(store, id)?;
     let _starting = lock_starting(&folder)?;
     // Before anything is written.
     check_stop(&folder, asked, false).map_err(|e| refused(id, &e))?;
@@ -261,10 +305,11 @@ fn review_error(id: &str, review: &str, error: NoStart, withdrawn: Result<Option
     }
 }
 
-/// Holds back every start, so that the caller can change the benchmark, once the process of a worker that ends is
-/// gone: it may take the lock once more.
-pub fn hold_starts(store: &Store, id: &str) -> Result<File> {
+/// Holds back every start and removal, so that the caller can change the benchmark, once the process of a worker that
+/// ends is gone: it may take the lock once more.
+pub fn hold_starts(store: &Store, id: &str) -> Result<[File; 2]> {
     let folder = store.experiment_dir(id);
+    let hold = hold(store, id)?;
     let starting = lock_starting(&folder)?;
     let end = Instant::now() + ENDING;
     while !is_running(store, id) && held(&folder.join(ALIVE)) {
@@ -273,7 +318,7 @@ pub fn hold_starts(store: &Store, id: &str) -> Result<File> {
         }
         thread::sleep(Duration::from_millis(50));
     }
-    Ok(starting)
+    Ok([hold, starting])
 }
 
 /// Called with `STARTING` held. Nothing that the request asks for is changed while a stop may still win over it.
@@ -455,7 +500,7 @@ fn answer(note: &Path, text: &str) -> bool {
             Ok(()) => return true,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
             // A virus scanner can hold the file for a moment.
-            Err(e) => eprintln!("{}", at(from)(e)),
+            Err(e) => aside!("{}", at(from)(e)),
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -470,6 +515,7 @@ pub fn stop(store: &Store, id: &str) -> Result<()> {
     if !folder.is_dir() {
         return Err(format!("there is no benchmark \"{id}\""));
     }
+    let _hold = hold(store, id)?;
     {
         let _guard = lock_stop(&folder)?;
         let before = read_stop(&folder).ok().flatten();
@@ -527,7 +573,7 @@ pub fn run_if_asked() -> bool {
     }
     match Store::open(Path::new(root)) {
         Ok(store) => work(&store, &id, &token, why),
-        Err(e) => eprintln!("{e}"),
+        Err(e) => aside!("{e}"),
     }
     true
 }
@@ -538,7 +584,7 @@ fn work(store: &Store, id: &str, token: &str, why: Start) {
     let log = folder.join(LOG);
     match File::create(&log) {
         Ok(file) => take_stderr(file),
-        Err(e) => eprintln!("{}", at(&log)(e)),
+        Err(e) => aside!("{}", at(&log)(e)),
     }
     let note = folder.join(token);
     let mut parts = token.split('-').skip(1);
@@ -570,7 +616,7 @@ fn work(store: &Store, id: &str, token: &str, why: Start) {
             runner.join();
         }
         Err(e) => {
-            eprintln!("{e}");
+            aside!("{e}");
             // Another one is at work on it: that is what was asked for, but not by who wants to change a run.
             let there = !matches!(why, Start::Again(_))
                 && is_running(store, id)
@@ -584,7 +630,7 @@ fn work(store: &Store, id: &str, token: &str, why: Start) {
 fn keep_alive(path: &Path) {
     match lock(path) {
         Ok(file) => std::mem::forget(file),
-        Err(e) => eprintln!("{}", at(path)(e)),
+        Err(e) => aside!("{}", at(path)(e)),
     }
 }
 

@@ -274,7 +274,7 @@ pub fn remove_version(store: &Store, id: &str) -> Result<()> {
 pub fn mark_published(folder: &Path) {
     // Without it that file is still the sign, so a failure is no failure to make the experiment.
     if let Err(e) = fs::File::create(folder.join(worker::LOCK)) {
-        eprintln!("{}: {e}", folder.display());
+        aside!("{}: {e}", folder.display());
     }
 }
 
@@ -320,9 +320,25 @@ pub fn experiments(store: &Store) -> Result<Vec<Experiment>> {
     // A damaged one does not hide the others; `experiment` still says what is wrong with it.
     let (all, damaged) = scan(store)?;
     for Damaged { id, error } in damaged {
-        eprintln!("experiment {id} is left out: {error}");
+        aside!("experiment {id} is left out: {error}");
     }
     Ok(all)
+}
+
+/// `Store::hides_names`.
+pub fn hides_names(store: &Store, id: &str) -> bool {
+    // As Windows finds the folder, whatever the case of the letters.
+    if ids(store).is_ok_and(|all| !all.iter().any(|known| known.eq_ignore_ascii_case(id))) {
+        return false;
+    }
+    if let Ok(found) = experiment(store, id) {
+        return found.hides_names();
+    }
+    let folder = store.experiment_dir(id);
+    let judgement = judgement::read(&folder).ok().flatten();
+    let decided = judgement.is_some_and(|j| j.ranked.is_some() || j.skipped.is_some());
+    let file = read_json::<ExperimentFile>(&folder.join("experiment.json"));
+    !decided && file.map_or(true, |file| file.human_first)
 }
 
 pub fn experiment(store: &Store, id: &str) -> Result<Experiment> {

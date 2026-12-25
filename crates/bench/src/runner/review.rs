@@ -48,7 +48,7 @@ fn next(work: &Work, tried: &[String]) -> Option<(Experiment, Review)> {
     let experiment = work
         .store
         .experiment(&work.experiment.id)
-        .map_err(|e| eprintln!("{e}"))
+        .map_err(|e| aside!("{e}"))
         .ok()?;
     if !Counts::of(&experiment).is_finished() {
         return None;
@@ -100,8 +100,10 @@ pub fn recover(experiment: &Path, review: &mut Review, start: Start) -> Result<(
         }
         (Start::Review(_), ReviewState::Waiting) => return Ok(()),
     };
-    if review.state == ReviewState::Reviewing {
-        build::clear_work(&reviews::folder(experiment, &review.id));
+    if review.state == ReviewState::Reviewing
+        && let Ok(Some(work)) = build::noted_work(&reviews::folder(experiment, &review.id))
+    {
+        build::discard(&work);
     }
     review.state = ReviewState::Waiting;
     review.reason = reason;
@@ -113,7 +115,7 @@ fn save(work: &Work, review: &Review) -> Result<()> {
     let experiment = work.store.experiment_dir(&work.experiment.id);
     let saved = reviews::save(&experiment, review);
     if let Err(e) = &saved {
-        eprintln!("{e}");
+        aside!("{e}");
         work.unwritable.store(true, Ordering::SeqCst);
     }
     (work.changed)();
@@ -351,7 +353,8 @@ fn session(
 ) -> std::result::Result<Vec<answer::Mark>, Trouble> {
     let blind = build::new_work();
     let marks = ask(work, experiment, runs, folder, &blind, name, review);
-    build::remove_work(&blind);
+    // A review's session is not kept by its program.
+    build::discard(&blind);
     marks
 }
 
@@ -369,8 +372,8 @@ fn ask(
     if review.sessions >= MOST_SESSIONS {
         return Err(halt(reviews::spent_reason()));
     }
-    fs::create_dir_all(blind).map_err(|e| halt(at(blind)(e)))?;
     build::note_work(folder, blind).map_err(halt)?;
+    fs::create_dir_all(blind).map_err(|e| halt(at(blind)(e)))?;
     let provider = provider_of(&review.reviewer.model).map_err(halt)?;
     let attached = provider == Provider::OpenAi;
     let filled = blind::fill(blind, experiment, runs, attached).map_err(halt)?;

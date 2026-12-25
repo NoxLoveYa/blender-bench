@@ -22,7 +22,18 @@ pub fn recover(versions: &[Version], run: &mut Run) -> Result<()> {
     } else if gone || run.outcome.state == State::Building {
         let mut outcome = run.outcome.clone();
         if let Some(verdict) = ended(versions, run, &mut outcome)? {
-            if let Some(folder) = build::noted_work(&run.dir)? {
+            let folder = build::noted_work(&run.dir)?;
+            // It ended, and its files are in a work folder that is another's: not the model's fault.
+            if folder.is_none()
+                && matches!(verdict, Verdict::Completed)
+                && build::read_note(&run.dir)?.is_some()
+                && !run.dir.join("out").is_dir()
+            {
+                session::lose(&run.dir, &mut outcome, build::NOT_OURS);
+                run.outcome = outcome;
+                return write_json(&file, &run.outcome);
+            }
+            if let Some(folder) = folder {
                 build::collect(&folder, &run.dir).map_err(|e| {
                     format!("run \"{}\" is built but cannot be finished: {e}", run.id)
                 })?;
@@ -104,9 +115,8 @@ fn cut(versions: &[Version], run: &mut Run) -> Result<()> {
     };
     match fate {
         Fate::Fresh => {
-            session::forget(model, &run.dir);
             // Its work folder stayed behind, where a later build could read it.
-            build::clear_work(&run.dir);
+            session::discard(Some(model), &run.dir);
             session::note_nothing_spent(&run.dir)?;
             run.outcome = Outcome::default();
         }

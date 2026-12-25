@@ -197,11 +197,36 @@ While `human` is `waiting` (from the start with `--human first`, until the owner
   their ranking in the window (`open <id>` shows it), and **end your turn**. Do not wait in a loop.
 - `ranking` and `notes` refuse. `show` gives no review scores.
 - `wait` gives no `runs[]`, only `counts`: the owner watches the builds in the window without their names, and a time or
-  a state of one run would tell which is which. Do not pass on per-run data from `show` either. In a `reason`, and in an
-  error of `continue`, `(hidden)` stands where a run is named. The run id for `again` or `leave-out` is in `show`
-  (`lost` is true).
+  a state of one run would tell which is which. Do not pass on per-run data from `show` either. The run id for `again`
+  or `leave-out` is in `show` (`lost` is true).
+- No summary has `version_ids`, and `again` gives a `note` in place of `spends` when the versions do not all build on
+  one account.
 - `show` and `compare` still name runs and versions, for your own work, and say so in `note`. **Never tell the owner
   which result or version is whose, or which is better**, and do not show them files or pictures that say it.
+
+A `reason` (of the benchmark or a review), and an error about the benchmark (also `damaged` of `list` and `stop`), is
+then one of these fixed texts, which name no run, version, model or program, and say what to do next. Each ends with
+"`bbench show <id>` says more, and may tell which version is which." When several troubles are there, the first of
+this table is told:
+
+| The text starts | It is |
+| --- | --- |
+| "A build was cut off and needs a decision" | a `lost` run |
+| "A review used all its sessions" | a review that needs a new one |
+| "A program that builds or reviews cannot go on" | such as a login, a usage limit, the network, or a program that does not start |
+| "Something else went wrong" | anything else, also a damaged file |
+| "Stopped with `stop`" | |
+| "Its background process ended early" | a crash or a restart of the PC |
+| "Only a review is left" | |
+| "It waits its turn" | no trouble: it starts by itself |
+
+A command that fails can also say "Something works on it now", "It is unknown whether it started", "Its processes did
+not end in time" or "That run cannot be built again or left out", and before a text of a review "No review was started"
+or "A review is asked for, but its start failed". "The owner has not ranked the results yet" is said as ever, and so
+is what is wrong with the options you gave.
+
+A damaged benchmark that does not read counts as blind, unless its ranking file says that the owner ranked or skipped,
+or its `experiment.json` says that it was never blind.
 
 ### `notes <id>`
 
@@ -257,7 +282,7 @@ Read the notes only when the owner asks you to.
 | `wait <id> [--minutes n]` | waits until finished (reviews too), only the owner is awaited, standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]` (not while `human` is `waiting`), `reviews[]` |
 | `stop <id>` | stops it, returns when its processes are gone; works on a damaged one too. A `start`, `continue`, `again` or `review` called before it starts nothing, also one that has not got that far | summary; of a damaged one only `id`, `status` (`stopped`), `running` (false), `damaged` (what is wrong) |
 | `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash; a cut build goes on in its own session. Not a `lost` run, nor a review that used its 6 sessions without three usable answers | summary |
-| `again <id> --run <run id>` | builds a `lost` or cut run anew, which spends one more session, then does what else is left. Only on the owner's word, and only while nothing works on the benchmark | summary, `spends[]` (the account that pays) |
+| `again <id> --run <run id>` | builds a `lost` or cut run anew, which spends one more session, then does what else is left. Only on the owner's word, and only while nothing works on the benchmark | summary, `spends[]` (the account that pays; see "While `human` is `waiting`") |
 | `leave-out <id> --run <run id>` | ends a `lost` or cut run without paying for it again: it is `left-out`, for good, and counts for nothing. Spends and starts nothing. Only on the owner's word, and only while nothing works on the benchmark | summary |
 | `reviewers` | the reviewers to offer | `reviewers[]`: `model`, `title`, `account`, `effort`, `default`; `review_sessions`, `review_sessions_most` |
 | `review <id> [--reviewer <model>[:<effort>]] --by <name>` | asks for a review of a finished benchmark, returns at once (default: Fable 5.2, effort `high`; any full `claude-` or `gpt-` model id works) | `id`, `review`, `reviewer`, `review_sessions`, `review_sessions_most`, `warning` |
@@ -271,7 +296,7 @@ Read the notes only when the owner asks you to.
 The id of a run is `<version>-<n>`, such as `try-working-2`.
 
 **Summary** (`list`, `stop`, `continue`, `wait`, and in `show`): `id`, `title`, `by`, `created` (Unix seconds),
-`case_id`, `version_ids`, `status`, `reason`, `running` (a process works on it now), `counts` (`all`, `waiting`,
+`case_id`, `version_ids` (not while `human` is `waiting`, except in `show`), `status`, `reason`, `running` (a process works on it now), `counts` (`all`, `waiting`,
 `building`, `built`, `photographing`, `done`, `failed`, `left-out`), `human`, `dir`.
 
 `status`: `running`, `finished` (every run is `done`, `failed` or `left-out`, and every review asked for is done or used its 6
@@ -397,6 +422,8 @@ version whose builds all failed gets 0 for quality and for speed. Read the `note
 conclude. If a note names a result by a letter, `pass-<n>.json` in the review's `dir` says which run had it in that pass.
 
 ## Troubleshooting
+
+While `human` is `waiting`, the reasons and errors named here are only in `show`; the others give the fixed texts above.
 
 | What you see | What to do |
 | --- | --- |

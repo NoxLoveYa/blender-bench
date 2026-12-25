@@ -1,5 +1,14 @@
 //! Runs a Blender case with several versions of a model and its skills, and keeps what came out. No UI.
 
+/// Says on stderr what is no failure of a request, such as a file that could not be removed.
+macro_rules! aside {
+    ($($text:tt)*) => {
+        if !crate::QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!($($text)*);
+        }
+    };
+}
+
 mod agent;
 mod claude;
 mod codex;
@@ -12,6 +21,7 @@ mod letters;
 mod live;
 mod model;
 mod outside;
+mod owned;
 mod places;
 mod process;
 mod prompt;
@@ -44,6 +54,14 @@ use std::thread::JoinHandle;
 use std::time::SystemTime;
 
 pub type Result<T> = std::result::Result<T, String>;
+
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+/// For a program whose stderr is read as JSON: asides would garble it, and can name a run of a blind benchmark. The
+/// background process of a benchmark still writes its own to its log.
+pub fn no_asides() {
+    QUIET.store(true, Ordering::Relaxed);
+}
 
 /// The folder that holds `cases`, `versions` and `experiments` (docs/ARCHITECTURE.md).
 #[derive(Clone)]
@@ -115,6 +133,12 @@ impl Store {
 
     pub fn experiment(&self, id: &str) -> Result<Experiment> {
         store::experiment(self, id)
+    }
+
+    /// `Experiment::hides_names` of the benchmark of this id, also of a damaged one: there only what can still be read
+    /// says that nothing is hidden, so one of which that cannot be told counts as blind. False where there is none.
+    pub fn hides_names(&self, id: &str) -> bool {
+        store::hides_names(self, id)
     }
 
     /// What `create` would refuse, without making anything; else the case and the versions it would freeze.

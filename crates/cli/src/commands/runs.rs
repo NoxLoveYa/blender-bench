@@ -3,12 +3,13 @@
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use bench::{NewExperiment, Result, Store, figures};
+use bench::{NewExperiment, Provider, Result, Store, figures};
 use serde_json::{Value, json};
 
 use super::{experiment, review};
 use crate::Output;
 use crate::args::Args;
+use crate::blind;
 use crate::report::{self, Status};
 
 /// The options of `plan` and `start`, checked, and what they would do.
@@ -72,9 +73,19 @@ pub fn start(args: Args) -> Result<Output> {
         return Err("--by is missing: say who asks, such as the name of your agent".into());
     }
     let id = store.create(&new)?;
-    store.start(&id, asked).map_err(|e| {
-        format!("\"{id}\" is made but did not start: {e}. `bbench continue {id}` tries again.")
-    })?;
+    store
+        .start(&id, asked)
+        .map_err(|e| match store.hides_names(&id) {
+            true => format!(
+                "\"{id}\" is made but did not start. {}",
+                blind::error(&store, &id, e)
+            ),
+            false => {
+                format!(
+                    "\"{id}\" is made but did not start: {e}. `bbench continue {id}` tries again."
+                )
+            }
+        })?;
     plan["id"] = json!(id);
     plan["dir"] = json!(report::path(&store.root().join("experiments").join(&id)));
     Ok(Output::Json(plan))
@@ -97,13 +108,21 @@ pub fn list(args: Args) -> Result<Output> {
         .filter_map(|e| match look(&store, &e.id) {
             // The owner removed it in the window since the scan.
             Err(_) if !store.root().join("experiments").join(&e.id).is_dir() => None,
-            found => Some(found.map(|(e, status)| report::summary(&e, &status))),
+            Err(error) => Some(Err(blind::error(&store, &e.id, error))),
+            Ok((e, status)) => Some(Ok(report::summary(&e, &status))),
         })
         .collect::<Result<Vec<_>>>()?;
+    let damaged: Vec<Value> = damaged
+        .into_iter()
+        .map(|d| {
+            let error = blind::error(&store, &d.id, d.error);
+            json!({ "id": d.id, "error": error })
+        })
+        .collect();
     Ok(Output::Json(json!({
         "root": report::path(store.root()),
         "experiments": all,
-        "damaged": damaged.iter().map(|d| json!({ "id": d.id, "error": d.error })).collect::<Vec<_>>(),
+        "damaged": damaged,
     })))
 }
 
@@ -138,7 +157,7 @@ pub fn wait(args: Args) -> Result<Output> {
                 }
             }
             // A file that is being replaced right now can fail to read.
-            Err(e) if failures == 20 || late => return Err(e),
+            Err(e) if failures == 20 || late => return Err(blind::error(&store, id, e)),
             Err(_) => failures += 1,
         }
         thread::sleep(Duration::from_millis(200));
@@ -152,10 +171,11 @@ pub fn stop(args: Args) -> Result<Output> {
     if !store.root().join("experiments").join(id).is_dir() {
         experiment(&store, id)?;
     }
-    store.stop(id)?;
+    store.stop(id).map_err(|e| blind::error(&store, id, e))?;
     Ok(Output::Json(match look(&store, id) {
         Ok((experiment, status)) => report::summary(&experiment, &status),
         Err(damaged) => {
+            let damaged = blind::error(&store, id, damaged);
             json!({ "id": id, "status": "stopped", "running": false, "damaged": damaged })
         }
     }))
@@ -168,16 +188,25 @@ pub fn again(args: Args) -> Result<Output> {
     let id = args.word("the id of the benchmark")?;
     let run = args.need("run")?;
     let store = Store::find()?;
-    let found = experiment(&store, id)?;
-    store.build_again(id, run, asked)?;
+    let told = |e| blind::error(&store, id, e);
+    let found = experiment(&store, id).map_err(told)?;
+    store.build_again(id, run, asked).map_err(told)?;
     let version = found
         .runs
         .iter()
         .find(|r| r.id == run)
         .and_then(|r| found.versions.iter().find(|v| v.id == r.version));
-    let (experiment, status) = look(&store, id)?;
+    let (experiment, status) = look(&store, id).map_err(told)?;
     let mut value = report::summary(&experiment, &status);
-    if let Some(version) = version {
+    let mut providers = found.versions.iter().map(|v| Provider::of(&v.model));
+    let first = providers.next();
+    // Where not all build on one account, that of this run would tell which version it is of.
+    if experiment.hides_names() && providers.any(|other| Some(other) != first) {
+        value["note"] = json!(format!(
+            "One more session is spent on the account of its version. `bbench show {id}` says which, and may tell \
+             which version is which."
+        ));
+    } else if let Some(version) = version {
         value["spends"] = json!(report::spends(std::slice::from_ref(version), 1, None));
     }
     Ok(Output::Json(value))
@@ -188,9 +217,10 @@ pub fn leave_out(args: Args) -> Result<Output> {
     let id = args.word("the id of the benchmark")?;
     let run = args.need("run")?;
     let store = Store::find()?;
-    experiment(&store, id)?;
-    store.leave_out(id, run)?;
-    let (experiment, status) = look(&store, id)?;
+    let told = |e| blind::error(&store, id, e);
+    experiment(&store, id).map_err(told)?;
+    store.leave_out(id, run).map_err(told)?;
+    let (experiment, status) = look(&store, id).map_err(told)?;
     Ok(Output::Json(report::summary(&experiment, &status)))
 }
 
@@ -199,10 +229,9 @@ pub fn resume(args: Args) -> Result<Output> {
     let asked = SystemTime::now();
     let id = args.word("the id of the benchmark")?;
     let store = Store::find()?;
-    let found = experiment(&store, id)?;
-    store
-        .start(id, asked)
-        .map_err(|e| report::told(&found, &e))?;
-    let (experiment, status) = look(&store, id)?;
+    let told = |e| blind::error(&store, id, e);
+    experiment(&store, id).map_err(told)?;
+    store.start(id, asked).map_err(told)?;
+    let (experiment, status) = look(&store, id).map_err(told)?;
     Ok(Output::Json(report::summary(&experiment, &status)))
 }

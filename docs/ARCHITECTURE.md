@@ -12,6 +12,7 @@ window (native-ui-kit), `crates/cli` is `bbench`, the same for agents (`docs/AGE
 cases/<id>/case.json, prompt.md, refs/     tracked
 versions/<id>.json                         tracked
 blender/photograph.py                      checks and renders one result
+experiments/.holds/<id>.hold               against a removal: see "Removing a benchmark"
 experiments/<id>/                          not tracked
   experiment.json                          title, created, parallel, order of the runs; written last
   lock                                     held by the runner at work, so there is only one; made with the experiment
@@ -28,6 +29,9 @@ experiments/<id>/                          not tracked
                      later sessions),
                      pass-<p>.damaged-<n>.json (a marks file that could not be used, kept)
 ```
+
+In the state folder (`%LOCALAPPDATA%\blender-bench`), besides `work/`: `owners/<a>-<b>.json`, whose the work folder
+`work\<a>\<b>` is, and `removals/<id>-<time>.json`, what a removal has still to do.
 
 A folder is listed once it has `experiment.json` or `lock`: one that lost the first is listed as damaged and `stop`
 works on it, one that was never made to the end is not listed.
@@ -126,12 +130,22 @@ also when the same run is built again. A place no build is left for closes, and 
 
 What the engine says of an error can name a run or a version. While the names of a benchmark are hidden, or it does not
 read, the window tells its own words instead (`App::told`), and `stderr` has the rest. The list does not say of which
-build a damaged file is either.
+build a damaged file is either. What the engine only says aside (`aside!`), such as a file it could not remove, `bbench`
+keeps to itself: it could name a run, and would garble the JSON on `stderr`. The background process logs it.
 
 `bbench wait` names no run while names are hidden: it gives the counts by state, and neither the state nor a time of any
-one run, as an agent that passed them on would tell the owner which "Agent 2" is which. There, and in the summary of
-`list`, `stop`, `continue`, `again` and `leave-out`, and in an error of `continue`, the id of a run is blanked out of a
-reason (`report::told`). `show` and `compare` give everything, for the agent's own work.
+one run, as an agent that passed them on would tell the owner which "Agent 2" is which. `show` and `compare` give
+everything, for the agent's own work.
+
+Nor do the commands of the normal way pass on any text of the engine then, as a reason or an error names versions,
+models, programs and the files of runs. `cli`'s `blind` gives one of a few fixed texts in their place, from what the
+engine knows as a state (`lost`, a spent review, the status) and from the start of the reasons and errors it knows; all
+others are "something else". Of several troubles it tells the most pressing kind, never the first in the order of the
+runs. The summaries name no version ids, and `again` names no account where the versions do not all build on one.
+`Store::hides_names` answers also for a damaged benchmark: blind, unless what still reads says that it is not.
+
+What `plan` and `start` say of the versions they were given stays, as the caller chose them: it is the set, not which
+result is whose. So does the reviewer's model and its warning in `review` and `wait`.
 
 A run that is left out stays in the lists as "Left out" and counts nowhere. A version without any other run has no place:
 it stands last in the ranking, and says so in Compare beside one result of each other version.
@@ -165,7 +179,16 @@ other field. `agent.rs` is the one `match` between them. `providers::MODELS` is 
   ends. The names and content never tell the version or that other runs exist, and `..` holds only the build's own
   folder. The parent goes with it, also after a crash.
 - `work.txt`, of a run or a review, holds the two random names only, and nothing but such a folder under `work` is ever
-  removed. Junctions and symlinks, as a folder itself or left in it by the model, are never followed.
+  removed. Junctions and symlinks that the model left in it are never followed. When `work`, the work folder or its
+  parent is one, nothing is made, gone on with, collected or removed through it: the run waits and names the link.
+- Before the folder is made, its owner record says whose it is: the two random names, the file id of the benchmark
+  folder (volume and number there, `files::file_id`), `created`, and the run or review. A note can be a copy: one whose
+  record gives the folder to another is not followed, and a record under another name than the one it says gives its
+  folder to nobody. A benchmark whose folder or store was renamed, or moved on its drive, still has its work. A copy, a
+  restored backup and a move to another drive do not. On a drive without file ids, such as exFAT, the record says store
+  and benchmark id instead: it lets the benchmark go on while it is where it says, and a removal there is refused.
+  Before the note and logs of a session are cleared, its id is kept in the record. The record goes once the folder and
+  the program's record of its sessions are gone. Work of 0.1.0 has none, and its note is taken as it is.
 - It holds the prompt's references in `refs/` and the frozen skills in `.claude/skills/` or `.agents/skills/`. The
   prompt comes on stdin: the case's `prompt.md`, a footer that depends on the case only, and `running-blender.md`, the
   same for all versions (Cycles on the GPU, small checks in EEVEE, how to run a script; nothing on modelling). The
@@ -266,6 +289,9 @@ A session is paid for once:
   files and saves `Built` or `Failed`. If they cannot be moved, it says why and starts nothing.
 - A run without `outcome.json` but with files of a session is finished the same way. If its log shows no end, the start
   refuses and deletes nothing.
+- A work folder that its record does not give to the benchmark is not collected: the run is `lost`.
+- What a later start must not be without is on disk before a program is launched (`sync_all`, then a rename that is
+  written through): the owner record and `session.txt`, with `none` and then the id. Nothing else is written so.
 
 A build whose session did not end (a stop, a crash, power loss, a usage limit, a sign-in or network halt) goes on in
 that session (`runner/session.rs`):
@@ -292,8 +318,8 @@ that session (`runner/session.rs`):
   before sessions were kept. Two things spare it: proof that nothing was spent (never gone on with, and the request
   turned down, or "did not start" with an empty log), or logs that give one id, a record of it that is of the run's
   work folder and a known time used; then the note is written anew and the session is gone on with.
-- A cut session that cannot be gone on with (no id, no work folder, the program keeps no record of it or knows no such
-  session, or its record is not surely of the work folder) is `waiting` with `lost`. No start touches
+- A cut session that cannot be gone on with (no id, no work folder or one that is not recorded as the benchmark's, the
+  program keeps no record of it or knows no such session, or its record is not surely of the work folder) is `waiting` with `lost`. No start touches
   it: only `Store::build_again`
   (`bbench again`) removes what it left and builds it anew. It does the same for a cut run that is not `lost`, whose
   resumes may fail for ever. It first writes `none`, which gives the old session up, and removes only after that: what
@@ -302,9 +328,11 @@ that session (`runner/session.rs`):
 - `Store::leave_out` (`bbench leave-out`) ends such a run without paying again, for good: it is `left-out`, which
   counts as ended and is in no ranking and no average. A version with all its runs left out has no place.
 - When a build ended, is left out or is built again, the program's transcript of that one session is deleted: the
-  records that were checked (below), and for Claude Code what else has the id's name in the same project folder, then
-  that folder if nothing is left in it. They are under `projects/` of `CLAUDE_CONFIG_DIR` (`~/.claude`), and `sessions/` and `archived_sessions/` of `CODEX_HOME`
-  (`~/.codex`). Stand-ins have these folders under `BENCH_STATE_DIR`.
+  records that were checked (below), and for Claude Code what else has the id's name in the same project folder, the
+  transcript last. That folder goes too, if nothing is left in it and its name is the one that Claude Code gives to the
+  work folder (every character but letters and digits as `-`; a name over 200 characters it cuts, and such a folder
+  stays). They are under `projects/` of `CLAUDE_CONFIG_DIR` (`~/.claude`), and `sessions/` and `archived_sessions/` of
+  `CODEX_HOME` (`~/.codex`). Stand-ins have these folders under `BENCH_STATE_DIR`.
 - A damaged note or log could name a session of the owner's own work. So a session is gone on with or removed only on
   proof: there is a record (`<id>.jsonl`, a rollout), and each says it is of the run's work folder, by the first `cwd`
   in a Claude Code transcript or that of the `session_meta` line of a Codex rollout. The whole path is compared (case,
@@ -512,40 +540,60 @@ only reads (`notes`).
 ## Removing a benchmark
 
 `Store::remove_experiment` (`remove.rs`), which only the window calls. It takes the folder `experiments/<id>` and what
-its runs and reviews left outside it: the work folders that their `work.txt` name, the programs' records of the
-sessions that are still kept, and for Claude Code the project folders that are then empty. Cases, versions, the skills
-repo and other benchmarks stay. In this order:
+belongs to it outside: its work folders, the programs' records of the sessions that are still kept, and for Claude Code
+the project folders of those work folders that are then empty. Cases, versions, the skills repo and other benchmarks
+stay.
 
-1. What an earlier removal could not finish is finished (step 4).
-2. It is refused while anything works on the benchmark or a start is under way (the locks of `leave_out`), and while
-   another program has one of its files, or one of a work folder, open: each file is opened once, shared with nobody.
-   So far nothing is removed. Of a blind benchmark the error names the file alone, as its path would tell the version.
-3. `experiments/<id>` is renamed to `experiments/.removing-<id>-<time>`. This takes it out of every list in one step,
-   as no id starts with a dot. Windows renames no folder with an open file in it, so it fails, and the benchmark stays
-   whole, when anything took it in the meantime.
-4. For each run and review, under the folder's own lock: the records of its sessions, then its work folder, then the
-   empty project folders. The records go first, as only the work folder proves that they are its own (above, "A damaged
-   note or log"). The renamed folder is deleted last, and only if all went: its notes are the only way to the rest.
+Which work folders are its own is said by the owner records (above, "A build"), never by a note alone: a note can be a
+copy, and a later try or review pass writes over it. In this order:
 
-A crash or an error after step 3 leaves the renamed folder. The next removal finishes it, and so does a window when it
-first lists the benchmarks. What the user is told then names the folder. No link or junction is followed; one in the
-place of a benchmark is removed alone.
+1. What earlier removals left is finished or undone, by their journals and nothing else.
+2. It takes `experiments/.holds/<id>.hold` alone, until the end. Every start, stop, review request, `leave_out` and save
+   of a ranking or note holds it shared, and waits while a removal has it. A removal waits for none of them: it refuses,
+   also when another removal is at it, or anything holds a lock in the benchmark's folder (a runner, its process that
+   has not ended, an older program).
+3. It lists what goes, each with its file id: the parents of the work folders whose record names this benchmark folder,
+   the session records that are proven to be of one of them (above, "A damaged note or log"), and the project folders
+   that Claude Code gives to their paths. No work folder may be behind a link.
+4. The list is written to a journal in `removals/`, on disk before anything is touched.
+5. Each listed thing but the project folders is renamed to `.removing-<id>-<time>-<n>` where it is. A program that runs
+   from a folder, or has a file open in a way that allows that, would still keep it from being deleted: so every file in
+   these and in the benchmark's folder is opened to write, and each folder as for deleting it, and closed again.
+6. `experiments/<id>` is renamed to `experiments/.removing-<id>-<time>`. This takes it out of every list in one step,
+   as no id starts with a dot, and decides the removal. When this, the look or a rename before it fails, all is renamed
+   back and the journal dropped: the removal is refused and nothing has changed. The error names what is in the way, of
+   a blind benchmark by its name alone, as its path would tell the version.
+7. Only now is anything deleted: the work folders, the session records (of each the transcript last), the empty project
+   folders, the owner records, the renamed folder and the journal. Of each only what still has the listed file id, with
+   no link from `work` or the program's folder down to it; anything else is left and named. It stops at the first that
+   cannot be deleted, so that the proof of a session outlasts what depends on it, and the journal stays.
 
-Two things can stay, as nothing names them for sure: an empty project folder of Claude Code whose name it cut (a path
-of more than 200 characters), and one of an earlier try or review pass whose transcript went long ago and whose
-`work.txt` was written over since. So is the work folder of such a try or pass, if it could not be removed at the time.
-What the programs note beside their records stays, as after every build (below).
+A removal that a crash or an error cut short is taken up by the next removal, start, stop, review request or save, and
+by a window when it first lists the benchmarks: before step 6 all is renamed back, after it the rest is deleted. While
+something cannot be renamed back, every such request and removal of that benchmark is refused, so that no session
+passes for gone. A `.removing-` folder without a journal is not touched. A link in the place of a benchmark is removed alone.
+
+What can stay:
+
+- A work folder that no record gives to the benchmark, and its sessions' records: work of 0.1.0 or of a record without
+  a file id, which the message names as long as a note does; and work whose benchmark is gone and was copied, restored
+  or moved to another drive, which nothing names.
+- A session record that is not surely of its work folder, and a project folder of Claude Code whose name it cut or
+  made of another spelling of the path.
+- The journal, and what it lists, of a store that was moved before it was worked off.
+- What the programs note beside their records, as after every build (below).
 
 ## Environment
 
-`BENCH_SKILLS_REPO` (it wins over the folder chosen in Settings, which is kept in `skills-repo.txt` in the state folder for
-the windows and `bbench`; default `D:\Project\blender-dev-agents`), `BLENDER_EXE` (default Blender 5.3 in Program Files),
-`BENCH_CLAUDE` and `BENCH_CODEX` (stand-ins for `claude.exe` and `codex.exe`, to try the runner without a model), `BLENDER_BENCH_ROOT` (the folder
-with `cases` and `versions`; without it, the nearest one over the exe, the source it was built from or the current
-folder: `Store::find`),
-`BENCH_STATE_DIR` (for tests: it takes the place of `%LOCALAPPDATA%\blender-bench`, so places, limit, work folders and
-the window's choices are its own, as is the window's single instance; autostart is left alone. `BENCH_CLAUDE` and
-`BENCH_CODEX` must then be full paths of files that are neither the real program nor called `claude.*` or `codex.*`).
+`BENCH_SKILLS_REPO` (read only for a benchmark with a version that has skills; it wins over the folder chosen in
+Settings, which is kept in `skills-repo.txt` in the state folder for the windows and `bbench`; default
+`D:\Project\blender-dev-agents`), `BLENDER_EXE` (default Blender 5.3 in Program Files), `BENCH_CLAUDE` and `BENCH_CODEX`
+(stand-ins for `claude.exe` and `codex.exe`, to try the runner without a model), `BLENDER_BENCH_ROOT` (the folder with
+`cases` and `versions`; without it, the nearest one over the exe, the source it was built from or the current folder:
+`Store::find`), `BENCH_STATE_DIR` (for tests: it takes the place of `%LOCALAPPDATA%\blender-bench`, so places, limit,
+work folders and the window's choices are its own, as is the window's single instance; autostart is left alone.
+`BENCH_CLAUDE` and `BENCH_CODEX` must then be full paths of files that are neither the real program nor called
+`claude.*` or `codex.*`).
 
 `tools/build.ps1` puts `bbench.exe` and `blender-bench.exe` into `E:\tools\blender-bench` (or `-To <folder>`), also while
 they run. They stay together: `bbench open` starts the window beside it.

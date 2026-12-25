@@ -565,6 +565,7 @@ dependencies = [
  "nuk-desktop",
  "rfd",
  "slint",
+ "viewer",
  "winresource",
 ]
 

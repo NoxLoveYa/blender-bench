@@ -1,6 +1,5 @@
 //! What the JSON of the commands is made of. `docs/AGENT-GUIDE.md` names every field.
 
-use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -9,6 +8,8 @@ use bench::{
     figures,
 };
 use serde_json::{Map, Value, json};
+
+use crate::blind;
 
 pub fn path(path: &Path) -> String {
     // `refs/x` from a case file gets the separators of the rest.
@@ -397,33 +398,35 @@ pub fn human(experiment: &Experiment) -> &'static str {
     }
 }
 
-/// What the engine says, without the ids of runs while the names are hidden: a reason or an error can name a run, as
-/// in the path of one of its files.
-pub fn told(experiment: &Experiment, text: &str) -> String {
-    let runs = experiment.runs.iter().filter(|_| experiment.hides_names());
-    let mut ids: Vec<&str> = runs.map(|r| r.id.as_str()).collect();
-    // The longer first: one id can be the end of another.
-    ids.sort_by_key(|id| Reverse(id.len()));
-    ids.iter()
-        .fold(text.into(), |text, id| text.replace(id, "(hidden)"))
+fn version_ids(experiment: &Experiment) -> Value {
+    experiment.versions.iter().map(|v| v.id.as_str()).collect()
 }
 
-/// One benchmark in a few fields, as in `list`.
+/// One benchmark in a few fields, as in `list`. While the names are hidden it names no version and its reason is one
+/// of `blind`.
 pub fn summary(experiment: &Experiment, status: &Status) -> Value {
-    json!({
+    let hidden = experiment.hides_names();
+    let reason = match hidden {
+        true => blind::reason(experiment, status),
+        false => status.reason.clone(),
+    };
+    let mut value = json!({
         "id": experiment.id,
         "title": experiment.title,
         "by": experiment.by,
         "created": experiment.created,
         "case_id": experiment.case.id,
-        "version_ids": experiment.versions.iter().map(|v| &v.id).collect::<Vec<_>>(),
         "status": status.name,
-        "reason": told(experiment, &status.reason),
+        "reason": reason,
         "running": status.running,
         "human": human(experiment),
         "counts": counts(experiment, status.running),
         "dir": path(folder(experiment)),
-    })
+    });
+    if !hidden {
+        value["version_ids"] = version_ids(experiment);
+    }
+    value
 }
 
 /// Round by round, the versions in their order: the order they are built in can be mixed for a blind ranker, and
@@ -452,8 +455,10 @@ pub fn brief(experiment: &Experiment, status: &Status) -> Value {
         .iter()
         .map(|r| {
             let mut review = review_brief(r, status.running);
-            let reason = told(experiment, review["reason"].as_str().unwrap_or_default());
-            review["reason"] = json!(reason);
+            if experiment.hides_names() {
+                let shown = review["reason"].as_str().unwrap_or_default();
+                review["reason"] = json!(blind::review_reason(&experiment.id, r, shown));
+            }
             review
         })
         .collect();
@@ -485,7 +490,8 @@ pub fn whole(experiment: &Experiment, status: &Status) -> Value {
         })
         .collect();
     let mut value = summary(experiment, status);
-    // Who asks for everything is told the runs, so also the reason as it is.
+    // Who asks for everything is told the runs, so also the versions and the reason as it is.
+    value["version_ids"] = version_ids(experiment);
     value["reason"] = json!(status.reason);
     value["parallel"] = json!(experiment.parallel);
     value["human_first"] = json!(experiment.human_first);

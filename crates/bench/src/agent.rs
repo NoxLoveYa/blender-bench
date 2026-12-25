@@ -1,5 +1,6 @@
 //! A coding agent: where the runner and the program of a provider meet. Which program it is follows from the model id.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::env;
 use std::ffi::OsString;
@@ -9,10 +10,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::files::{is_link, patiently};
+use crate::files::{patiently, plain, real_path, remove_empty, remove_whole};
 use crate::places::testing;
 use crate::providers::provider_of;
 use crate::result::Verdict;
+use crate::runner::check_links;
 use crate::{Provider, Result, Reviewer, Version, claude, codex, result};
 
 const BLENDER: &str = r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe";
@@ -300,11 +302,13 @@ pub enum Records {
     Ours(Vec<PathBuf>),
 }
 
-/// An error is a record that cannot be read now, which says nothing either way.
+/// An error is a record that cannot be read now, which says nothing either way, or a link on the way to the work
+/// folder, which would make another folder's record pass for one of it.
 pub fn records(model: &str, id: &str, folder: &Path) -> Result<Records> {
     if !is_session_id(id) {
         return Err(format!("\"{id}\" is not a session id"));
     }
+    check_links(folder)?;
     type FolderOf = fn(&Path) -> io::Result<Option<String>>;
     let (found, folder_of): (_, FolderOf) = match provider_of(model)? {
         Provider::Claude => (claude::records(id)?, claude::folder_of),
@@ -334,45 +338,66 @@ pub fn records(model: &str, id: &str, folder: &Path) -> Result<Records> {
 /// Whether a record's folder is that one, however the way to it is written: with `\\?\`, other slashes, in another
 /// case or with short names. The work folder may be gone by now.
 fn same_work(said: &str, folder: &Path) -> bool {
-    // A link in the place of the work folder would make another folder's record pass for one of it.
-    let linked = is_link(folder) || folder.parent().is_some_and(is_link);
     let said = plain(said);
-    !linked
-        && Path::new(&said).is_absolute()
-        && real(&said) == real(&plain(&folder.to_string_lossy()))
+    Path::new(&said).is_absolute() && real_path(Path::new(&said)) == real_path(folder)
 }
 
-/// With `\\` for every slash and without the extended prefix.
-fn plain(path: &str) -> String {
-    let path = path.replace('/', "\\");
-    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{share}");
+/// The folder of a program that a record of it is in.
+pub fn root_of(record: &Path) -> Option<PathBuf> {
+    let codex = codex::kept().map(|(folder, _)| folder);
+    [claude::projects()]
+        .into_iter()
+        .chain(codex)
+        .find(|root| record.starts_with(root))
+}
+
+/// What the programs keep of sessions, to be removed.
+#[derive(Default, Debug, Serialize, Deserialize)]
+pub struct Kept {
+    /// Files and folders, in the order to remove them: of each session the record that proves them last.
+    pub files: Vec<PathBuf>,
+    /// Folders that go after them, and only once empty.
+    pub emptied: Vec<PathBuf>,
+}
+
+impl Kept {
+    /// Each path once: the note and the logs of a run name the same session.
+    pub fn add(&mut self, other: Kept) {
+        for (list, more) in [
+            (&mut self.files, other.files),
+            (&mut self.emptied, other.emptied),
+        ] {
+            for path in more {
+                if !list.contains(&path) {
+                    list.push(path);
+                }
+            }
+        }
     }
-    path.strip_prefix(r"\\?\").unwrap_or(&path).into()
 }
 
-/// The real name of what is there, with what is gone added as written, in lower case.
-fn real(path: &str) -> String {
-    let path = Path::new(path);
-    let found = path.ancestors().find_map(|there| {
-        let real = fs::canonicalize(there).ok()?;
-        Some(real.join(path.strip_prefix(there).ok()?))
-    });
-    plain(&found.as_deref().unwrap_or(path).to_string_lossy())
-        .trim_end_matches('\\')
-        .to_lowercase()
-}
-
-/// Removes the program's own record of the session of work in `folder`, and nothing else. A record that is not surely
-/// of that work, or cannot be read, stays.
-pub fn forget_session(model: &str, id: &str, folder: &Path) -> Result<()> {
+/// What is kept of the session `id` of work in `folder`. A record that is not surely of that work is none of it; one
+/// that cannot be read is an error.
+pub fn session_files(model: &str, id: &str, folder: &Path) -> Result<Kept> {
     let Records::Ours(found) = records(model, id, folder)? else {
-        return Ok(());
+        return Ok(Kept::default());
     };
-    match provider_of(model)? {
-        Provider::Claude => claude::forget(id, &found),
-        Provider::OpenAi => codex::forget(&found),
-    }
+    Ok(match provider_of(model)? {
+        Provider::Claude => claude::files_of(id, &found)?,
+        Provider::OpenAi => Kept {
+            files: found,
+            emptied: Vec::new(),
+        },
+    })
+}
+
+/// Removes the program's own record of the session of work in `folder`, and nothing else.
+pub fn forget_session(model: &str, id: &str, folder: &Path) -> Result<()> {
+    let kept = session_files(model, id, folder)?;
+    kept.files.iter().try_for_each(|file| remove_whole(file))?;
+    kept.emptied
+        .iter()
+        .try_for_each(|folder| remove_empty(folder))
 }
 
 /// The command of one pass of a review.

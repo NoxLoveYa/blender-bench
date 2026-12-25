@@ -7,7 +7,7 @@ mod review;
 pub(crate) mod session;
 mod stagger;
 
-pub use build::{noted_work, remove_work};
+pub use build::{check_links, named, noted_work, read_note, work_root};
 pub use review::may_have_answer;
 
 use std::collections::VecDeque;
@@ -142,7 +142,7 @@ impl Work {
 
     fn saved(&self, written: Result<()>) -> Result<()> {
         if let Err(e) = &written {
-            eprintln!("{e}");
+            aside!("{e}");
             self.unwritable.store(true, Ordering::SeqCst);
         }
         (self.changed)();
@@ -347,35 +347,31 @@ fn with_session(experiment: &Experiment, run: &str) -> Result<usize> {
     Ok(at)
 }
 
-/// The transcript of the run's session, and its work folder.
-fn forget_work(experiment: &Experiment, run: &Run) {
-    if let Some(model) = recover::model(&experiment.versions, run) {
-        session::forget(model, &run.dir);
-    }
-    build::clear_work(&run.dir);
-}
-
 /// Removes what the session of a lost or cut run left, so that this runner builds it anew: the caller says that it
 /// may pay again. An error leaves the session as it was.
 fn forget_session(experiment: &mut Experiment, run: &str) -> Result<()> {
     let at = with_session(experiment, run)?;
     let run = &mut experiment.runs[at];
     let model = recover::model(&experiment.versions, run);
+    // Not given up while its work folder cannot be removed with it.
+    if let Some(folder) = read_note(&run.dir)? {
+        check_links(&folder)?;
+    }
     // Read while the note still names it.
     let transcript = model.and_then(|model| session::transcript(model, &run.dir));
     // This gives the old session up: nothing of it is removed before, and nothing after is an error.
     session::note_nothing_spent(&run.dir)?;
     run.outcome = Outcome::default();
     if let Err(e) = write_json(&run.dir.join("outcome.json"), &run.outcome) {
-        eprintln!("{e}");
+        aside!("{e}");
     }
+    build::clear_work(&run.dir);
     if let (Some(model), Some(transcript)) = (model, &transcript) {
         session::forget_transcript(model, transcript);
     }
-    build::clear_work(&run.dir);
     // What stays, the build removes before it launches anything.
     if let Err(e) = session::clear(&run.dir) {
-        eprintln!("{e}");
+        aside!("{e}");
     }
     Ok(())
 }
@@ -403,7 +399,8 @@ pub fn leave_out(store: &Store, id: &str, run: &str) -> Result<()> {
     run.outcome.lost = false;
     // First, so that nothing is removed of a run that stays as it was.
     write_json(&run.dir.join("outcome.json"), &run.outcome)?;
-    forget_work(&experiment, &experiment.runs[at]);
+    let run = &experiment.runs[at];
+    session::discard(recover::model(&experiment.versions, run), &run.dir);
     Ok(())
 }
 
@@ -437,13 +434,13 @@ fn run(work: &Work) {
                 .name(THREAD.into())
                 .spawn_scoped(scope, || builder(work));
             if let Err(e) = spawned {
-                eprintln!("no thread: {e}");
+                aside!("no thread: {e}");
             }
         }
     });
     let now = match work.store.experiment(&work.experiment.id) {
         Ok(now) => now,
-        Err(e) => return eprintln!("{e}"),
+        Err(e) => return aside!("{e}"),
     };
     for run in now.runs.iter().filter(|r| r.outcome.state == State::Built) {
         if work.stopped() {

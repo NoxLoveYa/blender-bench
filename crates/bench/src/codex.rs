@@ -160,7 +160,7 @@ fn without_skills(folders: &[PathBuf]) -> Result<Option<String>> {
 
 /// Where Codex keeps its sessions, and how far down: `sessions/<year>/<month>/<day>/`. Tests have a folder of their
 /// own.
-fn kept() -> [(PathBuf, u32); 2] {
+pub fn kept() -> [(PathBuf, u32); 2] {
     let home = if testing() {
         state_dir().join("codex")
     } else {
@@ -183,13 +183,6 @@ pub fn records(id: &str) -> Result<Vec<PathBuf>> {
         found.extend(find_named(&folder, depth, &is_rollout_of(id))?);
     }
     Ok(found)
-}
-
-/// Removes these rollout files, and no other.
-pub fn forget(records: &[PathBuf]) -> Result<()> {
-    records
-        .iter()
-        .try_for_each(|file| fs::remove_file(file).map_err(at(file)))
 }
 
 /// What every session gets. `codex exec resume` refuses two of the options, so for it one is said as a setting;

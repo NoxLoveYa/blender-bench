@@ -10,7 +10,7 @@ use crate::files::{at, read_json, write_json};
 use crate::freeze::now;
 use crate::letters::shuffled;
 use crate::store::check_id;
-use crate::{Experiment, GRADES, Grade, Judgement, Result, State, Store};
+use crate::{Experiment, GRADES, Grade, Judgement, Result, State, Store, worker};
 
 const FILE: &str = "judgement.json";
 const STALE: &str = "The notes of this benchmark were saved elsewhere, such as in another window, since you read \
@@ -66,13 +66,15 @@ pub fn read(experiment: &Path) -> Result<Option<Judgement>> {
     file.is_file().then(|| read_json(&file)).transpose()
 }
 
-/// A finished experiment as it is while no other process writes its judgement; that lasts as long as the file.
-fn opened(store: &Store, id: &str) -> Result<(File, PathBuf, Experiment)> {
+/// A finished experiment as it is while no other process writes its judgement or removes it; that lasts as long as the
+/// files.
+fn opened(store: &Store, id: &str) -> Result<([File; 2], PathBuf, Experiment)> {
     check_id(id)?;
     let folder = store.experiment_dir(id);
     if !folder.join("experiment.json").is_file() {
         return Err(format!("there is no benchmark \"{id}\""));
     }
+    let hold = worker::hold(store, id)?;
     let path = folder.join("judgement.lock");
     let lock = File::options()
         .write(true)
@@ -87,7 +89,7 @@ fn opened(store: &Store, id: &str) -> Result<(File, PathBuf, Experiment)> {
             "\"{id}\" is not finished: a ranking needs all its pictures"
         ));
     }
-    Ok((lock, folder, experiment))
+    Ok(([hold, lock], folder, experiment))
 }
 
 /// The stored one, else a new one with its letters drawn.

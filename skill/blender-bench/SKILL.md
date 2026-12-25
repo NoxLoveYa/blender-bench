@@ -37,6 +37,8 @@ The owner can grade the results blind, from 1 to 10, and write notes, in the win
   gives only `counts`, no `runs`: do not tell them the time or state of a run from `show` either.
 - `notes <id>` reads their ranking and notes. Only when the owner asks for it. The versions are ordered by their
   `mean_grade`; a ranking made before there were grades has none, and goes by `wins`.
+- While `human` is `waiting`, a `reason` or an error says only what kind of trouble it is and the next command. `show`
+  says more, and may tell which version is which: use it to fix the trouble, and do not pass that on.
 
 ## A normal run
 
