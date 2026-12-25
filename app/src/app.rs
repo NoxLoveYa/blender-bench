@@ -18,7 +18,7 @@ use crate::preferences::{Last, LastReviewer};
 use crate::reviews;
 use crate::screens::{compare, home, menu, new, rank, ranking, review, runs, version};
 use crate::source::Source;
-use crate::ui::{Answer, Benchmark, Home, MainWindow, Nav, Question, Screen, Shell};
+use crate::ui::{Answer, Benchmark, Home, MainWindow, Nav, Preferences, Question, Screen, Shell};
 use crate::watch::{Damaged, News, Watch};
 use crate::words;
 use bench::figures::Counts;
@@ -548,6 +548,7 @@ impl App {
         match screen {
             Screen::Home => self.refresh(),
             Screen::New => new::entered(self),
+            Screen::Settings => self.read_skills_repo(),
             _ => {}
         }
         self.0.screen.set(screen);
@@ -886,6 +887,34 @@ impl App {
 
     pub fn open_cases_folder(&self) {
         self.open_folder(self.cases_dir());
+    }
+
+    fn read_skills_repo(&self) {
+        self.work(
+            |source| source.skills_repo(),
+            |app, repo| {
+                let line = match repo {
+                    Ok(repo) => format!("New benchmarks copy them from {}", repo.display()),
+                    Err(trouble) => trouble,
+                };
+                let window = app.window();
+                window
+                    .global::<Preferences>()
+                    .set_skills_repo(line.as_str().into());
+            },
+        );
+    }
+
+    pub fn set_skills_repo(&self, repo: PathBuf) {
+        self.work(
+            move |source| source.set_skills_repo(&repo),
+            |app, saved| {
+                if let Err(trouble) = saved {
+                    app.kit().error(&trouble);
+                }
+                app.read_skills_repo();
+            },
+        );
     }
 
     /// Reads the cases, versions and limit for the screen of a new benchmark, and checks this version there.

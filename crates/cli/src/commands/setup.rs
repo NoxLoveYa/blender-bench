@@ -141,7 +141,7 @@ pub fn models(args: Args) -> Result<Output> {
 pub fn commits(args: Args) -> Result<Output> {
     args.none()?;
     let limit = args.number("limit")?.unwrap_or(20);
-    let repo = bench::skills_repo();
+    let repo = bench::skills_repo()?;
     let commits: Vec<Value> = bench::skill_commits(&repo, limit)?
         .iter()
         .map(|c| json!({ "hash": c.hash, "date": c.date, "subject": c.subject }))

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Settings has a "Skills repo" folder; `bbench` uses the same one.
+- In a new version, "Skills" is now called "Skills and agent": the agent prompt was always copied along with the skills.
+
 ## 0.1.0 - 2026-12-25
 
 First release.

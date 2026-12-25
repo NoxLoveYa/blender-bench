@@ -379,7 +379,8 @@ only reads (`notes`).
 
 ## Environment
 
-`BENCH_SKILLS_REPO` (default `D:\Project\blender-dev-agents`), `BLENDER_EXE` (default Blender 5.3 in Program Files),
+`BENCH_SKILLS_REPO` (it wins over the folder chosen in Settings, which is kept in `skills-repo.txt` in the state folder for
+the windows and `bbench`; default `D:\Project\blender-dev-agents`), `BLENDER_EXE` (default Blender 5.3 in Program Files),
 `BENCH_CLAUDE` and `BENCH_CODEX` (stand-ins for `claude.exe` and `codex.exe`, to try the runner without a model), `BLENDER_BENCH_ROOT` (the folder
 with `cases` and `versions`; without it, the nearest one over the exe, the source it was built from or the current
 folder: `Store::find`),

@@ -22,6 +22,9 @@ pub trait Source: Send + Sync {
     /// Never over a version that has the id.
     fn add_version(&self, version: &Version) -> Result<()>;
     fn commits(&self) -> Result<Vec<SkillCommit>>;
+    /// The folder that holds the skills and the agent prompt.
+    fn skills_repo(&self) -> Result<PathBuf>;
+    fn set_skills_repo(&self, repo: &Path) -> Result<()>;
     /// Of every experiment, in any order.
     fn ids(&self) -> Result<Vec<String>>;
     /// Another number after each change of the experiment's files. Quick: it reads none of them.

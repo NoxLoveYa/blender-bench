@@ -763,6 +763,14 @@ impl Source for Demo {
         bench::DEFAULT_LIMIT
     }
 
+    fn skills_repo(&self) -> Result<PathBuf> {
+        Ok(r"C:\Users\Sam\blender-skills".into())
+    }
+
+    fn set_skills_repo(&self, _repo: &Path) -> Result<()> {
+        Err("The demo has no folders.".into())
+    }
+
     fn commits(&self) -> Result<Vec<SkillCommit>> {
         let commit = |hash: &str, date: &str, subject: &str| SkillCommit {
             hash: hash.into(),

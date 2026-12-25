@@ -22,7 +22,7 @@ mod store;
 mod worker;
 
 pub use detach::{ascii, launch};
-pub use freeze::skills_repo;
+pub use freeze::{set_skills_repo, skills_repo};
 pub use letters::letter;
 pub use model::*;
 pub use places::{DEFAULT_LIMIT, MOST_PLACES, jobs_at_work, limit, set_limit, state_dir, testing};

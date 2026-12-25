@@ -1,11 +1,13 @@
 //! Makes an experiment: a frozen copy of the case and of each version's skills.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::files::{at, copy_dir, entries, is_link, write_json};
+use crate::files::{at, copy_dir, entries, is_link, patiently, write_json, write_text};
+use crate::places::state_dir;
 use crate::store::{self, ExperimentFile, check_id};
 use crate::{
     Case, Experiment, NewExperiment, Outcome, Result, ReviewState, SkillCommit, Skills, Store,
@@ -15,10 +17,54 @@ use crate::{process, reviews};
 
 const SKILLS_REPO: &str = r"D:\Project\blender-dev-agents";
 
-/// Where the skills come from: `BENCH_SKILLS_REPO`, else the owner's repo.
-pub fn skills_repo() -> PathBuf {
-    std::env::var_os("BENCH_SKILLS_REPO").map_or_else(|| PathBuf::from(SKILLS_REPO), PathBuf::from)
+const VARIABLE: &str = "BENCH_SKILLS_REPO";
+
+/// Where the skills and the agent prompt come from: `BENCH_SKILLS_REPO`, else the folder chosen in the settings, else
+/// the owner's repo.
+pub fn skills_repo() -> Result<PathBuf> {
+    if let Some(repo) = std::env::var_os(VARIABLE) {
+        return Ok(repo.into());
+    }
+    Ok(chosen_repo(&repo_file())?.unwrap_or_else(|| SKILLS_REPO.into()))
 }
+
+/// For the windows and `bbench` alike, from the next version or benchmark on.
+pub fn set_skills_repo(repo: &Path) -> Result<()> {
+    if std::env::var_os(VARIABLE).is_some() {
+        return Err(format!("{VARIABLE} is set, and it wins over this choice"));
+    }
+    choose_repo(&repo_file(), repo)
+}
+
+fn repo_file() -> PathBuf {
+    state_dir().join("skills-repo.txt")
+}
+
+/// One that is there and does not read is an error: other skills than the chosen ones must not be measured.
+fn chosen_repo(file: &Path) -> Result<Option<PathBuf>> {
+    match patiently(|| fs::read_to_string(file)) {
+        Ok(text) => Ok(Some(text.into())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(at(file)(e)),
+    }
+}
+
+fn choose_repo(file: &Path, repo: &Path) -> Result<()> {
+    if !repo.join("skills").is_dir() {
+        return Err(format!(
+            "{} has no \"skills\" folder. Choose the folder that holds it.",
+            repo.display()
+        ));
+    }
+    let text = repo
+        .to_str()
+        .ok_or_else(|| format!("{} is no plain path", repo.display()))?;
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder).map_err(at(folder))?;
+    }
+    write_text(file, text)
+}
+
 const FRAMES: u64 = 24;
 
 pub fn is_video(path: &Path) -> bool {
@@ -83,7 +129,7 @@ pub fn check(store: &Store, new: &NewExperiment) -> Result<(Case, Vec<Version>)>
         let version = store::version(store, id)?;
         store::check_version(&version)?;
         if let Skills::Commit(commit) = &version.skills {
-            commit_files(&skills_repo(), commit)?;
+            commit_files(&skills_repo()?, commit)?;
         }
         versions.push(version);
     }
@@ -226,7 +272,7 @@ fn fill(
             extract_frames(&file)?;
         }
     }
-    let repo = skills_repo();
+    let repo = skills_repo()?;
     for version in versions {
         let target = folder.join("versions").join(&version.id);
         fs::create_dir_all(&target).map_err(at(&target))?;
@@ -430,6 +476,20 @@ mod tests {
         assert!(made.status.success(), "{made:?}");
         assert!(check_case(&case("refs/own.png"), &folder).is_err());
         fs::remove_dir(folder.join("refs")).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_chosen_skills_folder_is_kept_only_when_it_holds_skills() {
+        let root = std::env::temp_dir().join(format!("bench-repo-{}", std::process::id()));
+        let (file, repo) = (root.join("state/skills-repo.txt"), root.join("mine é"));
+        fs::create_dir_all(repo.join("skills")).unwrap();
+        assert_eq!(chosen_repo(&file), Ok(None));
+        choose_repo(&file, &repo).unwrap();
+        assert!(choose_repo(&file, &repo.join("skills")).is_err());
+        assert_eq!(chosen_repo(&file), Ok(Some(repo)));
+        fs::write(&file, [0xff]).unwrap();
+        assert!(chosen_repo(&file).is_err());
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -508,6 +508,9 @@ export global Preferences {
     // 0 follows the system, 1 is light, 2 dark.
     in property <int> theme;
     in property <bool> autostart;
+    // The line that names the folder.
+    in property <string> skills-repo;
+    callback skills-repo-asked();
     callback theme-picked(int);
     callback autostart-toggled(bool);
 }

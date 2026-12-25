@@ -246,13 +246,13 @@ pub fn add_version(store: &Store, version: &Version) -> Result<()> {
     match &version.skills {
         Skills::None => {}
         Skills::WorkingCopy => {
-            let skills = skills_repo().join("skills");
+            let skills = skills_repo()?.join("skills");
             if !skills.is_dir() {
                 return Err(format!("{} is not there", skills.display()));
             }
         }
         Skills::Commit(commit) => {
-            commit_files(&skills_repo(), commit)?;
+            commit_files(&skills_repo()?, commit)?;
         }
     }
     let folder = store.root().join("versions");

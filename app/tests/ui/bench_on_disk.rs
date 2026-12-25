@@ -145,6 +145,12 @@ impl Source for Bench {
     fn commits(&self) -> Result<Vec<SkillCommit>> {
         Ok(Vec::new())
     }
+    fn skills_repo(&self) -> Result<PathBuf> {
+        self.disk.skills_repo()
+    }
+    fn set_skills_repo(&self, repo: &Path) -> Result<()> {
+        self.disk.set_skills_repo(repo)
+    }
     fn ids(&self) -> Result<Vec<String>> {
         // As the engine does it: also one whose main file is gone.
         let folders = fs::read_dir(self.root.join("experiments"));

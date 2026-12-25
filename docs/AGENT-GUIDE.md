@@ -238,7 +238,7 @@ Read the notes only when the owner asks you to.
 | `models` | the models to offer | `models[]`: `id`, `title`, `provider` (the program), `account`, `efforts` |
 | `versions` | the versions | `versions[]`: `id`, `title`, `model`, `effort`, `skills`, `file` |
 | `version add <id> --title --model --effort --skills none\|working-copy\|<commit>` | a new version; never over one | `version` as above |
-| `commits [--limit n]` | commits of the skills repo, newest first (20) | `repo`, `commits[]`: `hash`, `date`, `subject` |
+| `commits [--limit n]` | commits of the skills repo (the owner chooses its folder in the window's Settings), newest first (20) | `repo`, `commits[]`: `hash`, `date`, `subject` |
 | `plan` + options of `start` | checks and counts, starts nothing (`--by` not needed) | the fields of `start` without `id`, `dir` |
 | `start --case --versions "a,b" --builds 1-5 [--parallel 1-4] [--title] [--reviewer <model>[:<effort>]] [--human first\|later] --by <name>` | makes the benchmark and starts it (`--parallel` is 2; no review without `--reviewer`; `--human` is `later`) | `id`, `dir`, `case`, `versions[]`, `builds_per_version`, `parallel`, `builds`, `minutes_per_build`, `longest_minutes`, `places`, `human_first`, `reviewer`, `review_sessions` (3 or 0), `review_sessions_most` (6 or 0), `spends[]` (`account`, `builds`, `review_sessions`, `review_sessions_most`), `warning` |
 | `list` | all benchmarks, newest first | `root`, `experiments[]` (summary), `damaged[]`: `id`, `error` |

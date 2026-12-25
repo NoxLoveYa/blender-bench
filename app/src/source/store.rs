@@ -64,7 +64,15 @@ impl Source for Disk {
     }
 
     fn commits(&self) -> Result<Vec<SkillCommit>> {
-        bench::skill_commits(&bench::skills_repo(), COMMITS)
+        bench::skill_commits(&bench::skills_repo()?, COMMITS)
+    }
+
+    fn skills_repo(&self) -> Result<PathBuf> {
+        bench::skills_repo()
+    }
+
+    fn set_skills_repo(&self, repo: &Path) -> Result<()> {
+        bench::set_skills_repo(repo)
     }
 
     fn ids(&self) -> Result<Vec<String>> {

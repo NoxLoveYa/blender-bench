@@ -59,6 +59,22 @@ export component SettingsScreen inherits PageScreen {
             }
 
             SettingGroup {
+                title: "Skills";
+
+                SettingRow {
+                    title: "Skills repo";
+                    text: Preferences.skills-repo;
+                    wrap: true;
+
+                    Button {
+                        text: "Choose a folder";
+                        small: true;
+                        clicked => { Preferences.skills-repo-asked(); }
+                    }
+                }
+            }
+
+            SettingGroup {
                 title: "Cases";
 
                 SettingRow {

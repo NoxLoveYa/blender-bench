@@ -70,6 +70,7 @@ fn open(
     window.set_name(NAME.into());
     preferences::connect(&app, window, Some(shared_folder(args.demo)));
     connect_autostart(&app, window, args)?;
+    connect_skills_repo(window);
     let demo = args.demo;
     app.on_new_window(move |args| {
         let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
@@ -166,6 +167,29 @@ fn shared_folder(demo: bool) -> PathBuf {
         true if bench::testing() => folder.join(DEMO_ID),
         true => folder.with_file_name(DEMO_ID),
     }
+}
+
+/// The dialog runs on a thread of its own, so that the window goes on drawing behind it.
+fn connect_skills_repo(window: &MainWindow) {
+    let weak = window.as_weak();
+    window
+        .global::<Preferences>()
+        .on_skills_repo_asked(move || {
+            let Some(window) = weak.upgrade() else { return };
+            let dialog = rfd::FileDialog::new()
+                .set_title("The folder that holds \"skills\" and \"agents\"")
+                .set_parent(&window.window().window_handle());
+            std::thread::spawn(move || {
+                let Some(repo) = dialog.pick_folder() else {
+                    return;
+                };
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = App::current() {
+                        app.set_skills_repo(repo);
+                    }
+                });
+            });
+        });
 }
 
 /// Windows keeps it.

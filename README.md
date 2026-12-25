@@ -17,7 +17,7 @@ folder of your own and start `blender-bench.exe`. Keep its folders together: `ca
 the results go to `experiments` beside them. The programs are not signed, so Windows may warn at the first start.
 
 The versions "skills of 4b14dec" need a clone of [blender-dev-agents](https://github.com/NoxLoveYa/blender-dev-agents);
-set `BENCH_SKILLS_REPO` to its folder. Those without skills need nothing more.
+choose its folder under Settings, "Skills repo". Those without skills need nothing more.
 
 From source, with Rust 1.95:
 
