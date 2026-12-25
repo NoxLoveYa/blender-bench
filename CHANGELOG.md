@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 - 2026-12-25
 
 - A benchmark that is not running can be removed from the list: its results, pictures, ranking and notes, its work
   folders and what Claude Code and Codex kept of its sessions. Cases and versions stay.
