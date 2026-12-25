@@ -853,6 +853,10 @@ impl App {
     }
 
     fn stop(&self, id: String) {
+        // Not once it has stopped: see also `live::look`.
+        if self.data(|d| d.open.as_deref() == Some(&id)) {
+            self.allow_converting(false);
+        }
         self.change(id, words::NOT_STOPPED, |source, id| source.stop(id));
     }
 

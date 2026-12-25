@@ -112,10 +112,12 @@ it, so that a stop after the click wins.
 While a blind benchmark runs, `LiveScreen` (`app/src/screens/live.rs`) stands where its results would be: a tile for
 each build, and under them how far the whole benchmark is. The tile of a build at work shows the latest render of its
 model, what the agent does now and its time so far. Once the build is over (`viewport::is_over`) its model stands there
-in 3D; its last render stays until that shows, or for good if there is no model. A click opens a tile large. The window
+in 3D; its last render stays until that shows, or for good if there is no model (a model so far that shows there stays
+too: see "Viewports in the window"). A click opens a tile large. The window
 asks `Source::activity` and `Source::render` for it once a second, one look at a time, on a thread of its own, and only
 while it is visible and that page or Runs is open: Stop, Continue and what else the user asks for never wait behind a
-long log or a large render. What a look has not begun when the page is left is dropped. `Disk` keeps a `bench::Follower`
+long log or a large render. What a look has not begun when the page is left is dropped, and a model that it measures is
+given up. `Disk` keeps a `bench::Follower`
 and a `bench::Renders` for each build at work, which only read, so the agent notices nothing. A render is decoded and
 scaled there too, and the window holds it only in the size of its place. Nothing on the page moves but the short fade to
 a new render, as builds are timed on the same PC. When the benchmark does not run, `HiddenScreen` stands there.
@@ -402,8 +404,8 @@ Agents save the `.blend` long before they export a `.glb`, so the app converts i
   after the `.glb` that shows was written, as agents save the one and export the other just after. A newer `.glb` ends
   a conversion, and what is older than the model that shows never comes back.
 - **When**: only while a page shows these models in 3D (`Source::allow_converting`); a build that is over, a page that
-  is left, a stop and the end of the app end it at once. At most one a minute per build, one Blender at a time for all
-  windows (`blender.lock`), a build without a model first, then the one with the oldest.
+  is left, another benchmark that opens, a stop and the end of the app end it at once. At most one a minute per build,
+  one Blender at a time for all windows (`blender.lock`), a build without a model first, then the one with the oldest.
 - **The build does not notice it**: a copy is converted, in a folder of the app, by a Blender at idle priority with 2
   threads, no window, no graphics card and at most 4 GB, in a job object. A conversion that fails, gives nothing or
   takes 3 minutes is not tried again until the file changes, and nothing tells of it.
@@ -458,6 +460,9 @@ Any other failure leaves the run `Built`, and the next start tries again.
     soon as its file says how large it is; one that only asks for another size is guessed from the model that is there.
   - When no other is under way, a model that shows nothing yet, one that has to become smaller and a match go ahead
     however much they take: the total may then be over the budget by that one, but something always moves on.
+  - That counts the card. On the way there a load also holds its file, its meshes and each picture in full size, so
+    of the files over 64 MB (`LARGE`) only one is loaded at a time, and of all pictures over 4096 x 4096 only one is
+    unpacked at a time. What is smaller loads beside them.
 - **Updates**: a view that asks for another model with `update: Some(time)` says that it is a newer version of the one
   shown there, in a file of its own. The old one stays until the new one is ready, also if that never happens, and then
   turns into it. With `None` it is another model: plain swap; with a time of zero the new one takes over once it is
@@ -503,9 +508,9 @@ own `.glb` or one made of its `.blend`, and
 each newer one in its place: the one before turns into it, or just gives way if Windows is set to show no animations.
 Until the new one is drawn, the one before stays, and also when it cannot be shown (`State::is_update` knows that a
 model takes the place of another). When the build is over its own model takes over,
-unless it is the same bytes. If that one cannot be shown, the last one of the build at work stays, marked "So far",
-until there are flat pictures, and for good if there are none. Without a graphics card, and with names shown (Runs),
-there are renders only.
+unless it is the same bytes. If that one cannot be shown, or the build ended without any, the last one of the build at
+work stays, marked "So far", until there are flat pictures, and for good if there are none. Without a graphics card, and
+with names shown (Runs), there are renders only.
 Its `.slint` side is `Viewport { arranged, slot }` (`app/ui/viewport.slint`), with what these screens share:
 `ModelGrid` places many, `ModelAngles`, `ModelButton`, `ModelHelp`, `NamePlate` and `MarkPlate` lie on one, and
 `ReferenceLarge` stands beside them. Only one screen has the viewports at a time (`Arrangement`). To use them on another:
