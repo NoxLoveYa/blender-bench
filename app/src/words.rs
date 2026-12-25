@@ -729,7 +729,7 @@ pub fn pause(experiment: &Experiment) -> (String, String) {
     if experiment.hides_order() && is(State::Building) {
         return (
             "The builds are at work".into(),
-            "This benchmark was made by an older Blender Bench, which builds the versions in the order they were chosen. So that nothing tells them apart, this page only counts the builds.".into(),
+            "A blind benchmark made with an older Blender Bench has no live pictures. You rank the results once all builds are finished.".into(),
         );
     }
     if Counts::of(experiment).is_finished() {

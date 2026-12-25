@@ -37,7 +37,7 @@ Known limits:
   short. They are paid again only when you ask.
 - On a drive such as exFAT, a benchmark cannot be removed in the app: delete its folder by hand.
 - Work folders of builds that 0.1.0 left unfinished can stay when a benchmark is removed; the message names them.
-- A blind benchmark made by 0.1.0 only counts its builds while it runs, as their order would tell the versions.
+- A blind benchmark made by 0.1.0 has no live pictures: while it runs, it only counts its builds.
 - The cost of a stopped Claude build is unknown.
 - The programs are not signed, so Windows may warn at the first start.
 
