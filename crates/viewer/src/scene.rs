@@ -16,6 +16,20 @@ const MOST_VERTICES: usize = 5_000_000;
 const MOST_INDICES: usize = 30_000_000;
 /// A see-through primitive is a part of its own, to be sorted; more than this are joined.
 const MOST_PARTS: usize = 2000;
+/// What makes the tangents recurses once for each triangle around a place, which ends the program when the stack is
+/// full. Triangles around a place with more corners than this get none.
+const MOST_AROUND: usize = 1000;
+/// It also takes the square of that number for each place. Beyond the few, those squares are counted, up to this.
+const FEW_AROUND: usize = 32;
+const MOST_SQUARES: usize = 1 << 28;
+
+/// What the model may still take.
+struct Room {
+    vertices: usize,
+    indices: usize,
+    /// For the squares of the corners around crowded places.
+    squares: usize,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -89,9 +103,9 @@ pub fn build(glb: &Glb, surfaces: &[Surface], stop: &dyn Fn() -> bool) -> Result
 }
 
 /// Only where the vertices stand, in Blender's axes and the units of the file.
-pub fn points(glb: &Glb, surfaces: &[Surface]) -> Result<Vec<Vec3>> {
+pub fn points(glb: &Glb, surfaces: &[Surface], stop: &dyn Fn() -> bool) -> Result<Vec<Vec3>> {
     let mut points = Vec::new();
-    each(glb, surfaces, &|| false, |_, soup| {
+    each(glb, surfaces, stop, |_, soup| {
         points.extend(soup.positions);
     })?;
     if points.is_empty() {
@@ -108,7 +122,11 @@ fn each(
     mut take: impl FnMut(usize, Soup),
 ) -> Result<()> {
     let worlds = worlds(&glb.json.nodes)?;
-    let (mut vertices, mut indices) = (0, 0);
+    let mut room = Room {
+        vertices: MOST_VERTICES,
+        indices: MOST_INDICES,
+        squares: MOST_SQUARES,
+    };
     for index in shown(glb)? {
         if stop() {
             return Err(broken("cancelled"));
@@ -118,6 +136,8 @@ fn each(
             continue;
         };
         let mesh = get(&glb.json.meshes, mesh, "mesh")?;
+        // The node and all primitives of its mesh, before any of them is looked at.
+        glb.visit(1 + mesh.primitives.len())?;
         let weights = node.weights.as_ref().or(mesh.weights.as_ref());
         let joints = match node.skin {
             Some(skin) => joints(glb, skin, &worlds)?,
@@ -131,15 +151,16 @@ fn each(
             let material = primitive.material.unwrap_or(surfaces.len() - 1);
             let surface = get(surfaces, material, "material")?;
             let weights = weights.map_or(&[][..], Vec::as_slice);
-            let Some(mut soup) = Soup::read(glb, primitive, weights, surface)? else {
+            glb.visit(primitive.targets.len().min(weights.len()))?;
+            let Some(mut soup) = Soup::read(glb, primitive, weights, surface, &mut room)? else {
                 continue;
             };
             soup.place(worlds[index], &joints)?;
-            vertices += soup.positions.len();
-            indices += soup.indices.len();
-            if vertices > MOST_VERTICES || indices > MOST_INDICES {
-                return Err(too_large("its triangles"));
-            }
+            // Its tangents may have made more vertices than were seen before it was read.
+            let left = |room: usize, taken| room.checked_sub(taken);
+            (room.vertices, room.indices) = left(room.vertices, soup.positions.len())
+                .zip(left(room.indices, soup.indices.len()))
+                .ok_or_else(|| too_large("its triangles"))?;
             take(material, soup);
         }
     }
@@ -293,16 +314,34 @@ impl Soup {
         primitive: &Primitive,
         weights: &[f32],
         surface: &Surface,
+        room: &mut Room,
     ) -> Result<Option<Self>> {
         let mode = primitive.mode.unwrap_or(4);
         let Some(position) = primitive.attributes.position.filter(|_| mode >= 4) else {
             return Ok(None);
         };
         let attributes = &primitive.attributes;
+        // All sizes first, so that nothing is unpacked or made larger for a model that is too large.
+        let count = glb.count(position)?;
+        let corners = match primitive.indices {
+            Some(accessor) => glb.count(accessor)?,
+            None => count,
+        };
+        let corners = match mode {
+            5 | 6 => corners.saturating_sub(2).saturating_mul(3),
+            _ => corners / 3 * 3,
+        };
+        if count > room.vertices || corners > room.indices {
+            return Err(too_large("its triangles"));
+        }
+        // An attribute has a row for each position, or none.
+        let fits = |accessor| match glb.count(accessor)? {
+            length if length == 0 || length == count => Ok(accessor),
+            _ => Err(broken("attributes of different lengths")),
+        };
         let mut positions = vectors(glb.rows(position, 0.0)?);
-        let count = positions.len();
         let mut normals = match attributes.normal {
-            Some(accessor) => vectors(glb.rows(accessor, 0.0)?),
+            Some(accessor) => vectors(glb.rows(fits(accessor)?, 0.0)?),
             None => Vec::new(),
         };
         for (target, &weight) in primitive.targets.iter().zip(weights) {
@@ -314,7 +353,7 @@ impl Soup {
                 (target.normal, &mut normals),
             ] {
                 if let Some(accessor) = accessor {
-                    let moves = vectors(glb.rows(accessor, 0.0)?);
+                    let moves = vectors(glb.rows(fits(accessor)?, 0.0)?);
                     for (value, by) in list.iter_mut().zip(moves) {
                         *value += by * weight;
                     }
@@ -322,11 +361,11 @@ impl Soup {
             }
         }
         let list = |accessor: Option<usize>, rest| match accessor {
-            Some(accessor) => glb.rows::<4>(accessor, rest),
+            Some(accessor) => glb.rows::<4>(fits(accessor)?, rest),
             None => Ok(Vec::new()),
         };
         let uv = |accessor: Option<usize>| match accessor {
-            Some(accessor) => glb.rows::<2>(accessor, 0.0),
+            Some(accessor) => glb.rows::<2>(fits(accessor)?, 0.0),
             None => Ok(Vec::new()),
         };
         let indices = match primitive.indices {
@@ -351,26 +390,16 @@ impl Soup {
             return Ok(None);
         }
         if soup.normals.is_empty() {
-            soup.flatten()?;
+            soup.flatten(room.vertices)?;
         }
         if surface.normal_map() && soup.tangents.is_empty() {
-            soup.find_tangents(surface);
+            soup.find_tangents(surface, &mut room.squares);
         }
         Ok(Some(soup))
     }
 
     fn check(&self) -> Result<()> {
         let count = self.positions.len();
-        let short = |length: usize| length != 0 && length != count;
-        if short(self.normals.len())
-            || short(self.tangents.len())
-            || self.uvs.iter().any(|uv| short(uv.len()))
-            || short(self.colors.len())
-            || short(self.joints.len())
-            || short(self.weights.len())
-        {
-            return Err(broken("attributes of different lengths"));
-        }
         if self.indices.iter().any(|&i| i as usize >= count) {
             return Err(broken("an index of a vertex that is not there"));
         }
@@ -381,8 +410,8 @@ impl Soup {
     }
 
     /// Without normals every triangle is flat, so each gets vertices of its own.
-    fn flatten(&mut self) -> Result<()> {
-        if self.indices.len() > MOST_VERTICES {
+    fn flatten(&mut self, most: usize) -> Result<()> {
+        if self.indices.len() > most {
             return Err(too_large("its flat triangles"));
         }
         let old = std::mem::take(&mut self.indices);
@@ -415,7 +444,7 @@ impl Soup {
     }
 
     /// Tangents as MikkTSpace makes them, for which normal maps are baked.
-    fn find_tangents(&mut self, surface: &Surface) {
+    fn find_tangents(&mut self, surface: &Surface, squares: &mut usize) {
         let uvs: Vec<Vec2> = {
             let map = surface.normal_uv();
             let uvs = &self.uvs[map.set];
@@ -424,8 +453,10 @@ impl Soup {
             }
             uvs.iter().map(|&uv| map.apply(uv.into())).collect()
         };
+        let faces = self.faces_for_tangents(squares);
         let mut corners = Corners {
             soup: self,
+            faces,
             uvs,
             tangents: vec![[i16::MAX, 0, 0, i16::MAX]; self.indices.len()],
         };
@@ -453,6 +484,46 @@ impl Soup {
             .into_iter()
             .map(|t| Vec4::from(t.unwrap_or_default().map(|v| f32::from(v) / 32767.0)))
             .collect();
+    }
+
+    /// The triangles that get tangents. One without an area is left out: it is not seen, and it is looked for among all
+    /// others. So is one at a place that too many triangles share.
+    fn faces_for_tangents(&self, squares: &mut usize) -> Vec<u32> {
+        // As they are compared there: by their value, so both zeros are the same.
+        let place = |index: u32| (self.positions[index as usize] + Vec3::ZERO).to_array();
+        let place = |index: u32| place(index).map(f32::to_bits);
+        let triangles = self.indices.as_chunks::<3>().0;
+        let has_area = |triangle: &[u32; 3]| {
+            let [a, b, c] = triangle.map(place);
+            a != b && b != c && c != a
+        };
+        let mut around: HashMap<[u32; 3], usize> = HashMap::new();
+        for triangle in triangles.iter().filter(|t| has_area(t)) {
+            for corner in triangle {
+                *around.entry(place(*corner)).or_default() += 1;
+            }
+        }
+        // In the order of the triangles, so that the same file always gets the same.
+        for triangle in triangles.iter().filter(|t| has_area(t)) {
+            for corner in triangle {
+                let count = around.get_mut(&place(*corner));
+                if let Some(count) =
+                    count.filter(|count| (FEW_AROUND + 1..=MOST_AROUND).contains(*count))
+                {
+                    match squares.checked_sub(*count * *count) {
+                        // Paid for: the mark keeps it from being counted again.
+                        Some(left) => (*squares, *count) = (left, 0),
+                        None => *count = usize::MAX,
+                    }
+                }
+            }
+        }
+        let takes = |corner: &u32| around[&place(*corner)] <= MOST_AROUND;
+        (0..)
+            .zip(triangles)
+            .filter(|(_, triangle)| has_area(triangle) && triangle.iter().all(takes))
+            .map(|(face, _)| face)
+            .collect()
     }
 
     /// Moves it to where it stands, in Blender's axes.
@@ -530,13 +601,11 @@ fn vectors(rows: Vec<[f32; 3]>) -> Vec<Vec3> {
 
 /// A list of triangles from a list, a strip or a fan.
 fn triangles(mode: u32, mut indices: Vec<u32>) -> Result<Vec<u32>> {
-    let most = MOST_INDICES / 3;
     match mode {
         4 => {
             indices.truncate(indices.len() / 3 * 3);
             Ok(indices)
         }
-        5 | 6 if indices.len() > most => Err(too_large("a strip")),
         5 => Ok(indices
             .windows(3)
             .enumerate()
@@ -563,19 +632,26 @@ fn triangles(mode: u32, mut indices: Vec<u32>) -> Result<Vec<u32>> {
 
 struct Corners<'a> {
     soup: &'a Soup,
+    /// The triangles that are looked at.
+    faces: Vec<u32>,
     uvs: Vec<Vec2>,
+    /// For every corner of all triangles.
     tangents: Vec<[i16; 4]>,
 }
 
 impl Corners<'_> {
+    fn at(&self, face: usize, corner: usize) -> usize {
+        self.faces[face] as usize * 3 + corner
+    }
+
     fn vertex(&self, face: usize, corner: usize) -> usize {
-        self.soup.indices[face * 3 + corner] as usize
+        self.soup.indices[self.at(face, corner)] as usize
     }
 }
 
 impl Geometry for Corners<'_> {
     fn num_faces(&self) -> usize {
-        self.soup.indices.len() / 3
+        self.faces.len()
     }
 
     fn num_vertices_of_face(&self, _: usize) -> usize {
@@ -599,7 +675,8 @@ impl Geometry for Corners<'_> {
         if let Some(space) = space {
             let [x, y, z, side] = space.tangent_encoded();
             // V runs down in glTF, and up in a normal map.
-            self.tangents[face * 3 + corner] = [x, y, z, -side].map(|v| (v * 32767.0) as i16);
+            let at = self.at(face, corner);
+            self.tangents[at] = [x, y, z, -side].map(|v| (v * 32767.0) as i16);
         }
     }
 }

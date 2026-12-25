@@ -9,6 +9,8 @@ use crate::error::{Error, Problem, Result, broken, too_large};
 
 /// All numbers that one file may give. A model of 2 million triangles has about 20 million.
 const MOST_NUMBERS: usize = 100_000_000;
+/// A visit of a node or of a primitive is charged as so many of them, so a file may ask for a million.
+const VISIT: usize = 100;
 const MOST_JSON: usize = 8 << 20;
 
 /// What a file may require. Other extensions are ignored when they are optional.
@@ -405,14 +407,19 @@ impl<'a> Glb<'a> {
             return Err(broken("an accessor of another shape"));
         }
         let (kind, normal) = (accessor.component_type, accessor.normalized);
-        let mut rows = vec![[rest; N]; self.allowed(accessor.count, N)?];
+        let count = self.allowed(accessor.count, N)?;
+        // Before anything is made of it: the view may not hold so much.
+        let found = accessor
+            .buffer_view
+            .map(|view| self.elements(view, accessor.byte_offset, kind, has, count))
+            .transpose()?;
+        let mut rows = vec![[rest; N]; count];
         let fill = |row: &mut [f32; N], bytes: &[u8]| {
             for (value, bytes) in row.iter_mut().zip(bytes.chunks_exact(size(kind))) {
                 *value = number(kind, normal, bytes);
             }
         };
-        if let Some(view) = accessor.buffer_view {
-            let found = self.elements(view, accessor.byte_offset, kind, has, accessor.count)?;
+        if let Some(found) = found {
             for (row, bytes) in rows.iter_mut().zip(found) {
                 fill(row, bytes);
             }
@@ -451,6 +458,11 @@ impl<'a> Glb<'a> {
         Ok(found.map(whole).collect())
     }
 
+    /// How many rows an accessor says it has, to be checked before any of them is read.
+    pub fn count(&self, index: usize) -> Result<usize> {
+        Ok(get(&self.json.accessors, index, "accessor")?.count)
+    }
+
     /// Counts what is about to be read, so that a small file cannot ask for endless memory.
     pub fn allowed(&self, count: usize, width: usize) -> Result<usize> {
         let left = count
@@ -459,6 +471,11 @@ impl<'a> Glb<'a> {
             .ok_or_else(|| too_large("the numbers in it"))?;
         self.numbers.set(left);
         Ok(count)
+    }
+
+    /// Charges visits of nodes and primitives: the same ones may be asked for over and over, and give nothing.
+    pub fn visit(&self, count: usize) -> Result<()> {
+        self.allowed(count, VISIT).map(drop)
     }
 
     fn elements(

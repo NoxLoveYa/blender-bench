@@ -2,6 +2,8 @@
 //!
 //! Each model lies in its own ball of radius 1; `Fit` says how the ball of the old one lies in that of the new one.
 
+use std::cell::Cell;
+
 use glam::{Vec3, Vec3A};
 
 use crate::scene::Vertex;
@@ -22,6 +24,9 @@ const LARGE: f32 = 1.4;
 const MOVED: f32 = 0.01;
 /// Pieces about as near to each other as this touch.
 const TOUCH: f32 = 0.05;
+/// Leaves of the tree that one match may look into. Where many triangles lie on each other, every search looks into
+/// all of them, and that could take hours.
+const MOST_LOOKS: usize = 1 << 28;
 
 /// How one ball lies in another.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -131,13 +136,15 @@ pub struct Match {
 }
 
 impl Match {
-    /// None if there is no surface. `placed` is how the old one lies by the coordinates of the files.
+    /// None if there is no surface, or too much lies on each other to search it. `placed` is how the old one lies by
+    /// the coordinates of the files.
     pub fn new(old: (&[Vertex], &[u32]), new: (&[Vertex], &[u32]), placed: Fit) -> Option<Self> {
         let (old, new) = (Shape::new(old.0, old.1), Shape::new(new.0, new.1));
         if old.triangles.is_empty() || new.triangles.is_empty() {
             return None;
         }
-        let (mut old_tree, mut new_tree) = (Tree::new(&old), Tree::new(&new));
+        let looks = Cell::new(MOST_LOOKS);
+        let (mut old_tree, mut new_tree) = (Tree::new(&old, &looks), Tree::new(&new, &looks));
         let apart = |way: Stretch| {
             old.apart(&new_tree, way)
                 + new.apart(&old_tree, way.back()) * way.size.element_sum() / 3.0
@@ -184,7 +191,8 @@ impl Match {
             old.ways(olds, &new_tree, way, lies.back()),
             new.ways(news, &old_tree, way.back(), lies),
         ];
-        Some(Self { ways, fit })
+        // What was found after the last look is of no use.
+        (looks.get() > 0).then_some(Self { ways, fit })
     }
 }
 
@@ -653,10 +661,12 @@ struct Tree<'a> {
     facings: Vec<Vec3>,
     /// The triangles that are not found.
     left_out: Vec<bool>,
+    /// What is left of `MOST_LOOKS`.
+    looks: &'a Cell<usize>,
 }
 
 impl<'a> Tree<'a> {
-    fn new(shape: &'a Shape) -> Self {
+    fn new(shape: &'a Shape, looks: &'a Cell<usize>) -> Self {
         let count = shape.triangles.len();
         let leaves = count.div_ceil(LEAF).next_power_of_two();
         let mut boxes = vec![(Vec3A::INFINITY, Vec3A::NEG_INFINITY); leaves * 2];
@@ -684,6 +694,7 @@ impl<'a> Tree<'a> {
             leaves,
             facings,
             left_out: vec![false; count],
+            looks,
         }
     }
 
@@ -719,6 +730,10 @@ impl<'a> Tree<'a> {
                 count += 2;
                 continue;
             }
+            let Some(left) = self.looks.get().checked_sub(1) else {
+                break;
+            };
+            self.looks.set(left);
             let first = (index - self.leaves) * LEAF;
             for triangle in first..(first + LEAF).min(self.facings.len()) {
                 let hit = self.hit(triangle, at, normal);

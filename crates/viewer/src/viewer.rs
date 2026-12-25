@@ -20,8 +20,11 @@ use crate::gpu::Gpu;
 use crate::load::{self, Limits, Model};
 use crate::morph::{self, Bridge, Lens, Morph};
 
-/// What all models may take on the graphics card. Those shown share it equally; the others stay while there is room.
+/// What the viewer may take on the graphics card. The models shown share seven eighths of it equally, the rest is for
+/// the pictures; models that are not shown stay while there is room.
 const BUDGET: usize = 2 << 30;
+/// What it takes to compare two versions, beside their meshes: its pictures and shadows.
+const COMPARE: usize = 64 << 20;
 const LOADERS: usize = 3;
 const LONGEST_SIDE: u32 = 4096;
 /// Pixels that are drawn and fetched at once.
@@ -104,6 +107,11 @@ struct State {
     /// Counts the calls of `show`.
     clock: u64,
     over: bool,
+    /// `BUDGET`, but for tests.
+    budget: usize,
+    /// What the thread that draws holds for its pictures, and what the matches under way take.
+    drawing: usize,
+    matching: usize,
 }
 
 struct Wanted {
@@ -156,6 +164,8 @@ struct Pair {
     models: [Arc<Model>; 2],
     /// How the old one is still being made of the one before it.
     before: Option<Arc<Morph>>,
+    /// What matching them takes on the card.
+    takes: usize,
 }
 
 impl Pair {
@@ -185,12 +195,21 @@ struct Loading {
     stop: Arc<AtomicBool>,
     /// The file is open.
     reading: bool,
+    /// What it takes on the card, and as much again on the way there. At first the most that it may.
+    takes: usize,
+    /// Its textures were looked at, so `takes` is no upper bound any more.
+    known: bool,
 }
 
 impl Viewer {
     /// `tell` gets every event, on the one thread that draws: hand the pictures over and return soon.
     pub fn start(tell: impl FnMut(Event) + Send + 'static) -> Self {
+        Self::within(BUDGET, tell)
+    }
+
+    pub(crate) fn within(budget: usize, tell: impl FnMut(Event) + Send + 'static) -> Self {
         let shared = Arc::new(Shared::default());
+        shared.lock().budget = budget;
         let mine = shared.clone();
         thread::spawn(move || draw(&mine, tell));
         Self { shared }
@@ -248,6 +267,7 @@ impl Viewer {
                 .unwrap_or_else(|e| e.into_inner());
         }
         state.models.retain(|model, _| !model.starts_with(path));
+        self.shared.load.notify_all();
     }
 
     /// The bytes that the loaded models take on the graphics card.
@@ -440,6 +460,36 @@ impl State {
         models.map(|model| model.bytes).sum::<usize>() + morphs.sum::<usize>()
     }
 
+    /// What the loads and matches under way take; with `known` only what is no upper bound.
+    fn coming(&self, known: bool) -> usize {
+        let loads = self.models.values().filter_map(|e| e.loading.as_ref());
+        let loads = loads.filter(|loading| loading.known || !known);
+        loads.map(|loading| loading.takes).sum::<usize>() + self.matching
+    }
+
+    /// What the models may take in all.
+    fn room(&self) -> usize {
+        self.budget - self.budget / 8
+    }
+
+    /// What is left for a load or a match to take. Models that nobody looks at make room, so they do not count.
+    fn free(&self) -> usize {
+        let shown = self.shown();
+        let unseen = self
+            .models
+            .iter()
+            .filter(|(path, _)| !shown.contains(&***path));
+        let unseen = unseen.filter_map(|(_, entry)| entry.model.as_ref());
+        let unseen: usize = unseen.map(|model| model.bytes).sum();
+        let taken = self.bytes() - unseen + self.coming(false) + self.drawing;
+        self.budget.saturating_sub(taken)
+    }
+
+    /// Whether no load and no match is under way. Then one begins however much it takes, or nothing might ever load.
+    fn is_idle(&self) -> bool {
+        self.matching == 0 && self.models.values().all(|e| e.loading.is_none())
+    }
+
     /// The paths of all models that a view needs.
     fn shown(&self) -> HashSet<&Path> {
         self.views.iter().flat_map(Wanted::paths).collect()
@@ -488,9 +538,10 @@ impl State {
 
     /// The next two versions to match.
     fn pair(&mut self) -> Option<Pair> {
+        let (free, idle) = (self.free(), self.is_idle());
         let State { views, models, .. } = self;
         let model = |path: &Path| models.get(path)?.model.clone();
-        views.iter_mut().find_map(|wanted| {
+        let pair = views.iter_mut().find_map(|wanted| {
             let at_once = wanted.view.update.is_some_and(|time| time.is_zero());
             if at_once || !matches!(wanted.next, Next::Open) {
                 return None;
@@ -498,6 +549,14 @@ impl State {
             let old = wanted.behind()?.to_path_buf();
             let new = wanted.view.model.clone();
             let models = [model(&old)?, model(&new)?];
+            // The meshes are read back from the card, and the mates for them are put there.
+            let meshes = models
+                .each_ref()
+                .map(|m| m.vertices.size() + m.indices.size());
+            let takes = 2 * meshes.iter().sum::<u64>() as usize + COMPARE;
+            if takes > free && !idle {
+                return None;
+            }
             let before = wanted.turns.last().map(|turn| turn.morph.clone());
             wanted.next = Next::Making;
             Some(Pair {
@@ -505,8 +564,11 @@ impl State {
                 paths: [old, new],
                 models,
                 before,
+                takes,
             })
-        })
+        });
+        self.matching += pair.as_ref().map_or(0, |pair| pair.takes);
+        pair
     }
 
     fn paired(
@@ -561,7 +623,8 @@ impl State {
             .collect();
         unseen.sort();
         for (_, path) in unseen {
-            if self.bytes() <= BUDGET && !self.over {
+            let taken = self.bytes() + self.coming(true) + self.drawing;
+            if self.bytes() <= self.room() && taken <= self.budget && !self.over {
                 break;
             }
             if let Some(entry) = self.models.get_mut(&path) {
@@ -570,10 +633,12 @@ impl State {
         }
     }
 
-    /// The next model to load, those of the first views first, and for what.
-    fn next(&self) -> Option<(PathBuf, Limits)> {
-        let share = BUDGET / self.shown().len().max(1);
-        let crowded = self.bytes() > BUDGET;
+    /// The next model to load, those of the first views first, for what, and the most that it takes meanwhile. None
+    /// also while what there is to load does not fit beside what is under way.
+    fn next(&self) -> Option<(PathBuf, Limits, usize)> {
+        let share = self.room() / self.shown().len().max(1);
+        let crowded = self.bytes() > self.room();
+        let (free, idle) = (self.free(), self.is_idle());
         let find = |again: bool| {
             self.views.iter().find_map(|wanted| {
                 let path = &wanted.view.model;
@@ -585,7 +650,13 @@ impl State {
                     cap: self.cap(path),
                     share,
                 };
-                (!again || entry.unfit(limits, crowded)).then(|| (path.clone(), limits))
+                if again && !entry.unfit(limits, crowded) {
+                    return None;
+                }
+                let takes = entry.most(limits);
+                // Not for a picture that is only to be sharper: that one can do without.
+                let alone = idle && (!again || crowded);
+                (takes <= free || alone).then(|| (path.clone(), limits, takes))
             })
         };
         // What shows nothing yet comes before what could be sharper.
@@ -619,6 +690,16 @@ impl View {
 impl Entry {
     fn reads(&self) -> bool {
         self.loading.as_ref().is_some_and(|l| l.reading)
+    }
+
+    /// The most that a load of it takes: on the card, and as much again on the way there.
+    fn most(&self, limits: Limits) -> usize {
+        let bytes = self.model.as_ref().map_or(limits.share, |model| {
+            // At most all of it grows as its textures do.
+            let grown = (limits.cap.next_power_of_two() / model.cap).max(1) as usize;
+            model.bytes.saturating_mul(grown * grown).min(limits.share)
+        });
+        bytes.saturating_mul(2)
     }
 
     /// Whether the loaded model should be loaded again: sharper, or smaller to make room.
@@ -655,6 +736,8 @@ fn draw(shared: &Arc<Shared>, mut tell: impl FnMut(Event)) {
 fn draw_until_over(shared: &Arc<Shared>, tell: &mut impl FnMut(Event)) -> Result<()> {
     let gpu = Arc::new(Gpu::new()?);
     let mut renderer = Renderer::new(gpu.clone());
+    // Before anything is loaded beside it.
+    shared.lock().drawing = renderer.bytes();
     for _ in 0..LOADERS {
         let (shared, gpu) = (shared.clone(), gpu.clone());
         thread::spawn(move || load(&shared, &gpu));
@@ -746,7 +829,13 @@ fn wait(shared: &Shared, renderer: &mut Renderer) -> Result<Option<Work>> {
         }
         let failures = mem::take(&mut state.failures);
         let now = Instant::now();
+        let before = state.bytes() + state.drawing;
+        state.drawing = renderer.bytes();
         state.step(now);
+        // A turn is over, or the pictures got smaller: there may be room to load.
+        if state.bytes() + state.drawing < before {
+            shared.load.notify_all();
+        }
         let State { views, models, .. } = &mut *state;
         let mut batch = Vec::new();
         let mut pixels = 0;
@@ -797,13 +886,17 @@ fn load(shared: &Shared, gpu: &Arc<Gpu>) {
         if let Some(pair) = state.pair() {
             drop(state);
             let result = guarded(|| pair.matched(gpu), Problem::Broken);
-            let Pair { id, paths, .. } = pair;
+            let Pair {
+                id, paths, takes, ..
+            } = pair;
             state = shared.lock();
+            state.matching -= takes;
             state.paired(id, paths, result);
             shared.draw.notify_one();
+            shared.load.notify_all();
             continue;
         }
-        let Some((path, limits)) = state.next() else {
+        let Some((path, limits, takes)) = state.next() else {
             // While there is time, so that the first update need not wait for it.
             if !ready && state.views.iter().any(|w| w.view.update.is_some()) {
                 drop(state);
@@ -815,13 +908,7 @@ fn load(shared: &Shared, gpu: &Arc<Gpu>) {
             state = shared.load.wait(state).unwrap_or_else(|e| e.into_inner());
             continue;
         };
-        let stop = Arc::new(AtomicBool::new(false));
-        if let Some(entry) = state.models.get_mut(&path) {
-            entry.loading = Some(Loading {
-                stop: stop.clone(),
-                reading: true,
-            });
-        }
+        let stop = state.begin(&path, takes);
         drop(state);
 
         let stopped = || stop.load(Ordering::Relaxed);
@@ -832,8 +919,18 @@ fn load(shared: &Shared, gpu: &Arc<Gpu>) {
             if stopped() {
                 return Err(broken("cancelled"));
             }
+            // Its size is known before anything of it is put on the card.
+            let planned = |bytes: usize| {
+                let mut state = shared.lock();
+                let entry = state.entry(&path, &stop);
+                if let Some(loading) = entry.and_then(|e| e.loading.as_mut()) {
+                    (loading.takes, loading.known) = (bytes.saturating_mul(2), true);
+                }
+                state.tidy();
+                shared.load.notify_all();
+            };
             guarded(
-                || load::load(gpu, &bytes, limits, &stopped),
+                || load::load(gpu, &bytes, limits, &stopped, &planned),
                 Problem::Broken,
             )
         });
@@ -847,6 +944,20 @@ fn load(shared: &Shared, gpu: &Arc<Gpu>) {
 }
 
 impl State {
+    /// Notes that this model is being loaded now, and gives what stops that.
+    fn begin(&mut self, path: &Path, takes: usize) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Some(entry) = self.models.get_mut(path) {
+            entry.loading = Some(Loading {
+                stop: stop.clone(),
+                reading: true,
+                takes,
+                known: false,
+            });
+        }
+        stop
+    }
+
     /// The entry of a load, unless it was forgotten meanwhile.
     fn entry(&mut self, path: &Path, stop: &Arc<AtomicBool>) -> Option<&mut Entry> {
         self.models.get_mut(path).filter(|entry| {
@@ -894,5 +1005,51 @@ impl State {
             }
         }
         self.tidy();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the loaders begin without one of them ending.
+    fn begun(budget: usize) -> (usize, usize) {
+        let mut state = State {
+            budget,
+            // The shadows.
+            drawing: 32 << 20,
+            ..State::default()
+        };
+        state.views = (0..6)
+            .map(|id| {
+                Wanted::new(View {
+                    id,
+                    model: format!("{id}.glb").into(),
+                    width: 64,
+                    height: 48,
+                    camera: Camera::default(),
+                    pitches: Vec::new(),
+                    update: None,
+                })
+            })
+            .collect();
+        state.tidy();
+        let mut count = 0;
+        while let Some((path, _, takes)) = state.next() {
+            state.begin(&path, takes);
+            count += 1;
+        }
+        (count, state.coming(false) + state.drawing)
+    }
+
+    #[test]
+    fn loads_that_do_not_fit_together_wait_but_one_always_begins() {
+        let (count, taken) = begun(96 << 20);
+        assert!(
+            count == 2 && taken <= 96 << 20,
+            "{count} loads, {} MB",
+            taken >> 20
+        );
+        assert_eq!(begun(1 << 20).0, 1);
     }
 }
