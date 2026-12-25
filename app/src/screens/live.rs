@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher as _, RandomState};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bench::figures::Counts;
 use bench::{Activity, Experiment, Run, State as RunState};
@@ -135,8 +136,17 @@ pub struct State {
     places: RefCell<Places>,
     /// Of a viewport.
     size: Cell<Size>,
-    /// A look is under way: no other one is needed.
-    looking: Cell<bool>,
+    /// Of the look that is under way, so that no other one is queued: set when the page it is for was left.
+    looking: RefCell<Option<Arc<AtomicBool>>>,
+}
+
+impl State {
+    /// What the look under way has not begun is of no use any more.
+    fn leave(&self) {
+        if let Some(left) = self.looking.borrow().as_ref() {
+            left.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 pub fn connect(app: &App) {
@@ -154,6 +164,7 @@ pub fn connect(app: &App) {
 
 /// Another benchmark is open now.
 pub fn opened(app: &App) {
+    app.live().leave();
     app.live().places.take();
     app.window().global::<Live>().set_at(0.0);
 }
@@ -210,9 +221,9 @@ fn watched(app: &App) -> Option<Arc<Experiment>> {
 /// Reads what the builds at work do and render, if the screen that is open tells it.
 pub fn look(app: &App) {
     let Some(experiment) = watched(app) else {
-        return;
+        return app.live().leave();
     };
-    if app.live().looking.replace(true) {
+    if app.live().looking.borrow().is_some() {
         return;
     }
     let id = experiment.id.clone();
@@ -222,10 +233,12 @@ pub fn look(app: &App) {
         app.runs().picture_size()
     };
     let known = app.live().places.borrow().known(size);
-    app.work(
-        move |source| read(source, &experiment, &known, size),
+    let left = Arc::new(AtomicBool::new(false));
+    app.live().looking.replace(Some(left.clone()));
+    app.read_live(
+        move |source| read(source, &experiment, &known, size, &left),
         move |app, looks| {
-            app.live().looking.set(false);
+            app.live().looking.take();
             if app.data(|d| d.open.as_deref() != Some(&id)) {
                 return look(app);
             }
@@ -247,7 +260,12 @@ fn read(
     experiment: &Experiment,
     known: &HashSet<Build>,
     size: Size,
+    left: &AtomicBool,
 ) -> Vec<Look> {
+    let is_left = || left.load(Ordering::SeqCst);
+    if is_left() {
+        return Vec::new();
+    }
     let mut activities = source.activity(experiment);
     let runs = experiment.runs.iter().filter(is_at_work);
     let look = |run: &Run| {
@@ -255,7 +273,7 @@ fn read(
         let activity = activities.remove(&run.id)?;
         // Until its place is laid out nobody knows how large it is to be.
         let is_laid_out = width > 0 && height > 0;
-        let render = is_laid_out
+        let render = (is_laid_out && !is_left())
             .then(|| source.render(run, !known.contains(&build), width.min(height)))
             .flatten()
             .and_then(|picture| pictures::fitted(picture, width, height));

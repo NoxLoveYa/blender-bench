@@ -3,10 +3,12 @@
 use std::cell::RefCell;
 use std::fs;
 use std::rc::Rc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use bench::{Skills, Version};
 use blender_bench::source::Source as _;
-use blender_bench::ui::{Benchmark, CardMenu, Home, NewVersion, Question, Runs, Screen};
+use blender_bench::ui::{Answer, Benchmark, CardMenu, Home, NewVersion, Question, Runs, Screen};
 use blender_bench::{App, Args};
 use nuk::testing;
 use slint::platform::Key;
@@ -446,4 +448,44 @@ fn a_cut_build_that_could_go_on_is_given_up_only_from_its_menu_and_its_details()
     opened.settle();
     let asked = [("a".to_owned(), "opus-1".to_owned())];
     assert_eq!(*bench.left_out.lock().unwrap(), asked);
+}
+
+/// Waits for what another thread does.
+fn until(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < end, "no {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn stop_does_not_wait_for_a_live_read_that_hangs() {
+    let bench = Bench::new("hang");
+    bench.add("build", "Crate", "", 100, true);
+    bench.write_outcome("build", "opus-1", r#"{"state":"building","started":1}"#);
+    let opened = open_with(bench.clone(), 1280, 800);
+    opened.app.open_at("build", Screen::Runs);
+    opened.settle();
+    // A look that the last second brought is handed back, so that the next one begins anew.
+    opened.app.wait();
+
+    let hangs = bench.hangs.lock().unwrap();
+    let looks = || bench.looked.lock().unwrap().len();
+    let before = looks();
+    testing::advance(1000);
+    until("look at the agents", || looks() > before);
+    let asked = bench.asked.lock().unwrap().len();
+    opened.window.global::<Benchmark>().invoke_stopped();
+    let question = opened.window.global::<Question>();
+    if question.get_open() {
+        question.invoke_answered(Answer::Main);
+    }
+    until("stop", || *bench.stopped.lock().unwrap() == ["build"]);
+
+    // What the look had not begun when the page was left is dropped.
+    opened.app.go(Screen::Home);
+    drop(hangs);
+    opened.settle();
+    assert_eq!(bench.asked.lock().unwrap().len(), asked);
 }
