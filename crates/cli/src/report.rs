@@ -388,7 +388,9 @@ pub fn human(experiment: &Experiment) -> &'static str {
         "ranked"
     } else if judgement.is_some_and(|j| j.skipped.is_some()) {
         "skipped"
-    } else if judgement.is_some_and(|j| !j.order.is_empty() || j.has_notes()) {
+    } else if judgement
+        .is_some_and(|j| !j.order.is_empty() || !j.grades.is_empty() || j.has_notes())
+    {
         "draft"
     } else {
         "none"

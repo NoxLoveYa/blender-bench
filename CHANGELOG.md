@@ -3,6 +3,8 @@
 ## Unreleased
 
 - `crates/viewer` draws a result's `.glb` live from any side, for many viewports at once. The window does not use it yet.
+- The owner's ranking can hold a grade from 1 to 10 for each result: the order and the ranking of the versions follow
+  from the grades, and `bbench notes` shows them. Rankings made before stay as they are.
 
 ## 0.1.1 - 2026-12-25
 

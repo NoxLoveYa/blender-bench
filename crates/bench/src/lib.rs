@@ -154,14 +154,17 @@ impl Store {
         judgement::judge(self, id)
     }
 
-    /// Writes the order and the notes as they are, for drafts and later notes, and gives what is stored now: take
-    /// its `changed` for the next call. `ranked`, `blind` and `skipped` stay as stored, and after `ranked` the order
-    /// and the letters cannot change. Refused when another save came after the one that `judgement` was read from.
+    /// Writes the grades, the order and the notes, for drafts and later notes, and gives what is stored now: take
+    /// its `changed` for the next call. With grades the stored `order` is the one they give, and the given one is not
+    /// used; taking back the last grade leaves no order. `ranked`, `blind` and `skipped` stay as stored, and after
+    /// `ranked` the grades, the order and the letters cannot change. Refused when another save came after the one that
+    /// `judgement` was read from, and for a grade outside `GRADES`, of a run without a letter or of a run twice.
     pub fn save_judgement(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
         judgement::save(self, id, judgement)
     }
 
-    /// `save_judgement` that also submits the ranking: it needs at least a favourite in `order`. Once per benchmark.
+    /// `save_judgement` that also submits the ranking. With grades, every lettered result needs one; without any, at
+    /// least a favourite in `order`. Once per benchmark.
     pub fn submit_ranking(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
         judgement::submit(self, id, judgement)
     }

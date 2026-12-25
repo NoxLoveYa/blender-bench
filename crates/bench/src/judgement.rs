@@ -10,7 +10,7 @@ use crate::files::{at, read_json, write_json};
 use crate::freeze::now;
 use crate::letters::shuffled;
 use crate::store::check_id;
-use crate::{Experiment, Judgement, Result, State, Store};
+use crate::{Experiment, GRADES, Grade, Judgement, Result, State, Store};
 
 const FILE: &str = "judgement.json";
 const STALE: &str = "The notes of this benchmark were saved elsewhere, such as in another window, since you read \
@@ -41,6 +41,22 @@ impl Judgement {
         !self.overall.trim().is_empty()
             || self.runs.iter().any(|n| written(&n.better, &n.worse))
             || self.versions.iter().any(|n| written(&n.better, &n.worse))
+    }
+
+    /// The owner's grade of a run, if it has one.
+    pub fn grade(&self, run: &str) -> Option<u8> {
+        self.grades.iter().find(|g| g.run == run).map(|g| g.grade)
+    }
+
+    /// The order that the grades give, as the store writes it into `order`: the highest first, the same grade a tie,
+    /// within it by letter. A result without a grade is not named.
+    pub fn order_of_grades(&self) -> Vec<Vec<String>> {
+        let of = |grade| {
+            let runs = self.labels.iter();
+            let tie = runs.filter(|run| self.grade(run) == Some(grade));
+            tie.cloned().collect::<Vec<_>>()
+        };
+        GRADES.rev().map(of).filter(|tie| !tie.is_empty()).collect()
     }
 }
 
@@ -127,16 +143,51 @@ fn checked(experiment: &Experiment, given: &Judgement) -> Result<Judgement> {
     if given.labels != stored.labels {
         return Err("the letters of the results cannot change".into());
     }
-    if stored.ranked.is_some() && given.order != stored.order {
-        return Err("the ranking is submitted: its order cannot change".into());
+    let lettered: HashSet<&String> = stored.labels.iter().collect();
+    if given.grades.iter().any(|g| !GRADES.contains(&g.grade)) {
+        return Err("a grade is a whole number from 1 to 10".into());
     }
-    if given.order.iter().any(Vec::is_empty) {
+    check_names(
+        "a result with pictures",
+        given.grades.iter().map(|g| &g.run),
+        &lettered,
+    )?;
+    // In the order of the letters, however they were given: the same grades are then equal.
+    let graded = |run: &String| {
+        given.grade(run).map(|grade| Grade {
+            run: run.clone(),
+            grade,
+        })
+    };
+    let mut next = Judgement {
+        grades: stored.labels.iter().filter_map(graded).collect(),
+        ranked: stored.ranked,
+        blind: stored.blind,
+        skipped: stored.skipped,
+        changed: stored.changed,
+        ..given.clone()
+    };
+    if stored.ranked.is_some() {
+        if next.grades != stored.grades {
+            return Err("the ranking is submitted: its grades cannot change".into());
+        }
+        if next.grades.is_empty() && next.order != stored.order {
+            return Err("the ranking is submitted: its order cannot change".into());
+        }
+        next.order.clone_from(&stored.order);
+    } else if !next.grades.is_empty() {
+        next.order = next.order_of_grades();
+    } else if !stored.grades.is_empty() {
+        // The last grade was taken back: the order that came from the grades goes with it.
+        next.order.clear();
+    }
+    if next.order.iter().any(Vec::is_empty) {
         return Err("a place of the order has no result".into());
     }
     check_names(
         "a result with pictures",
-        given.order.iter().flatten(),
-        &stored.labels.iter().collect(),
+        next.order.iter().flatten(),
+        &lettered,
     )?;
     check_names(
         "a run of this benchmark",
@@ -148,13 +199,7 @@ fn checked(experiment: &Experiment, given: &Judgement) -> Result<Judgement> {
         given.versions.iter().map(|n| &n.version),
         &experiment.versions.iter().map(|v| &v.id).collect(),
     )?;
-    Ok(Judgement {
-        ranked: stored.ranked,
-        blind: stored.blind,
-        skipped: stored.skipped,
-        changed: stored.changed,
-        ..given.clone()
-    })
+    Ok(next)
 }
 
 pub fn judge(store: &Store, id: &str) -> Result<Judgement> {
@@ -176,6 +221,20 @@ pub fn submit(store: &Store, id: &str, given: &Judgement) -> Result<Judgement> {
         return Err(format!("\"{id}\" is ranked already"));
     }
     let mut next = checked(&experiment, given)?;
+    if !next.grades.is_empty() {
+        // Each grade is of another lettered result.
+        let missing = next.labels.len() - next.grades.len();
+        if missing > 0 {
+            let results = if missing == 1 {
+                "result has"
+            } else {
+                "results have"
+            };
+            return Err(format!(
+                "{missing} {results} no grade yet: every result needs one before the ranking is submitted"
+            ));
+        }
+    }
     if next.order.is_empty() {
         return Err("a ranking needs at least a favourite".into());
     }
@@ -332,6 +391,117 @@ mod tests {
         assert_eq!(
             (saved.ranked, saved.blind, &*saved.overall, &saved.order),
             (ranked.ranked, true, "the lid", &ranked.order)
+        );
+    }
+
+    fn graded(judgement: &Judgement, grades: &[(&str, u8)]) -> Judgement {
+        let grades = grades.iter().map(|&(run, grade)| Grade {
+            run: run.into(),
+            grade,
+        });
+        Judgement {
+            grades: grades.collect(),
+            ..judgement.clone()
+        }
+    }
+
+    #[test]
+    fn a_file_from_before_grades_reads_and_ranks_as_before() {
+        let scratch = Scratch::new("old", false, ["done", "done"]);
+        let file = scratch.0.join("experiments/e").join(FILE);
+        fs::write(&file, r#"{"labels":["b-1","a-1"],"order":[["b-1"]]}"#).unwrap();
+        let old = scratch.1.judge("e").unwrap();
+        assert!(old.grades.is_empty());
+        let ranks = crate::figures::human_ranking(&scratch.1.experiment("e").unwrap(), &old);
+        let ranks: Vec<_> = ranks
+            .iter()
+            .map(|r| (&*r.version, r.wins, r.mean_grade))
+            .collect();
+        assert_eq!(ranks, [("b", 100.0, None), ("a", 0.0, None)]);
+        // Its order is the caller's, as a draft and once submitted.
+        let draft = scratch
+            .1
+            .save_judgement("e", &favourite(&old, "a-1"))
+            .unwrap();
+        assert_eq!(draft.order, [["a-1"]]);
+        let ranked = scratch.1.submit_ranking("e", &draft).unwrap();
+        assert_eq!(ranked.order, [["a-1"]]);
+        assert!(
+            scratch
+                .1
+                .save_judgement("e", &graded(&ranked, &[("a-1", 9), ("b-1", 2)]))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_grades_set_the_order_until_it_is_submitted() {
+        let scratch = Scratch::new("grades", false, ["done", "done"]);
+        let drawn = scratch.1.judge("e").unwrap();
+        // A draft with an order from before: the first grade takes over, and the given order is not used.
+        let old = scratch
+            .1
+            .save_judgement("e", &favourite(&drawn, "a-1"))
+            .unwrap();
+        let save = |judgement: &Judgement| scratch.1.save_judgement("e", judgement).unwrap();
+        let one = save(&graded(&old, &[("b-1", 3)]));
+        assert_eq!(one.order, [["b-1"]]);
+        let two = save(&graded(&one, &[("b-1", 3), ("a-1", 8)]));
+        assert_eq!(two.order, [["a-1"], ["b-1"]]);
+        let changed = save(&graded(&two, &[("a-1", 2), ("b-1", 3)]));
+        assert_eq!(changed.order, [["b-1"], ["a-1"]]);
+        let none = save(&graded(&changed, &[]));
+        assert!(none.order.is_empty() && none.grades.is_empty());
+        let tied = save(&graded(&none, &[("a-1", 7), ("b-1", 7)]));
+        assert_eq!(tied.order, std::slice::from_ref(&drawn.labels));
+    }
+
+    #[test]
+    fn wrong_grades_are_refused_and_submitted_ones_are_fixed() {
+        let scratch = Scratch::new("wrong-grades", false, ["done", "done"]);
+        let draft = scratch.1.judge("e").unwrap();
+        for wrong in [
+            &[("a-1", 0)][..],
+            &[("a-1", 11)],
+            &[("c-1", 5)],
+            &[("a-1", 5), ("a-1", 6)],
+        ] {
+            let wrong = graded(&draft, wrong);
+            assert!(scratch.1.save_judgement("e", &wrong).is_err(), "{wrong:?}");
+        }
+        // A failed run has no letter.
+        let failed = Scratch::new("wrong-grades-failed", false, ["failed", "done"]);
+        let other = failed.1.judge("e").unwrap();
+        assert!(
+            failed
+                .1
+                .save_judgement("e", &graded(&other, &[("a-1", 5)]))
+                .is_err()
+        );
+
+        let one_missing = graded(&draft, &[("a-1", 10)]);
+        let error = scratch.1.submit_ranking("e", &one_missing).unwrap_err();
+        assert!(error.starts_with("1 result has no grade"), "{error}");
+        let ranked = scratch
+            .1
+            .submit_ranking("e", &graded(&draft, &[("a-1", 10), ("b-1", 1)]))
+            .unwrap();
+        for changed in [&[("a-1", 9), ("b-1", 1)][..], &[("a-1", 10)], &[]] {
+            let changed = graded(&ranked, changed);
+            assert!(
+                scratch.1.save_judgement("e", &changed).is_err(),
+                "{changed:?}"
+            );
+        }
+        // The same grades in another order are no change, and notes are still written.
+        let noted = Judgement {
+            overall: "the lid".into(),
+            ..graded(&ranked, &[("b-1", 1), ("a-1", 10)])
+        };
+        let saved = scratch.1.save_judgement("e", &noted).unwrap();
+        assert_eq!(
+            (&saved.grades, &saved.order, &*saved.overall),
+            (&ranked.grades, &ranked.order, "the lid")
         );
     }
 

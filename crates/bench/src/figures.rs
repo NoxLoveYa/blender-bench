@@ -151,29 +151,50 @@ pub struct HumanRank {
     /// 0 to 100: the share of the comparisons that its results won against results of other versions, a tie counting
     /// half. 50 when there is nothing to compare with.
     pub wins: f64,
-    /// From 1; equal wins share one.
+    /// The mean of the grades of its results, a failed run counting 0; 0 to 10. None for a judgement without grades,
+    /// and while none of its runs is graded or failed.
+    pub mean_grade: Option<f64>,
+    /// From 1; equal mean grades and equal wins share one.
     pub place: u32,
 }
 
-/// The versions by the owner's order, the best first; empty while the order is empty. A failed run loses against
-/// every run with pictures and ties with the other failed ones. A run that was left out is in no comparison, and a
+/// The versions by the owner's grades, or by their order in a judgement without grades, the best first; empty while
+/// there is neither. With grades the higher mean goes first and the wins break a tie. A failed run loses against
+/// every run with pictures and ties with the other failed ones. A run that was left out counts nowhere, and a
 /// version with no other has no place.
 pub fn human_ranking(experiment: &Experiment, judgement: &Judgement) -> Vec<HumanRank> {
-    if judgement.order.is_empty() {
+    let graded = !judgement.grades.is_empty();
+    // From the grades themselves, so that it also holds before the store derived the order from them.
+    let order = if graded {
+        judgement.order_of_grades()
+    } else {
+        judgement.order.clone()
+    };
+    if order.is_empty() {
         return Vec::new();
     }
+    let mean_grade = |version: &str| {
+        let runs = experiment.runs.iter().filter(|r| r.version == version);
+        let grades: Vec<f64> = runs
+            .filter_map(|run| match run.outcome.state {
+                State::Done => judgement.grade(&run.id).map(f64::from),
+                State::Failed => Some(0.0),
+                _ => None,
+            })
+            .collect();
+        mean(&grades).filter(|_| graded).map(round)
+    };
     // Version and standing of each result: the lower, the better.
     let results: Vec<(&str, usize)> = experiment
         .runs
         .iter()
         .filter_map(|run| {
             let standing = match run.outcome.state {
-                State::Done => judgement
-                    .order
+                State::Done => order
                     .iter()
                     .position(|tie| tie.contains(&run.id))
-                    .unwrap_or(judgement.order.len()),
-                State::Failed => judgement.order.len() + 1,
+                    .unwrap_or(order.len()),
+                State::Failed => order.len() + 1,
                 _ => return None,
             };
             Some((run.version.as_str(), standing))
@@ -205,13 +226,23 @@ pub fn human_ranking(experiment: &Experiment, judgement: &Judgement) -> Vec<Huma
             HumanRank {
                 version: version.id.clone(),
                 wins,
+                mean_grade: mean_grade(&version.id),
                 place: 0,
             }
         })
         .collect();
-    ranked.sort_by(|a, b| b.wins.total_cmp(&a.wins));
+    // Without grades every mean is None, so the wins alone decide. With them, a version without a mean goes last.
+    ranked.sort_by(|a, b| {
+        let means = b.mean_grade.partial_cmp(&a.mean_grade);
+        means
+            .unwrap_or(Ordering::Equal)
+            .then(b.wins.total_cmp(&a.wins))
+    });
     for i in 0..ranked.len() {
-        ranked[i].place = if i > 0 && ranked[i - 1].wins == ranked[i].wins {
+        let is_tied = i > 0
+            && ranked[i - 1].mean_grade == ranked[i].mean_grade
+            && ranked[i - 1].wins == ranked[i].wins;
+        ranked[i].place = if is_tied {
             ranked[i - 1].place
         } else {
             i as u32 + 1
@@ -344,7 +375,7 @@ pub fn averages(experiment: &Experiment, version: &str) -> Averages {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Case, Checks, Outcome, Score};
+    use crate::{Case, Checks, Grade, Outcome, Score};
 
     use super::*;
 
@@ -609,6 +640,94 @@ mod tests {
             .into_iter()
             .map(|r| (r.version, r.wins, r.place))
             .collect()
+    }
+
+    /// Version, mean grade, wins, place.
+    type Graded = (String, Option<f64>, f64, u32);
+
+    /// Versions `a` and `b`: of each run its version, its state and its grade. The order is left to the grades.
+    fn by_grades(runs: &[(&str, State, Option<u8>)]) -> Vec<Graded> {
+        let (mut experiment, _) = reviewed(&[]);
+        let mut judgement = Judgement::default();
+        for (i, &(version, state, grade)) in runs.iter().enumerate() {
+            let mut one = run(version, state, 1.0, 0.0, None);
+            one.id = i.to_string();
+            experiment.runs.push(one);
+            if let Some(grade) = grade {
+                judgement.labels.push(i.to_string());
+                judgement.grades.push(Grade {
+                    run: i.to_string(),
+                    grade,
+                });
+            }
+        }
+        human_ranking(&experiment, &judgement)
+            .into_iter()
+            .map(|r| (r.version, r.mean_grade, r.wins, r.place))
+            .collect()
+    }
+
+    fn mean_of(version: &str, mean: f64, wins: f64, place: u32) -> Graded {
+        (version.into(), Some(mean), wins, place)
+    }
+
+    #[test]
+    fn grades_rank_by_the_mean_and_then_by_the_wins() {
+        let done = |version, grade| (version, State::Done, Some(grade));
+        // `a` wins 6 of 9 comparisons, but `b` has the higher mean.
+        let runs = [
+            done("a", 10),
+            done("a", 10),
+            done("a", 1),
+            done("b", 8),
+            done("b", 8),
+            done("b", 8),
+        ];
+        assert_eq!(
+            by_grades(&runs),
+            [mean_of("b", 8.0, 33.333, 1), mean_of("a", 7.0, 66.667, 2)]
+        );
+        // The same means: the wins tell them apart.
+        let runs = [
+            done("b", 7),
+            done("b", 7),
+            done("b", 7),
+            done("a", 10),
+            done("a", 10),
+            done("a", 1),
+        ];
+        assert_eq!(
+            by_grades(&runs),
+            [mean_of("a", 7.0, 66.667, 1), mean_of("b", 7.0, 33.333, 2)]
+        );
+        // The same means and wins share a place.
+        let runs = [done("a", 8), done("a", 6), done("b", 7), done("b", 7)];
+        assert_eq!(
+            by_grades(&runs),
+            [mean_of("a", 7.0, 50.0, 1), mean_of("b", 7.0, 50.0, 1)]
+        );
+    }
+
+    #[test]
+    fn a_failed_run_counts_0_in_the_mean_grade_and_a_left_out_one_nothing() {
+        let done = |version, grade| (version, State::Done, Some(grade));
+        // One good result does not carry a version whose other build failed.
+        let runs = [
+            done("a", 9),
+            ("a", State::Failed, None),
+            done("b", 5),
+            ("b", State::LeftOut, None),
+        ];
+        assert_eq!(
+            by_grades(&runs),
+            [mean_of("b", 5.0, 50.0, 1), mean_of("a", 4.5, 50.0, 2)]
+        );
+        // All builds failed.
+        let runs = [("a", State::Failed, None), done("b", 1)];
+        assert_eq!(
+            by_grades(&runs),
+            [mean_of("b", 1.0, 100.0, 1), mean_of("a", 0.0, 0.0, 2)]
+        );
     }
 
     #[test]

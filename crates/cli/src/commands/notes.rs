@@ -12,7 +12,7 @@ fn written(better: &str, worse: &str) -> bool {
     !better.trim().is_empty() || !worse.trim().is_empty()
 }
 
-/// The order and what comes of it only once it is submitted: until then it is a draft.
+/// The grades, the order and what comes of them only once it is submitted: until then it is a draft.
 fn of(experiment: &Experiment) -> Value {
     let judgement = experiment.judgement.clone().unwrap_or_default();
     let shown = match judgement.ranked {
@@ -39,13 +39,21 @@ fn of(experiment: &Experiment) -> Value {
                 "version": rank.version,
                 "title": title(&rank.version),
                 "wins": rank.wins,
+                "mean_grade": rank.mean_grade,
             })
         })
         .collect();
     let letters: Vec<Value> = judgement
         .labels
         .iter()
-        .map(|run| json!({ "letter": letter(run), "run": run, "version": version_of(run) }))
+        .map(|run| {
+            json!({
+                "letter": letter(run),
+                "run": run,
+                "version": version_of(run),
+                "grade": shown.grade(run),
+            })
+        })
         .collect();
     let versions: Vec<Value> = judgement
         .versions

@@ -29,13 +29,14 @@ the versions by quality and time.
 
 ## The owner's own ranking
 
-The owner can rank the results blind and write notes, in the window.
+The owner can grade the results blind, from 1 to 10, and write notes, in the window.
 
 - `start ... --human first` when the owner wants to rank before they know who made what; else leave it out.
 - `wait` exit 5 (`waits-for-owner`): tell the owner that the results wait for their ranking, and end your turn.
 - While `human` is `waiting`, never tell the owner which result or version is whose, or which is better. `wait` then
   gives only `counts`, no `runs`: do not tell them the time or state of a run from `show` either.
-- `notes <id>` reads their ranking and notes. Only when the owner asks for it.
+- `notes <id>` reads their ranking and notes. Only when the owner asks for it. The versions are ordered by their
+  `mean_grade`; a ranking made before there were grades has none, and goes by `wins`.
 
 ## A normal run
 
