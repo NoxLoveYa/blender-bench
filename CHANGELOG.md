@@ -21,7 +21,9 @@
   are only "Agent 1", "Agent 2": which version each one is stays hidden until you have ranked the results. In Runs, a
   build at work says what it does now and shows its latest render.
 - While you have not ranked a blind benchmark, `bbench wait` gives how many of its runs are in each state, and no
-  longer each run with its time: that would tell which agent is which. `bbench show` still gives everything.
+  longer each run with its time: that would tell which agent is which. For the same reason `bbench` then says what
+  kind of trouble there is and what to do, in place of the engine's reason or error, and lists no version ids.
+  `bbench show` still gives everything.
 - In a new version, "Skills" is now called "Skills and agent": the agent prompt was always copied along with the skills.
 
 ## 0.1.0 - 2026-12-25

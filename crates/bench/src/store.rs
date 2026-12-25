@@ -325,6 +325,22 @@ pub fn experiments(store: &Store) -> Result<Vec<Experiment>> {
     Ok(all)
 }
 
+/// `Store::hides_names`.
+pub fn hides_names(store: &Store, id: &str) -> bool {
+    // As Windows finds the folder, whatever the case of the letters.
+    if ids(store).is_ok_and(|all| !all.iter().any(|known| known.eq_ignore_ascii_case(id))) {
+        return false;
+    }
+    if let Ok(found) = experiment(store, id) {
+        return found.hides_names();
+    }
+    let folder = store.experiment_dir(id);
+    let judgement = judgement::read(&folder).ok().flatten();
+    let decided = judgement.is_some_and(|j| j.ranked.is_some() || j.skipped.is_some());
+    let file = read_json::<ExperimentFile>(&folder.join("experiment.json"));
+    !decided && file.map_or(true, |file| file.human_first)
+}
+
 pub fn experiment(store: &Store, id: &str) -> Result<Experiment> {
     check_id(id)?;
     let folder = store.experiment_dir(id);

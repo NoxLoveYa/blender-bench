@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::experiment;
 use crate::Output;
 use crate::args::Args;
+use crate::blind;
 use crate::report;
 
 /// `<model>[:<effort>]`; the engine checks both.
@@ -53,8 +54,9 @@ pub fn review(args: Args) -> Result<Output> {
         return Err("--by is missing: say who asks, such as the name of your agent".into());
     }
     let store = Store::find()?;
-    let versions = figures::compared(&experiment(&store, id)?);
-    let review = store.review(id, &asked, by, now)?;
+    let told = |e| blind::error(&store, id, e);
+    let versions = figures::compared(&experiment(&store, id).map_err(told)?);
+    let review = store.review(id, &asked, by, now).map_err(told)?;
     Ok(Output::Json(json!({
         "id": id,
         "review": review,
@@ -124,7 +126,7 @@ pub fn ranking(args: Args) -> Result<Output> {
         return Err("--quality is 0 to 100".into());
     }
     let store = Store::find()?;
-    let experiment = experiment(&store, id)?;
+    let experiment = experiment(&store, id).map_err(|e| blind::error(&store, id, e))?;
     if experiment.hides_names() {
         return Err(format!(
             "\"{id}\" waits for the owner's blind ranking: no scores until they have ranked or skipped, in the window"
