@@ -209,29 +209,39 @@ export global Benchmark {
     callback leave-asked();
 }
 
-// A place for an agent on the page of a blind benchmark. Nothing in it may tell which run or version it is.
+// The place of a build on the page of a blind benchmark. Nothing in it may tell which run or version it is.
 export struct LiveAgent {
-    // "Agent 2": the number of the place.
+    // "Agent 2" and "2": the number of the place, which was drawn by chance.
     name: string,
-    // Said where it has no render.
+    number: string,
+    // Said where there is nothing to see.
     empty: string,
+    // The viewport with its model, once it is over; -1 before that.
+    slot: int,
+    // It has begun, so it can be looked at alone.
+    opens: bool,
     // "Running Blender"; "" until it is known.
     now: string,
     // "No sign for 4 min"; "" while it is short.
     silence: string,
-    // "4 min 22 s", "of 10 min"; "" while nobody is in the place.
+    // "4 min 22 s", "of 10 min"; "" while it is not at work.
     time: string,
     limit: string,
     // Two layers, the second over the first: the latest render is in the second when it is `turned`, and the one before
     // in the other, so that one fades into the other.
     first: image,
     second: image,
+    // The colour of their corners, for what they leave free.
+    first-ground: color,
+    second-ground: color,
     turned: bool,
 }
 
 // A blind benchmark while it runs. It names no version.
 export global Live {
     in property <[LiveAgent]> agents;
+    // The one that is shown alone; -1: all are shown.
+    in property <int> large: -1;
     // What goes on while no agent is at work.
     in property <string> pause;
     in property <string> pause-text;
@@ -243,6 +253,12 @@ export global Live {
     in-out property <length> at;
     // The place of a render, in pixels of the screen. All are of one size.
     callback sized(int, int);
+    // Alone, by its place; -1 for all of them.
+    callback opened(int);
+    // The one before or after it.
+    callback stepped(int);
+    // As in `Rank`.
+    callback key(string, bool, bool) -> bool;
 }
 
 export struct RunItem {
@@ -316,32 +332,36 @@ export global Details {
     callback folder-asked();
 }
 
+// A result with its names. Its model is in the viewport of the same number.
 export struct Tile {
     name: string,
-    // "Run 2"; "" for the reference.
+    // "Run 2"; "" for a version without a result.
     run: string,
     line: string,
     // "Quality 86"; "" without a review.
     quality: string,
-    // The icon in place of a picture that will not come.
+    // The icon in place of a model that will not come.
     blank: string,
-    picture: image,
-    ground: color,
 }
 
 export global Compare {
     in property <[Tile]> tiles;
+    // "3D", then the angles of the case, from which there are pictures. Without 3D only these, and -1 between them.
     in property <[Choice]> angles;
-    // -1 while it is turned to a frame between them.
     in property <int> angle;
-    in property <int> frame;
-    // Where the camera is, in words.
-    in property <string> degrees;
+    in property <bool> has-reference;
+    in property <image> reference;
+    in property <color> reference-ground;
+    in property <string> reference-line;
+    in-out property <bool> reference-aside: true;
+    in-out property <length> at;
     in property <[Pick]> results;
     in property <bool> one-of-each;
     in property <[MenuRow]> other-runs;
+    // The place of the reference.
     callback sized(int, int);
-    callback turned(int);
+    // As in `Rank`.
+    callback key(string, bool, bool) -> bool;
     callback angle-picked(int);
     callback result-toggled(int);
     callback results-cleared();
@@ -550,8 +570,6 @@ export global Rank {
     callback grade-settled(int, Keep);
     // A key the screen got, with Shift and with Ctrl. False: it does nothing.
     callback key(string, bool, bool) -> bool;
-    // So many tiles in so much room, none smaller than the last number: how many stand side by side.
-    pure callback across(int, length, length, length) -> int;
     callback typed(Note, int, string);
     callback settled(Note, int, Keep);
     callback names-toggled(bool);
@@ -572,6 +590,8 @@ export struct ModelView {
     height: float,
     // It cannot be shown in 3D.
     stuck: bool,
+    // There is no model, and no picture of one either.
+    none: bool,
 }
 
 // The viewports of the screen that is open: see `viewport.slint`.
@@ -580,6 +600,8 @@ export global Viewports {
     // The angles one click away, and the one the camera is at; -1 for none.
     in property <[Choice]> angles;
     in property <int> angle: -1;
+    // The same angles as a menu.
+    in property <[MenuRow]> angle-rows;
     // Nothing can be drawn in 3D here: flat pictures show.
     in property <bool> flat;
     // Another arrangement of them: each tells its size anew.
@@ -592,6 +614,9 @@ export global Viewports {
     callback zoomed(int, float, float, float);
     callback reset();
     callback angle-picked(int);
+    // So many tiles in so much room, none smaller than the fourth number and each with the last one for words under it:
+    // how many stand side by side.
+    pure callback across(int, length, length, length, length) -> int;
 }
 
 export global Preferences {

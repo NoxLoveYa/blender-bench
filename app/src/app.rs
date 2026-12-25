@@ -19,7 +19,7 @@ use crate::reviews;
 use crate::screens::{compare, home, live, menu, new, rank, ranking, review, runs, version};
 use crate::source::Source;
 use crate::ui::{Answer, Benchmark, Home, MainWindow, Nav, Preferences, Question, Screen, Shell};
-use crate::viewport::{self, Engine, Tell};
+use crate::viewport::{self, Arrangement, Engine, Tell};
 use crate::watch::{Damaged, News, Watch};
 use crate::words;
 use bench::figures::Counts;
@@ -572,11 +572,11 @@ impl App {
             Screen::Compare => compare::draw_tiles(self),
             Screen::Runs => runs::draw(self),
             Screen::Ranking => ranking::draw(self),
-            Screen::Rank => {
-                rank::draw_tiles(self);
-                viewport::draw(self);
-            }
-            _ => {}
+            Screen::Rank => rank::draw_tiles(self),
+            Screen::Settings => {}
+        }
+        if viewport::arrangement(self).is_some() {
+            viewport::draw(self);
         }
         runs::redraw_details(self);
     }
@@ -588,8 +588,11 @@ impl App {
 
     /// The camera of the viewports moved, or a flat picture stands in for a model.
     pub(crate) fn camera_moved(&self) {
-        if self.screen() == Screen::Rank {
-            rank::camera_moved(self);
+        match viewport::arrangement(self) {
+            Some(Arrangement::Rank(_)) => rank::camera_moved(self),
+            Some(Arrangement::Compare) => compare::camera_moved(self),
+            Some(Arrangement::Live { .. }) => live::load(self),
+            None => {}
         }
     }
 
@@ -706,6 +709,22 @@ impl App {
             Screen::Ranking => ranking::redraw(self),
             Screen::Rank => rank::redraw(self),
             Screen::Settings => {}
+        }
+        if live::shows(self) {
+            // The screen it stands for asked for its own pictures.
+            live::load(self);
+        }
+        // Those of a screen that is gone hold none of their files any more.
+        let is_there = match viewport::arrangement(self) {
+            None => true,
+            Some(Arrangement::Live { .. }) => live::shows(self),
+            Some(Arrangement::Rank(_)) => self.screen() == Screen::Rank,
+            Some(Arrangement::Compare) => {
+                self.screen() == Screen::Compare && self.data(|d| d.revealed().is_some())
+            }
+        };
+        if !is_there {
+            viewport::left(self);
         }
         live::look(self);
     }

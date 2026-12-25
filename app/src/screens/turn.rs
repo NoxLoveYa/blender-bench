@@ -30,22 +30,14 @@ pub struct Reference {
 }
 
 impl Camera {
-    /// The first angle of the case.
-    pub fn first(views: &[View]) -> Self {
-        views.first().map_or(Self::default(), |v| Self {
-            view: Some(0),
-            frame: nearest_frame(v.yaw),
-        })
-    }
-
-    pub fn turned(frame: i32) -> Self {
+    fn turned(frame: i32) -> Self {
         Self {
             view: None,
             frame: frame.rem_euclid(FRAMES),
         }
     }
 
-    pub fn at_angle(views: &[View], view: usize) -> Option<Self> {
+    fn at_angle(views: &[View], view: usize) -> Option<Self> {
         views.get(view).map(|v| Self {
             view: Some(view),
             frame: nearest_frame(v.yaw),
@@ -75,10 +67,6 @@ impl Camera {
     fn place(self, views: &[View]) -> (f32, f32) {
         let view = self.view.and_then(|i| views.get(i));
         view.map_or((self.frame as f32 * 10.0, PITCH), |v| (v.yaw, v.pitch))
-    }
-
-    pub fn degrees(self, views: &[View]) -> String {
-        format!("{:.0}\u{b0}", self.place(views).0.rem_euclid(360.0))
     }
 
     /// The reference picture taken from nearest to the camera, and whether it is the very same angle.
@@ -121,14 +109,11 @@ impl Camera {
         view.map_or_else(|| turned(run, self.frame), |v| shot(run, &v.name))
     }
 
-    /// Of these runs what the next `steps` of a turn show, from here outwards to both sides.
-    pub fn around(self, runs: &[&Run], steps: i32) -> Vec<PathBuf> {
-        let mut paths = Vec::new();
-        for step in 0..=steps.min(FRAMES / 2) {
-            paths.extend(runs.iter().map(|run| turned(run, self.frame + step)));
-            paths.extend(runs.iter().map(|run| turned(run, self.frame - step)));
-        }
-        paths
+    /// The next `steps` of a turn, from here outwards to both sides.
+    pub fn around(self, steps: i32) -> Vec<Self> {
+        let steps = 0..=steps.min(FRAMES / 2);
+        let both = |step| [self.frame + step, self.frame - step].map(Self::turned);
+        steps.flat_map(both).collect()
     }
 }
 

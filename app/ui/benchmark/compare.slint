@@ -1,236 +1,226 @@
 import {
-    Button, ButtonKind, Chips, Dock, Empty, Ground, Label, MenuButton, PickButton, Slider, StageScreen, TipCard, Tokens, Words
+    Button, ButtonKind, Chips, Empty, FocusMode, Icons, MenuButton, PickButton, StageScreen, TipCard, Tokens, Words
 } from "@nuk/nuk.slint";
 import { Benchmark, Compare, Nav, Screen, Tile } from "../state.slint";
 import { Shot } from "../shot.slint";
+import { MarkPlate, ModelGrid, ModelTexts, ReferenceLarge, Viewport } from "../viewport.slint";
 import { BenchmarkHead } from "head.slint";
 
-// One picture with its words.
-component Result inherits Rectangle {
-    in property <Tile> tile;
-    in property <int> index;
-    in property <length> picture-height;
-    in property <bool> stacked;
+// A line that shows whole under the pointer when it is cut.
+component Line inherits Rectangle {
+    in property <string> text;
+    in property <bool> strong;
 
-    Shot {
-        y: 0px;
-        height: root.picture-height;
-        border-radius: Tokens.radius-sheet;
-        picture: root.tile.picture;
-        ground: root.tile.ground;
-        icon: root.tile.blank;
-        tells: root.index == 0;
-        sized(w, h) => { Compare.sized(w, h); }
-    }
-
-    Rectangle {
-        x: 4px;
-        y: root.picture-height + 10px;
-        width: parent.width - 8px;
-        height: 24px;
-
-        name := Words {
-            x: 0px;
-            width: parent.width - (quality.text == "" ? 0px : quality.preferred-width + 12px);
-            height: 100%;
-            text: root.tile.name;
-            font-weight: Tokens.weight-title;
-            overflow: elide;
-        }
-
-        if name.preferred-width > name.width + 0.5px: Tooltip {
-            TipCard { text: root.tile.name; }
-        }
-
-        quality := Words {
-            x: parent.width - self.width;
-            width: self.preferred-width;
-            height: 100%;
-            text: root.tile.quality;
-            font-weight: Tokens.weight-strong;
-        }
-    }
-
-    Label {
-        x: 4px;
-        y: root.picture-height + 34px;
-        // Beside the run.
-        width: parent.width - 8px - (root.stacked || root.tile.run == "" ? 0px : 70px);
-        height: 20px;
-        text: root.tile.line;
+    line := Words {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-size: root.strong ? Tokens.text-small : Tokens.text-label;
+        font-weight: root.strong ? Tokens.weight-strong : Tokens.weight-text;
+        color: root.strong ? Tokens.ink : Tokens.soft;
         overflow: elide;
     }
 
-    // Beside the line, or under it where a tile is narrow. Its text ends or starts with the picture.
-    if root.tile.run != "": MenuButton {
-        x: root.stacked ? -5px : parent.width - self.width + 9px;
-        y: root.picture-height + (root.stacked ? 54px : 28px);
+    if line.preferred-width > root.width + 0.5px: Tooltip {
+        TipCard { text: root.text; }
+    }
+}
+
+// One model, with its name and its figures under it, where they hide nothing of it.
+component Result inherits Rectangle {
+    in property <Tile> tile;
+    in property <int> index;
+    in property <length> foot;
+    in property <bool> seen;
+    in property <bool> scrolls;
+
+    if root.tile.run != "": Viewport {
+        y: 0px;
+        height: root.height - root.foot;
+        slot: root.index;
+        free-below: true;
+        name: root.tile.name + ", " + root.tile.run;
+        seen: root.seen;
+        scrolls: root.scrolls;
+    }
+
+    // A version without a result.
+    if root.tile.run == "": Shot {
+        y: 0px;
+        height: root.height - root.foot;
+        border-radius: Tokens.radius-card;
+        icon: root.tile.blank;
+    }
+
+    MarkPlate {
+        visible: root.tile.quality != "";
+        x: parent.width - self.width - 10px;
+        y: 10px;
+        wordy: true;
+        text: root.tile.quality;
+    }
+
+    Line {
+        x: 4px;
+        y: parent.height - root.foot + 6px;
+        width: parent.width - 8px;
+        height: 20px;
+        strong: true;
+        text: root.tile.name;
+    }
+
+    Line {
+        x: 4px;
+        y: parent.height - 28px;
+        width: root.tile.run == "" ? parent.width - 8px : other.x - 4px;
+        height: 24px;
+        text: root.tile.line;
+    }
+
+    other := MenuButton {
+        visible: root.tile.run != "";
+        enabled: root.tile.run != "";
+        // Its text ends with the model.
+        x: parent.width - self.width + 9px;
+        y: parent.height - 16px - self.height / 2;
         width: self.preferred-width;
+        small: true;
         text: root.tile.run;
-        align-right: !root.stacked;
+        align-right: true;
         rows: Compare.other-runs;
         opening => { Compare.other-runs-asked(root.index); }
         picked(i) => { Compare.run-picked(root.index, i); }
     }
 }
 
-component DockRow inherits HorizontalLayout {
-    in property <string> name;
-
-    height: 32px;
-    spacing: 14px;
-
-    Words {
-        width: 64px;
-        text: root.name;
-        font-weight: Tokens.weight-strong;
-        accessible-role: none;
-    }
-
-    @children
-}
-
 export component CompareScreen inherits StageScreen {
     property <int> count: Compare.tiles.length;
-    property <length> gap: Tokens.narrow ? 14px : 20px;
-    property <length> top: root.stage-top + 12px;
-    property <bool> stacked: (root.stage-width - (root.count - 1) * root.gap) / max(1, root.count) < 250px;
-    property <length> words: root.stacked ? 86px : 62px;
-    property <length> picture-height: root.stage-height - 12px - root.words - 8px;
-    property <length> wide: min(root.picture-height * 1.3, (root.stage-width - (root.count - 1) * root.gap) / max(1, root.count));
+    // What there is to choose is on one line, or on two where that is too long.
+    property <bool> stacked: root.width < 1240px;
+    property <length> foot: root.stacked ? 72px : 32px;
+    property <length> top: root.stage-top + 14px;
+    property <length> high: root.height - Tokens.bar - root.top - 12px - root.foot - 14px;
+    property <bool> aside: Compare.has-reference && Compare.reference-aside;
+    // Beside many small models it need not be larger.
+    property <length> reference: !root.aside ? 0px
+        : min(root.count > 6 ? 360px : root.stage-width, round(root.stage-width * 0.24 / 1px) * 1px);
 
-    entered => { turn.focus(); }
+    entered => { keys.focus(); }
 
-    // Dragging a picture turns all of them.
-    if root.count > 0: TouchArea {
-        property <int> from;
-        x: root.stage-left;
-        y: root.top;
-        width: root.stage-width;
-        height: root.picture-height;
-        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down) {
-                self.from = Compare.frame;
-                turn.focus();
-            }
+    // The arrows turn without Shift here, as nothing else needs them; up and down scroll when there is more to see.
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (FocusMode.typing || event.modifiers.alt || event.modifiers.meta || root.count == 0) { return reject; }
+            if (!event.modifiers.shift && !event.modifiers.control && grid.key(event.text)) { return accept; }
+            return Compare.key(event.text, event.modifiers.shift || !event.modifiers.control, event.modifiers.control) ? accept : reject;
         }
-        moved => {
-            if (self.pressed) {
-                let steps = round((self.pressed-x - self.mouse-x) / 14px);
-                // On past the last frame, as a turntable goes.
-                Compare.turned(mod(self.from + steps + 3600, 36));
-            }
-        }
-    }
-
-    // In the middle when they leave room.
-    HorizontalLayout {
-        x: root.stage-left;
-        y: root.top;
-        width: root.stage-width;
-        height: root.picture-height + root.words;
-        alignment: center;
-        spacing: root.gap;
-
-        for tile[i] in Compare.tiles: Result {
-            width: root.wide;
-            tile: tile;
-            index: i;
-            picture-height: root.picture-height;
-            stacked: root.stacked;
-        }
-    }
-
-    VerticalLayout {
-        alignment: start;
-
-        BenchmarkHead { }
-
-        if root.count == 0 && Compare.results.length == 0: Empty {
-            title: Benchmark.built ? "There is nothing to compare" : "No results yet";
-            text: Benchmark.built ? "No build of this benchmark has a result."
-                : "The pictures are taken when no build is left, so that they slow none down.";
-            main: "Show the runs";
-            main-clicked => { Nav.go(Screen.runs); }
-        }
-
-        if root.count == 0 && Compare.results.length > 0: Empty {
-            title: "No result chosen";
-            text: "Choose up to four and see them side by side.";
-            main: "One of every version";
-            main-clicked => { Compare.one-of-each-asked(); }
-        }
-    }
-
-    Dock {
-        sheet: true;
 
         VerticalLayout {
-            alignment: space-between;
+            alignment: start;
 
-            DockRow {
-                name: "Turn";
+            BenchmarkHead { }
 
-                turn := Slider {
-                    cross-axis-self-alignment: center;
-                    name: "Turn";
-                    said: degrees.text;
-                    minimum: 0;
-                    maximum: 35;
-                    step: 1;
-                    value: Compare.frame;
-                    enabled: Compare.results.length > 0;
-                    edited(value) => { Compare.turned(round(value)); }
-                }
-
-                degrees := Words {
-                    width: 44px;
-                    horizontal-alignment: right;
-                    text: Compare.degrees;
-                    font-weight: Tokens.weight-strong;
-                    accessible-role: none;
-                }
+            if root.count == 0 && Compare.results.length == 0: Empty {
+                title: Benchmark.built ? "There is nothing to compare" : "No results yet";
+                text: Benchmark.built ? "No build of this benchmark has a result."
+                    : "The pictures are taken when no build is left, so that they slow none down.";
+                main: "Show the runs";
+                main-clicked => { Nav.go(Screen.runs); }
             }
 
-            DockRow {
-                name: "Angle";
-
-                Chips {
-                    name: "Angle";
-                    on: Ground.sheet;
-                    choices: Compare.angles;
-                    current: Compare.angle;
-                    picked(i) => { Compare.angle-picked(i); }
-                }
-
-                Rectangle { horizontal-stretch: 1; }
+            if root.count == 0 && Compare.results.length > 0: Empty {
+                title: "No result chosen";
+                text: "Choose some and see them side by side.";
+                main: "One of every version";
+                main-clicked => { Compare.one-of-each-asked(); }
             }
+        }
 
-            DockRow {
+        grid := ModelGrid {
+            visible: root.count > 0;
+            x: root.stage-left;
+            y: root.top;
+            width: root.stage-width - (root.aside ? root.reference + 14px : 0px);
+            height: root.high;
+            // On a narrower one the figures have no room.
+            least: 230px;
+            foot: 54px;
+            count: root.count;
+            at <=> Compare.at;
+
+            for tile[i] in Compare.tiles: Result {
+                x: grid.left-of(i);
+                y: grid.top-of(i);
+                width: grid.wide;
+                height: grid.high;
+                tile: tile;
+                index: i;
+                foot: grid.foot;
+                seen: grid.sees(i);
+                scrolls: grid.scrolls;
+            }
+        }
+
+        if root.aside: ReferenceLarge {
+            x: root.stage-left + root.stage-width - root.reference;
+            y: root.top;
+            width: root.reference;
+            // It ends with the last models.
+            height: root.high - (grid.scrolls ? 0px : grid.foot);
+            picture: Compare.reference;
+            ground: Compare.reference-ground;
+            line: Compare.reference-line;
+            sized(w, h) => { Compare.sized(w, h); }
+            hidden => { Compare.reference-aside = false; }
+        }
+
+        if root.count > 0: Chips {
+            x: root.stage-left;
+            y: root.top + root.high + 12px;
+            width: self.preferred-width;
+            name: "Models or pictures";
+            choices: Compare.angles;
+            current: Compare.angle;
+            picked(i) => { Compare.angle-picked(i); }
+        }
+
+        if Compare.results.length > 0: HorizontalLayout {
+            x: root.stacked ? root.stage-left : root.stage-left + root.stage-width - self.width;
+            y: root.top + root.high + 12px + (root.stacked ? 40px : 0px);
+            width: self.preferred-width;
+            height: 32px;
+            spacing: 8px;
+
+            PickButton {
                 name: "Results";
+                width: root.stacked ? 360px : 300px;
+                none: "Choose results";
+                small: true;
+                entries: Compare.results;
+                toggled(i) => { Compare.result-toggled(i); }
+                cleared => { Compare.results-cleared(); }
+            }
 
-                PickButton {
-                    name: "Results";
-                    width: root.count == 0 ? 170px : Tokens.narrow ? 440px : 480px;
-                    none: "Choose results";
-                    small: true;
-                    on: Ground.sheet;
-                    entries: Compare.results;
-                    enabled: Compare.results.length > 0;
-                    toggled(i) => { Compare.result-toggled(i); }
-                    cleared => { Compare.results-cleared(); }
-                }
+            Button {
+                text: "One of every version";
+                kind: ButtonKind.quiet;
+                enabled: !Compare.one-of-each;
+                clicked => { Compare.one-of-each-asked(); }
+            }
 
-                Button {
-                    text: "One of every version";
-                    kind: ButtonKind.quiet;
-                    on: Ground.sheet;
-                    enabled: !Compare.one-of-each && Compare.results.length > 0;
-                    clicked => { Compare.one-of-each-asked(); }
-                }
+            if Compare.has-reference && !Compare.reference-aside: Button {
+                text: "Reference";
+                kind: ButtonKind.quiet;
+                clicked => { Compare.reference-aside = true; }
+            }
 
-                Rectangle { horizontal-stretch: 1; }
+            if root.count > 0: Button {
+                icon: Icons.help;
+                kind: ButtonKind.quiet;
+                small: true;
+                tip: ModelTexts.help("left and right turn, up and down tilt or scroll.");
             }
         }
     }

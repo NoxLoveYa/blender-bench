@@ -6,7 +6,12 @@
   a dock. Side by side compares two, Overview shows all. The order and the ranking of the versions follow from the
   grades, and `bbench notes` shows them. Rankings made before stay as they are.
 - There every result is a live 3D model: drag to turn, drag with the right button to move, wheel to zoom, and all
-  models turn together. Where 3D does not work, the pictures show as before. Compare still shows pictures.
+  models turn together. Where 3D does not work, the pictures show as before.
+- Compare shows the results as live 3D models too, as many as you choose, with the reference beside them. The buttons
+  for the angles show the pictures a reviewer sees.
+- While a blind benchmark runs, every build has its place on the page from the start. When it is finished its model
+  stands there in 3D, and a click opens it large.
+- In narrow windows the angles of a model are in one menu, so that they no longer cover it.
 
 ## 0.1.1 - 2026-12-25
 

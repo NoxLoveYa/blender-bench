@@ -108,25 +108,26 @@ new review". A run that was cut and may still go on has the same two only in its
 (`bench::may_give_up`, read when these open or the benchmark changed). A start takes the time of the click that asked for
 it, so that a stop after the click wins.
 
-While a blind benchmark runs, `LiveScreen` (`app/src/screens/live.rs`) stands where its results would be: for each agent
-at work the latest render of its model, what it does now and its time so far, and under them how far the whole benchmark
-is. The window asks `Source::activity` and `Source::render` for it once a second, one look at a time, on a thread of its
-own, and only while it is visible and that page or Runs is open: Stop, Continue and what else the user asks for never
-wait behind a long log or a large render. What a look has not begun when the page is left is dropped. `Disk` keeps a
-`bench::Follower` and a `bench::Renders` for each build at work, which only read, so the agent notices nothing. A render
-is decoded and scaled there too, and the window holds it only in the size of its place. Nothing on the page moves but
-the short fade to a new render, as builds are timed on the same PC. When the benchmark does not run, `HiddenScreen`
-stands there.
+While a blind benchmark runs, `LiveScreen` (`app/src/screens/live.rs`) stands where its results would be: a tile for
+each build, and under them how far the whole benchmark is. The tile of a build at work shows the latest render of its
+model, what the agent does now and its time so far. Once the build is over (`viewport::is_over`) its model stands there
+in 3D; its last render stays until that shows, or for good if there is no model. A click opens a tile large. The window
+asks `Source::activity` and `Source::render` for it once a second, one look at a time, on a thread of its own, and only
+while it is visible and that page or Runs is open: Stop, Continue and what else the user asks for never wait behind a
+long log or a large render. What a look has not begun when the page is left is dropped. `Disk` keeps a `bench::Follower`
+and a `bench::Renders` for each build at work, which only read, so the agent notices nothing. A render is decoded and
+scaled there too, and the window holds it only in the size of its place. Nothing on the page moves but the short fade to
+a new render, as builds are timed on the same PC. When the benchmark does not run, `HiddenScreen` stands there.
 
 This page shows what the agents render, and the owner ranks these models later, so nothing on it may tell whose one is.
 It never names a version, model, effort, build, run, file or path, shows no word of an agent, and tells no triangles,
 size or cost, nor the time of a build that ended. Reading, writing and other commands are all "Working on files", as how
 often a model does which could tell it (`words::blind_step`; Runs of a benchmark with names has the finer words).
 
-"Agent 2" is a place on the page, not a run. A build that starts gets any free place, drawn by chance so that it does not
-follow the order of the runs, and keeps it until it ends; then its render leaves with it. Places are only in the memory of
-the window (`live::Places`). They are kept by run and start, so a look that comes back after its build ended is dropped,
-also when the same run is built again. A place no build is left for closes, and the others keep their numbers.
+"Agent 2" is a place on the page, not a run. Every build gets its place when the page first shows, drawn by chance so
+that it does not follow the order of the runs, and keeps it while the benchmark runs and is open there; one that is
+left out has none. Places are only in the memory of the window (`live::Places`). What was seen of a build is kept by run
+and start, so a look that comes back late is dropped when the same run is built again.
 
 What the engine says of an error can name a run or a version. While the names of a benchmark are hidden, or it does not
 read, the window tells its own words instead (`App::told`), and `stderr` has the rest. The list does not say of which
@@ -384,7 +385,7 @@ Any other failure leaves the run `Built`, and the next start tries again.
 ## The live viewer
 
 `crates/viewer` draws `.glb` files into RGBA pixels, for 1 to 18 viewports at once. It knows neither the window nor
-`bench`; the window will only show its pixels. No other crate uses it yet.
+`bench`; the window only shows its pixels.
 
 - **What it draws**: glTF's metal and roughness materials with all their textures, vertex colours, cutouts, see-through
   surfaces and clearcoat, a rigged or animated model at rest. Not shown: animation, points and lines, the lights and
@@ -419,32 +420,38 @@ window.
 
 ### Viewports in the window
 
-`app/src/viewport.rs` puts these models on a screen. Its `.slint` side is `Viewport { slot }` (`app/ui/viewport.slint`),
-with `ModelAngles` and `ModelButton` for what lies on it. To use it on a screen:
+`app/src/viewport.rs` puts these models on a screen: on the user's own ranking, on Compare and on the page of a blind
+benchmark that runs. Its `.slint` side is `Viewport { slot }` (`app/ui/viewport.slint`), with what these screens share:
+`ModelGrid` places many, `ModelAngles`, `ModelButton`, `ModelHelp`, `NamePlate` and `MarkPlate` lie on one, and
+`ReferenceLarge` stands beside them. Only one screen has the viewports at a time (`Arrangement`). To use them on another:
 
 1. `viewport::opened` when another benchmark opens there: the camera goes back to the start.
 2. Place `Viewport`s with the slots 0, 1, 2… Each tells its own size; with `seen: false` it is not drawn. In something
    that scrolls set `scrolls`, so that the wheel zooms only with Ctrl; if a click does something, set `acts`.
-3. `viewport::show(app, runs, ahead)` says which run stands in which slot, and which may come next: their models are
-   loaded already. Call it again at each change; what stays is not drawn anew. Before another arrangement of the
-   viewports call `rearranged`.
+3. `viewport::arrange` with the screen's `Arrangement`, then `viewport::show(app, runs, ahead)`: which run stands in
+   which slot, and which may come next, as their models are loaded already. Give only runs that are over
+   (`viewport::is_over`): their models are read at once, and an open file would be in the way of a build. Call it again
+   at each change; what stays is not drawn anew.
 4. Give `viewport::wants` to `App::want` with the other pictures of the screen, and call `viewport::draw` when pictures
    came.
-5. `viewport::look_again` when builds may have a model that had none, and `viewport::left` when the screen is left.
-6. Extend `App::camera_moved` if something else on the screen follows the camera, as the reference does here.
+5. `viewport::look_again` when builds may have a model that had none. Say in `App::draw` when the screen is there:
+   otherwise it calls `viewport::left`, which lets go of the models.
+6. Extend `App::camera_moved` if something else on the screen follows the camera, as the reference does.
    `viewport::key` handles the keys.
 
 - **One camera**: `Look` counts zoom and place from where the model fills its own viewport, so all viewports, large and
   small, show the same part of their model.
 - **Flat pictures**: until a model is drawn, the picture of the nearest angle stands at the same place in the same
   size. It stays when the model cannot be shown, and for all when the viewer is `Lost`. Neither says why on the screen.
+  `viewport::show_picture` puts the pictures of one angle there, those a reviewer sees, until the models are turned.
 - **Threads**: `App::draw_models_with` says how to start the viewer; it starts with the first `show`. Its pictures come
   on its own thread, are copied there and wake the window once for all that came. `Outline::read` and `forget` run off
   the UI thread. Before a benchmark is removed its models are forgotten, as an open file would stop the removal.
 - **Tests** have no graphics card: without `draw_models_with` pictures show, and `Stand` (`app/tests/ui/support.rs`)
-  stands in for the viewer. Two ignored tests in `app/tests/ui/rank_pictures.rs` use the real one: pictures of the
-  whole screen, and the time from a drag to the finished frame. `BENCH_REAL=<id>` with `BLENDER_BENCH_ROOT` takes a
-  real benchmark (a copy: they write to it).
+  stands in for the viewer. Ignored tests use the real one: in `app/tests/ui/rank_pictures.rs` pictures of the ranking
+  and the time from a drag to the finished frame, with `BENCH_REAL=<id>` and `BLENDER_BENCH_ROOT` for a real benchmark
+  (a copy: they write to it); in `app/tests/ui/viewport_pictures.rs` pictures of the other two screens, of every
+  benchmark in `BLENDER_BENCH_ROOT`, a blind one that is not over as if it ran.
 
 ## Reviews
 

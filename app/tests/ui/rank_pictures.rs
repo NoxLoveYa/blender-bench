@@ -111,7 +111,7 @@ fn a_blind_one() {
 }
 
 /// The real one. It says why, when it gives up.
-fn engine(mut tell: Tell) -> Arc<dyn Engine> {
+pub fn engine(mut tell: Tell) -> Arc<dyn Engine> {
     Arc::new(Viewer::start(move |event| {
         if let Event::Lost(error) | Event::Failed { error, .. } = &event {
             println!("{error} {}", error.detail());
@@ -131,15 +131,20 @@ fn a_blind_one_in_3d() {
     };
     opened.app.draw_models_with(engine);
     walk(&opened, &id, &format!("3d-{name}"), &|name| {
-        opened.settle();
-        let start = Instant::now();
-        while viewport::is_drawing(&opened.app) || start.elapsed() < Duration::from_millis(300) {
-            assert!(start.elapsed() < Duration::from_secs(60), "{name}");
-            std::thread::sleep(Duration::from_millis(5));
-            opened.settle();
-        }
-        save(&opened, name);
+        save_drawn(&opened, name);
     });
+}
+
+/// Once the real engine has drawn everything.
+pub fn save_drawn(opened: &Opened, name: &str) {
+    opened.settle();
+    let start = Instant::now();
+    while viewport::is_drawing(&opened.app) || start.elapsed() < Duration::from_millis(300) {
+        assert!(start.elapsed() < Duration::from_secs(60), "{name}");
+        std::thread::sleep(Duration::from_millis(5));
+        opened.settle();
+    }
+    save(opened, name);
 }
 
 /// A drag in the overview, from the hand to the finished frame of the window.

@@ -5,7 +5,7 @@ mod keep;
 mod merge;
 mod order;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -23,14 +23,10 @@ use crate::ui::{
     Benchmark, Keep, Note, NoteText, Rank, RankPicture, RankTile, RankView, ReferencePlace, Screen,
     VersionNotes,
 };
-use crate::viewport;
+use crate::viewport::{self, Arrangement};
 use crate::words;
 use keep::{Page, Said};
 use merge::{Field, Side};
-
-/// Of the width of a tile to its height, for the choice of how many stand side by side: a wide one shows no more of
-/// the model.
-const WIDE: f32 = 1.25;
 
 #[derive(Default)]
 pub struct State {
@@ -45,8 +41,6 @@ pub struct State {
     wanted: RefCell<Option<String>>,
     /// The flat pictures that were asked for last.
     asked: RefCell<Vec<Want>>,
-    /// The view whose viewports are on the screen.
-    arranged: Cell<Option<RankView>>,
     keep: keep::State,
 }
 
@@ -111,9 +105,6 @@ pub fn connect(app: &App) {
     });
     let this = app.clone();
     rank.on_key(move |text, shift, control| key(&this, &text, shift, control));
-    rank.on_across(|count, width, height, least| {
-        across(count.max(0) as usize, (width, height), least) as i32
-    });
     let this = app.clone();
     rank.on_typed(move |note, i, text| {
         if let Some(field) = field(&this, note, i as usize) {
@@ -178,7 +169,6 @@ pub fn opened(app: &App) {
         };
     }
     state.asked.take();
-    state.arranged.take();
     let window = app.window();
     let rank = window.global::<Rank>();
     rank.set_at(0.0);
@@ -198,7 +188,6 @@ pub fn opened(app: &App) {
 pub fn left(app: &App) {
     keep::leave(app);
     app.rank().asked.take();
-    app.rank().arranged.take();
     viewport::left(app);
 }
 
@@ -551,9 +540,7 @@ pub fn draw(app: &App) {
     let is_read = shown.is_some();
     // A screen that is not there has no viewports: this is also called when its benchmark changes.
     if let Some((view, (runs, ahead))) = shown.filter(|_| app.screen() == Screen::Rank) {
-        if app.rank().arranged.replace(Some(view)) != Some(view) {
-            viewport::rearranged(app);
-        }
+        viewport::arrange(app, Arrangement::Rank(view));
         rank.set_view(view);
         viewport::show(app, runs, ahead);
     }
@@ -911,25 +898,6 @@ fn versions(
     sorted.into_iter().zip(builds.iter()).map(one).collect()
 }
 
-/// How many tiles stand side by side so that they are as large as they can be. When they get smaller than `least`, so
-/// many that they are about that large, and the rest is scrolled to.
-fn across(count: usize, (width, height): (f32, f32), least: f32) -> usize {
-    const GAP: f32 = 12.0;
-    let size = |across: usize| {
-        let down = count.div_ceil(across);
-        let wide = (width - (across - 1) as f32 * GAP) / across as f32;
-        let high = (height - (down - 1) as f32 * GAP) / down as f32;
-        // Of equal ones those that fill more of the window.
-        (wide / WIDE).min(high) + (wide * high).max(0.0).sqrt() / 1000.0
-    };
-    let best = (1..=count).max_by(|a, b| size(*a).total_cmp(&size(*b)));
-    let fits = ((width + GAP) / (least * WIDE + GAP)).floor().max(1.0) as usize;
-    match best {
-        Some(best) if size(best) >= least => best,
-        _ => fits.min(count.max(1)),
-    }
-}
-
 /// The way there from the other screens of the benchmark; "" when there is nothing to rank.
 pub fn way(experiment: &Experiment) -> &'static str {
     let judgement = experiment.judgement.as_ref();
@@ -1010,16 +978,5 @@ mod tests {
         assert_eq!(ungraded_after(&grades, 3), Some(1));
         assert_eq!(ungraded_after(&[Some(4), None], 1), None);
         assert_eq!(ungraded_after(&[None], 0), None);
-    }
-
-    #[test]
-    fn the_tiles_of_the_overview_are_as_large_as_fits() {
-        let at = |count, width, height| across(count, (width, height), 230.0);
-        assert_eq!(at(1, 1200.0, 670.0), 1);
-        assert_eq!(at(4, 1200.0, 670.0), 2);
-        assert_eq!(at(6, 1200.0, 670.0), 3);
-        // More than fit: as many as are still large enough.
-        assert_eq!(at(18, 1200.0, 670.0), 4);
-        assert_eq!(at(0, 1200.0, 670.0), 1);
     }
 }

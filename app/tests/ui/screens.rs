@@ -1,10 +1,16 @@
 //! What the screens do.
 
-use blender_bench::ui::{Answer, Compare, Home, Nav, New, Question, Ranking, Runs, Screen};
+use blender_bench::source::Source as _;
+use blender_bench::ui::{
+    Answer, Compare, Home, Nav, New, Question, Ranking, Runs, Screen, Viewports,
+};
+use nuk::testing;
+use slint::platform::Key;
 use slint::{ComponentHandle as _, Model as _};
 
+use crate::bench_on_disk::Bench;
 use crate::pictures::save;
-use crate::support::open;
+use crate::support::{Stand, open, open_with};
 
 #[test]
 fn the_demo_opens_each_screen() {
@@ -31,35 +37,87 @@ fn the_demo_opens_each_screen() {
 }
 
 #[test]
-fn the_slider_turns_every_picture() {
+fn the_results_turn_together_and_the_pictures_of_the_angles_stay() {
     let opened = open(1280, 800);
+    let stand = Stand::under(&opened);
     opened.app.open("3-crate");
     opened.settle();
     let window = &opened.window;
     let compare = window.global::<Compare>();
-    let pictures = || {
-        compare
-            .get_tiles()
-            .iter()
-            .map(|t| t.picture)
-            .collect::<Vec<_>>()
+    let viewports = window.global::<Viewports>();
+    let yaws = || {
+        let views = stand.views.lock().unwrap();
+        views.iter().map(|v| v.camera.yaw).collect::<Vec<_>>()
     };
-    // The reference and one result of each version.
-    assert_eq!(pictures().len(), 4);
-    let before = pictures();
-    assert!(before.iter().all(|p| p.size().width > 0));
-    // The slider has the focus when the screen opens.
-    let frame = compare.get_frame();
-    nuk::testing::press(slint::platform::Key::RightArrow);
+    // Flat pictures are square, and the viewports are not.
+    let flat = || {
+        let views = viewports.get_all();
+        let sizes = views.iter().map(|v| v.picture.size());
+        sizes.filter(|s| s.width > 0 && s.width == s.height).count()
+    };
+    // One result of each version, and the reference beside them.
+    assert_eq!(compare.get_tiles().row_count(), 3);
+    assert!(compare.get_has_reference());
+    stand.draw();
     opened.settle();
-    assert_eq!(compare.get_frame(), frame + 1);
-    assert!(
-        before[1..]
-            .iter()
-            .zip(&pictures()[1..])
-            .all(|(a, b)| a != b),
-        "a result did not turn"
-    );
+    assert_eq!((flat(), compare.get_angle()), (0, 0));
+    let before = yaws();
+    let reference = compare.get_reference();
+    testing::press(Key::RightArrow);
+    testing::press(Key::RightArrow);
+    opened.settle();
+    assert_eq!(before.len(), 3);
+    assert!(before.iter().zip(yaws()).all(|(a, b)| *a != b));
+    assert!(reference != compare.get_reference());
+
+    // The pictures a reviewer sees, until a model is turned again.
+    compare.invoke_angle_picked(2);
+    opened.settle();
+    assert_eq!((flat(), compare.get_angle()), (3, 2));
+    testing::press(Key::RightArrow);
+    opened.settle();
+    stand.draw();
+    opened.settle();
+    assert_eq!((flat(), compare.get_angle()), (0, 0));
+
+    // Without 3D only the pictures are left to choose.
+    let choices = compare.get_angles().row_count();
+    stand.lose();
+    opened.settle();
+    assert_eq!((flat(), compare.get_angles().row_count()), (3, choices - 1));
+    assert!(viewports.get_flat());
+}
+
+/// A model that is held open could stop a removal, or a build of the same benchmark.
+#[test]
+fn compare_lets_go_of_the_models() {
+    let bench = Bench::new("compare-lets-go");
+    bench.add("a", "Which one?", "", 100, false);
+    for run in ["opus-1", "opus-2"] {
+        bench.write_outcome("a", run, r#"{"state":"done","seconds":60}"#);
+        bench.write_model("a", run);
+    }
+    let opened = open_with(bench.clone(), 1280, 800);
+    let stand = Stand::under(&opened);
+    let shown = || stand.views.lock().unwrap().len();
+    let forgotten = || std::mem::take(&mut *stand.forgotten.lock().unwrap());
+    opened.app.open("a");
+    opened.settle();
+    assert_eq!(shown(), 1);
+    opened.app.go(Screen::Runs);
+    opened.settle();
+    assert_eq!((shown(), forgotten().len()), (0, 1));
+
+    opened.app.go(Screen::Compare);
+    opened.settle();
+    assert_eq!(shown(), 1);
+    opened.app.ask_to_remove("a".into());
+    let question = opened.window.global::<Question>();
+    question.invoke_answered(Answer::Far);
+    opened.settle();
+    assert_eq!(shown(), 0);
+    assert!(forgotten().contains(&bench.folder("a")));
+    assert!(!bench.root.join("experiments/a").exists());
 }
 
 #[test]

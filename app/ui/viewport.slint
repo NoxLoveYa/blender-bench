@@ -1,5 +1,6 @@
-import { Control, Curve, FocusMode, Icon, Tokens, Words } from "@nuk/nuk.slint";
+import { Control, Curve, FocusMode, Icon, Icons, Menu, ScrollArea, TipCard, Tokens, Words } from "@nuk/nuk.slint";
 import { ModelView, Viewports } from "state.slint";
+import { Shot } from "shot.slint";
 
 // What stands in a corner of a viewport: always dark, as the grey behind the models is the same in light and dark.
 export global OnModel {
@@ -21,6 +22,8 @@ export component Viewport inherits Rectangle {
     in property <bool> scrolls;
     // A click does something: it is a button then, and a double click is no way back.
     in property <bool> acts;
+    // Nothing lies in its lower left corner.
+    in property <bool> free-below: root.acts;
     // What it lies on.
     in property <color> corners: Tokens.page;
     // A button went down on it: it is the one that is meant now.
@@ -118,11 +121,11 @@ export component Viewport inherits Rectangle {
         }
     }
 
-    // This one is a picture for good, or all are: then the first one says so. Below what stands in the upper corner; a
-    // small one that acts has its lower corner free.
-    if root.view.stuck || (Viewports.flat && root.slot == 0): Rectangle {
-        x: root.acts ? 10px : 12px;
-        y: root.acts ? parent.height - self.height - 10px : 54px;
+    // This one is a picture for good, or all are: then the first one says so. Below what stands in the upper corner, or
+    // in the lower one where that is free.
+    if root.there && (root.view.stuck || (Viewports.flat && root.slot == 0)): Rectangle {
+        x: root.free-below ? 10px : 12px;
+        y: root.free-below ? parent.height - self.height - 10px : 54px;
         width: line.preferred-width + 20px;
         height: 28px;
         border-radius: Tokens.radius-control;
@@ -136,7 +139,8 @@ export component Viewport inherits Rectangle {
     }
 }
 
-// A small quiet button that lies on a viewport. With an icon alone it is square; give it a `tip` then.
+// A small quiet button that lies on a viewport. With an icon alone it is square; give it a `tip` then. Beside a text the
+// icon is small.
 export component ModelButton inherits Control {
     in property <string> text;
     in property <string> icon;
@@ -146,7 +150,7 @@ export component ModelButton inherits Control {
     accessible-checkable: root.chosen;
     accessible-checked: root.chosen;
     name: root.text != "" ? root.text : root.tip;
-    width: root.text != "" ? label.preferred-width + 20px : 28px;
+    width: root.text == "" ? 28px : label.preferred-width + (root.icon != "" ? 34px : 20px);
     height: 28px;
     border-radius: Tokens.radius-control;
     ring-tint: OnModel.ink;
@@ -155,6 +159,7 @@ export component ModelButton inherits Control {
     animate background { duration: Tokens.dur-fast; easing: Curve.ease-out; }
 
     label := Words {
+        x: root.icon != "" ? 10px : (parent.width - self.width) / 2;
         text: root.text;
         font-size: Tokens.text-label;
         font-weight: Tokens.weight-strong;
@@ -163,20 +168,234 @@ export component ModelButton inherits Control {
     }
 
     if root.icon != "": Icon {
-        size: 16px;
+        x: root.text != "" ? parent.width - self.width - 7px : (parent.width - self.width) / 2;
+        size: root.text != "" ? 14px : 16px;
         glyph: root.icon;
         tint: OnModel.ink;
     }
 }
 
-// The angles one click away.
+// The angles one click away, in the lower left corner. In a narrow viewport they would lie over the model: there they are
+// a menu.
 export component ModelAngles inherits HorizontalLayout {
+    // The width of the viewport.
+    in property <length> room;
+
+    property <bool> narrow: root.room < 600px;
+
+    height: 28px;
     spacing: 4px;
     alignment: start;
 
-    for angle[i] in Viewports.angles: ModelButton {
+    for angle[i] in root.narrow ? [] : Viewports.angles: ModelButton {
         text: angle.text;
         chosen: Viewports.angle == i;
         clicked => { Viewports.angle-picked(i); }
+    }
+
+    if root.narrow: button := ModelButton {
+        text: Viewports.angle >= 0 ? Viewports.angles[Viewports.angle].text : "View";
+        icon: Icons.chevron-down;
+        tip: "Look from another side";
+        accessible-expandable: true;
+        accessible-expanded: menu.showing;
+        clicked => { menu.show(); }
+
+        menu := Menu {
+            x: 0px;
+            y: 0px;
+            name: "Look from";
+            rows: Viewports.angle-rows;
+            anchor-width: button.width;
+            anchor-height: button.height;
+            picked(i) => { Viewports.angle-picked(i); }
+        }
+    }
+}
+
+export global ModelTexts {
+    // What drag and wheel do, and the keys, those of the screen first.
+    public pure function help(keys: string) -> string {
+        "Drag to turn. Drag with the right button to move. Wheel to zoom. Double click to go back.\nKeys: " + keys
+            + " Shift and arrows turn, Ctrl and arrows move, + and - zoom."
+    }
+}
+
+// The help, on the model.
+export component ModelHelp inherits ModelButton {
+    in property <string> keys;
+
+    icon: Icons.help;
+    tip: ModelTexts.help(root.keys);
+}
+
+// The dark plate on a model that says which one it is: a letter or a number, a name, or both.
+export component NamePlate inherits Rectangle {
+    in property <string> letter;
+    in property <string> text;
+    in property <bool> small;
+    in property <length> most: 1000px;
+
+    width: min(root.most, row.preferred-width);
+    height: root.small ? 28px : 36px;
+    border-radius: Tokens.radius-control;
+    background: OnModel.ground;
+
+    row := HorizontalLayout {
+        padding-left: root.small ? 9px : 12px;
+        padding-right: self.padding-left;
+        spacing: 9px;
+
+        if root.letter != "": Words {
+            horizontal-stretch: 0;
+            vertical-alignment: center;
+            text: root.letter;
+            font-size: root.small ? Tokens.text-body : Tokens.text-h2;
+            font-weight: Tokens.weight-title;
+            color: OnModel.ink;
+            accessible-role: none;
+        }
+
+        if root.text != "": Words {
+            min-width: 0px;
+            vertical-alignment: center;
+            text: root.text;
+            font-size: root.small ? Tokens.text-label : Tokens.text-small;
+            font-weight: Tokens.weight-strong;
+            color: OnModel.ink;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
+    if row.preferred-width > root.most + 0.5px: Tooltip {
+        TipCard { text: root.text; }
+    }
+}
+
+// The light plate in the other corner of a small one: its grade.
+export component MarkPlate inherits Rectangle {
+    in property <string> text;
+    // Words, not a number alone.
+    in property <bool> wordy;
+
+    width: max(28px, mark.preferred-width + 16px);
+    height: 28px;
+    border-radius: Tokens.radius-control;
+    background: OnModel.chosen;
+
+    mark := Words {
+        text: root.text;
+        font-size: root.wordy ? Tokens.text-label : Tokens.text-body;
+        font-weight: Tokens.weight-title;
+        color: OnModel.on-chosen;
+        accessible-role: none;
+    }
+}
+
+// The reference, large, beside the results.
+export component ReferenceLarge inherits Rectangle {
+    in property <image> picture;
+    in property <color> ground;
+    // From where it is seen.
+    in property <string> line;
+    in property <bool> can-shrink;
+    callback sized(int, int);
+    callback smaller();
+    callback hidden();
+
+    Shot {
+        border-radius: Tokens.radius-card;
+        picture: root.picture;
+        ground: root.ground;
+        tells: true;
+        sized(w, h) => { root.sized(w, h); }
+    }
+
+    NamePlate {
+        x: 12px;
+        y: 12px;
+        small: true;
+        most: parent.width - (root.can-shrink ? 96px : 64px);
+        text: "Reference" + (root.width > 300px && root.line != "" ? ", " + root.line : "");
+    }
+
+    HorizontalLayout {
+        x: parent.width - self.preferred-width - 12px;
+        y: 12px;
+        width: self.preferred-width;
+        height: 28px;
+        spacing: 4px;
+
+        if root.can-shrink: ModelButton {
+            icon: Icons.minimise;
+            tip: "Reference in the corner";
+            clicked => { root.smaller(); }
+        }
+
+        ModelButton {
+            icon: Icons.close;
+            tip: "Hide the reference";
+            clicked => { root.hidden(); }
+        }
+    }
+}
+
+// Many models beside each other, as large as fits; when they would get too small it scrolls. The owner makes the tiles
+// and takes their places from here.
+export component ModelGrid inherits Rectangle {
+    in property <int> count;
+    // How high the models are when not all of them fit. So that they do, they may be a quarter smaller.
+    in property <length> least: Tokens.narrow ? 190px : 230px;
+    // For words under each.
+    in property <length> foot;
+    out property <length> wide: floor((root.width - (root.across - 1) * root.gap) / root.across / 1px) * 1px;
+    // With the words.
+    out property <length> high: root.fitting - root.foot >= root.least * 0.75 ? root.fitting : root.least + root.foot;
+    out property <bool> scrolls: area.bar;
+    // As `content-y` of a `ScrollArea`.
+    in-out property <length> at <=> area.content-y;
+
+    property <length> fitting: floor((root.height - (root.down - 1) * root.gap) / root.down / 1px) * 1px;
+    property <length> gap: 12px;
+    property <int> across: max(1, Viewports.across(root.count, root.width, root.height, root.least, root.foot));
+    property <int> down: max(1, ceil(root.count / root.across));
+
+    public pure function left-of(i: int) -> length { mod(i, root.across) * (root.wide + root.gap) }
+    public pure function top-of(i: int) -> length { floor(i / root.across) * (root.high + root.gap) }
+    // One out of sight is not drawn.
+    public pure function sees(i: int) -> bool {
+        root.top-of(i) + root.high > -area.content-y && root.top-of(i) < area.visible-height - area.content-y
+    }
+
+    function scroll(by: length) {
+        area.content-y = min(0px, max(area.visible-height - area.content-height, area.content-y - by));
+    }
+    // The keys that scroll it. False: another key, or there is nothing to scroll.
+    public function key(text: string) -> bool {
+        if (!area.bar) { return false; }
+        if (text == Key.DownArrow) { root.scroll(60px); return true; }
+        if (text == Key.UpArrow) { root.scroll(-60px); return true; }
+        if (text == Key.PageDown) { root.scroll(area.visible-height - 60px); return true; }
+        if (text == Key.PageUp) { root.scroll(60px - area.visible-height); return true; }
+        if (text == Key.End) { root.scroll(area.content-height); return true; }
+        return false;
+    }
+
+    area := ScrollArea {
+        // Its bar is in the gutter.
+        x: 0px;
+        y: 0px;
+        width: parent.width + 20px;
+        height: parent.height;
+        content-height: root.down * (root.high + root.gap) - root.gap;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            height: parent.height;
+
+            @children
+        }
     }
 }

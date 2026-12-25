@@ -8,16 +8,16 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use bench::{Experiment, Run, View as Angle};
+use bench::{Experiment, Run, State as RunState, View as Angle};
 use slint::{ComponentHandle as _, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel};
 pub use viewer::{Camera, Drawn, Error, Event, Outline, Problem, View, Viewer};
 
 use crate::App;
 use crate::jobs::Post;
 use crate::pictures::{Shown, Want};
-use crate::screens::turn;
+use crate::screens::turn::{self, FRAMES};
 use crate::screens::update;
-use crate::ui::{Choice, ModelView, Viewports};
+use crate::ui::{Choice, MenuRow, ModelView, RankView, Viewports};
 
 /// What draws the models: `Viewer`, or what stands in for it in a test.
 pub trait Engine: Send + Sync {
@@ -55,6 +55,21 @@ const ANGLES: [(&str, f32, f32); 4] = [
     ("Back", 180.0, 0.0),
     ("Top", 0.0, 90.0),
 ];
+
+/// Of the width of a tile to its height, for the choice of how many stand side by side: a wide one shows no more of
+/// the model.
+const WIDE: f32 = 1.25;
+
+/// Whose viewports are on the screen, and how they stand there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Arrangement {
+    Rank(RankView),
+    Compare,
+    /// `large`: one build alone.
+    Live {
+        large: bool,
+    },
+}
 
 /// Where all viewports look from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,12 +122,16 @@ pub struct State {
     engine: RefCell<Option<Arc<dyn Engine>>>,
     lost: Cell<bool>,
     look: Cell<Look>,
+    /// The angle of the case whose flat pictures show in place of the models, until these are turned.
+    picture: Cell<Option<usize>>,
     /// Where it starts.
     first: Cell<Look>,
     angles: RefCell<Vec<Angle>>,
     /// In pixels, by slot. 0: out of sight.
     sizes: RefCell<HashMap<usize, (u32, u32)>>,
     slots: RefCell<Vec<Slot>>,
+    /// `None`: no screen with viewports is open.
+    arranged: Cell<Option<Arrangement>>,
     /// Those that come next: their models are loaded already.
     ahead: RefCell<Vec<Run>>,
     /// By the folder of the run: its model, or that it has none. Not in it: not asked for yet.
@@ -125,6 +144,8 @@ pub struct State {
     ids: Cell<u64>,
     fresh: Arc<Mutex<Fresh>>,
     rows: Rc<VecModel<ModelView>>,
+    /// The angles as a menu.
+    angle_rows: Rc<VecModel<MenuRow>>,
 }
 
 impl State {
@@ -195,6 +216,10 @@ pub fn connect(app: &App) {
         })
         .collect();
     viewports.set_angles(ModelRc::from(names.as_slice()));
+    viewports.set_angle_rows(ModelRc::from(app.viewport().angle_rows.clone()));
+    viewports.on_across(|count, width, height, least, foot| {
+        across(count.max(0) as usize, (width, height), least, foot) as i32
+    });
     let this = app.clone();
     viewports.on_sized(move |slot, width, height| {
         let size = (width as u32, height as u32);
@@ -234,6 +259,9 @@ pub fn connect(app: &App) {
 
 /// Another benchmark: its camera starts at the corner.
 pub fn opened(app: &App, experiment: Option<&Experiment>) {
+    if arrangement(app).is_some() {
+        left(app);
+    }
     let state = app.viewport();
     let angles = experiment.map(|e| e.case.views.clone()).unwrap_or_default();
     // The angle of the case has a flat picture of its own.
@@ -243,6 +271,7 @@ pub fn opened(app: &App, experiment: Option<&Experiment>) {
         .find(|(yaw, pitch)| (yaw - CORNER.0).abs() <= 20.0 && (pitch - CORNER.1).abs() <= 15.0);
     state.first.set(Look::at(near.unwrap_or(CORNER)));
     state.look.set(state.first.get());
+    state.picture.take();
     state.angles.replace(angles);
     state.models.borrow_mut().clear();
     state.outlines.borrow_mut().clear();
@@ -250,16 +279,49 @@ pub fn opened(app: &App, experiment: Option<&Experiment>) {
     state.slots.borrow_mut().clear();
 }
 
-/// From now on `runs` stand in the slots 0, 1, 2…, and those `ahead` may come next.
-pub fn show(app: &App, runs: Vec<Run>, ahead: Vec<Run>) {
+/// How the viewports stand that show now. `None`: there are none.
+pub fn arrangement(app: &App) -> Option<Arrangement> {
+    app.viewport().arranged.get()
+}
+
+/// Its files are collected and nobody writes them any more: only then its model may be read.
+pub fn is_over(run: &Run) -> bool {
+    use RunState::{Built, Done, Failed, Photographing};
+    matches!(run.outcome.state, Built | Photographing | Done | Failed)
+}
+
+/// Nothing can be drawn in 3D here.
+pub fn is_flat(app: &App) -> bool {
+    app.viewport().lost.get()
+}
+
+/// Before `show`: how the viewports stand now. In another arrangement each one tells its size anew.
+pub fn arrange(app: &App, arrangement: Arrangement) {
+    if app.viewport().arranged.replace(Some(arrangement)) != Some(arrangement) {
+        rearranged(app);
+    }
+}
+
+/// From now on `runs` stand in the slots 0, 1, 2…, and those `ahead` may come next. A model is read as soon as its run
+/// is given here, so give only runs that are over (`is_over`). False: they stand there already.
+pub fn show(app: &App, runs: Vec<Run>, ahead: Vec<Run>) -> bool {
     let state = app.viewport();
     begin(app);
+    let is_same = {
+        let slots = state.slots.borrow();
+        slots.iter().map(|slot| &slot.run).eq(&runs) && *state.ahead.borrow() == ahead
+    };
+    if is_same {
+        return false;
+    }
     {
         let mut slots = state.slots.borrow_mut();
         let mut old: Vec<Option<Slot>> = slots.drain(..).map(Some).collect();
-        slots.extend(runs.into_iter().enumerate().map(|(i, run)| {
-            let there = old.get_mut(i).and_then(Option::take);
-            match there.filter(|slot| slot.run.dir == run.dir) {
+        slots.extend(runs.into_iter().map(|run| {
+            // It may have moved on, as others came before it.
+            let is_it =
+                |slot: &&mut Option<Slot>| slot.as_ref().is_some_and(|s| s.run.dir == run.dir);
+            match old.iter_mut().find(is_it).and_then(Option::take) {
                 Some(slot) => Slot { run, ..slot },
                 None => Slot {
                     run,
@@ -274,10 +336,11 @@ pub fn show(app: &App, runs: Vec<Run>, ahead: Vec<Run>) {
     find(app);
     push(app);
     draw(app);
+    true
 }
 
-/// Another arrangement: each viewport of it tells its size anew.
-pub fn rearranged(app: &App) {
+fn rearranged(app: &App) {
+    app.viewport().picture.take();
     app.viewport().sizes.borrow_mut().clear();
     app.viewport().slots.borrow_mut().clear();
     // Also those that stay.
@@ -295,9 +358,10 @@ pub fn look_again(app: &App) {
     find(app);
 }
 
-/// The screen is left: nothing is drawn any more, and the models go.
+/// The screen, or the window, is left: nothing is drawn any more, and the models go.
 pub fn left(app: &App) {
     let state = app.viewport();
+    state.arranged.take();
     rearranged(app);
     state.ahead.borrow_mut().clear();
     draw(app);
@@ -317,13 +381,29 @@ pub fn wants(app: &App) -> Vec<Want> {
     let slots = state.slots.borrow();
     let shown = slots.iter().enumerate();
     let mut wants: Vec<Want> = shown
-        .filter(|(_, slot)| slot.drawn.is_none() && state.is_measured(&slot.run))
+        .filter(|(_, slot)| slot.drawn.is_none() || state.picture.get().is_some())
+        .filter(|(_, slot)| state.is_measured(&slot.run))
         .filter_map(|(i, slot)| want(state, &slot.run, state.size(i)))
         .collect();
     // For a moment the next one is flat too.
     let ahead = state.ahead.borrow();
     let ahead = ahead.iter().filter(|run| state.is_measured(run));
     wants.extend(ahead.filter_map(|run| want(state, run, state.size(0))));
+    // Where only pictures turn, a few of them find the rest of the turn in memory.
+    let shown = slots.iter().enumerate();
+    let shown: Vec<_> = shown.filter(|(i, _)| state.size(*i).0 > 0).collect();
+    if state.lost.get() && shown.len() <= 4 {
+        let around = angle(app).around(FRAMES);
+        for step in around {
+            wants.extend(shown.iter().filter_map(|(i, slot)| {
+                let path = step.picture(&[], &slot.run);
+                Some(Want {
+                    path,
+                    ..want(state, &slot.run, state.size(*i))?
+                })
+            }));
+        }
+    }
     wants
 }
 
@@ -339,6 +419,45 @@ pub fn first_angle(app: &App) -> turn::Camera {
     let state = app.viewport();
     let look = state.first.get();
     turn::Camera::nearest_to(&state.angles.borrow(), look.yaw, look.pitch)
+}
+
+/// The angle of the case whose pictures show.
+pub fn picture(app: &App) -> Option<usize> {
+    app.viewport().picture.get()
+}
+
+/// The flat pictures from this angle of the case, those a reviewer sees, stand in place of the models until these are
+/// turned or moved. `None`: the models are back, seen from there.
+pub fn show_picture(app: &App, angle: Option<usize>) {
+    let state = app.viewport();
+    if let Some(angle) = angle {
+        let place = state.angles.borrow().get(angle).map(|v| (v.yaw, v.pitch));
+        let Some(place) = place else { return };
+        state.look.set(Look::at(place));
+    }
+    state.picture.set(angle);
+    push(app);
+    draw(app);
+    app.camera_moved();
+}
+
+/// How many tiles stand side by side so that they are as large as they can be, with `foot` for the words under each.
+/// When they get much smaller than `least`, so many that they are about that large, and the rest is scrolled to.
+fn across(count: usize, (width, height): (f32, f32), least: f32, foot: f32) -> usize {
+    const GAP: f32 = 12.0;
+    let size = |across: usize| {
+        let down = count.div_ceil(across);
+        let wide = (width - (across - 1) as f32 * GAP) / across as f32;
+        let high = (height - (down - 1) as f32 * GAP) / down as f32 - foot;
+        // Of equal ones those that fill more of the window.
+        (wide / WIDE).min(high) + (wide * high).max(0.0).sqrt() / 1000.0
+    };
+    let best = (1..=count).max_by(|a, b| size(*a).total_cmp(&size(*b)));
+    let fits = ((width + GAP) / (least * WIDE + GAP)).floor().max(1.0) as usize;
+    match best {
+        Some(best) if size(best) >= least * 0.75 => best,
+        _ => fits.min(count.max(1)),
+    }
 }
 
 /// Shift and an arrow turn, Ctrl and an arrow move, + and - zoom, Home goes back to the start. False: another key.
@@ -421,7 +540,9 @@ fn change(app: &App, slot: usize, change: impl FnOnce(&mut Camera, (u32, u32))) 
 }
 
 fn look_from(app: &App, look: Look) {
-    if app.viewport().look.replace(look) != look {
+    let state = app.viewport();
+    let had_picture = state.picture.take().is_some();
+    if state.look.replace(look) != look || had_picture {
         push(app);
         draw(app);
         app.camera_moved();
@@ -610,13 +731,16 @@ pub fn draw(app: &App) {
             let model = models.get(&slot.run.dir).and_then(Option::as_ref);
             model.is_some_and(|m| state.stuck.borrow().contains(m))
         };
-        if let Some((picture, (width, height))) = slot.drawn.as_ref().filter(|_| !stuck) {
-            return ModelView {
-                picture: picture.clone(),
-                width: *width as f32,
-                height: *height as f32,
-                ..ModelView::default()
-            };
+        let drawn = slot.drawn.as_ref().filter(|_| !stuck);
+        let drawn = drawn.map(|(picture, (width, height))| ModelView {
+            picture: picture.clone(),
+            width: *width as f32,
+            height: *height as f32,
+            ..ModelView::default()
+        });
+        let is_picture = state.picture.get().is_some();
+        if let Some(drawn) = drawn.clone().filter(|_| !is_picture) {
+            return drawn;
         }
         if !state.is_measured(&slot.run) {
             return ModelView::default();
@@ -624,10 +748,14 @@ pub fn draw(app: &App) {
         let there = want(state, &slot.run, size).and_then(|want| app.picture(&want));
         if there.is_some() {
             slot.flat = there;
+        } else if let Some(drawn) = drawn {
+            // Until the picture is there.
+            return drawn;
         }
         let Some(flat) = &slot.flat else {
             return ModelView {
                 stuck,
+                none: !state.lost.get() && state.model(&slot.run).is_none(),
                 ..ModelView::default()
             };
         };
@@ -642,6 +770,7 @@ pub fn draw(app: &App) {
             width: side,
             height: side,
             stuck,
+            none: false,
         }
     };
     let rows = {
@@ -656,6 +785,13 @@ pub fn draw(app: &App) {
     let window = app.window();
     let viewports = window.global::<Viewports>();
     viewports.set_angle(at.map_or(-1, |i| i as i32));
+    let names = ["Corner"].into_iter().chain(ANGLES.map(|a| a.0));
+    let rows = names.enumerate().map(|(i, name)| MenuRow {
+        text: name.into(),
+        checked: at == Some(i),
+        ..MenuRow::default()
+    });
+    update(&state.angle_rows, rows.collect());
 }
 
 /// Whether something that could be drawn in 3D is not yet, or in another size: for tests with the real engine, which
@@ -669,4 +805,24 @@ pub fn is_drawing(app: &App) -> bool {
         let there = slot.drawn.as_ref().is_some_and(|(_, drawn)| *drawn == size);
         size.0 > 0 && !there && state.model(&slot.run).is_some()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tiles_of_an_overview_are_as_large_as_fits() {
+        let at = |count, width, height| across(count, (width, height), 230.0, 0.0);
+        assert_eq!(at(1, 1200.0, 670.0), 1);
+        assert_eq!(at(4, 1200.0, 670.0), 2);
+        assert_eq!(at(6, 1200.0, 670.0), 3);
+        // More than fit: as many as are still large enough.
+        assert_eq!(at(18, 1200.0, 670.0), 4);
+        assert_eq!(at(0, 1200.0, 670.0), 1);
+        // A little smaller, all of them show.
+        assert_eq!(across(4, (836.0, 352.0), 190.0, 0.0), 2);
+        // Two rows of words cost more than one.
+        assert_eq!(across(3, (1200.0, 560.0), 230.0, 46.0), 3);
+    }
 }

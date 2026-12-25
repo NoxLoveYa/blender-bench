@@ -711,8 +711,6 @@ pub fn agreement(is_same: bool, best: &[&str], reviewer: &str) -> String {
 pub const RANK_LATER: &str = "Once every build is finished you rank the results here. Which version each agent belongs to stays hidden until you have ranked them.";
 /// Where a render of an agent will be.
 pub const NO_RENDER: &str = "No render yet";
-/// Where an agent will be.
-pub const NEXT_BUILD: &str = "The next build starts here";
 
 /// Its number is that of its place on the page: it stands for no run and no version.
 pub fn agent(place: usize) -> String {

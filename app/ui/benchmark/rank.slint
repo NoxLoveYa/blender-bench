@@ -6,7 +6,9 @@ import {
     Benchmark, Keep, Note, NoteText, Rank, RankPicture, RankTile, RankView, ReferencePlace, VersionNotes, Viewports
 } from "../state.slint";
 import { Shot } from "../shot.slint";
-import { ModelAngles, ModelButton, OnModel, Viewport } from "../viewport.slint";
+import {
+    MarkPlate, ModelAngles, ModelButton, ModelGrid, ModelHelp, NamePlate, OnModel, ReferenceLarge, Viewport
+} from "../viewport.slint";
 
 // A text of the user. What Rust writes reaches the box also after it was typed in, and only when it says something else:
 // the cursor keeps its place.
@@ -106,43 +108,12 @@ component NoteBox inherits VerticalLayout {
     }
 }
 
-// The dark plate with the letter of a result on its model, and its name once the names show.
-component NamePlate inherits Rectangle {
+// The letter of a result on its model, and its name once the names show.
+component ResultPlate inherits NamePlate {
     in property <RankTile> tile;
-    in property <bool> small;
-    in property <length> most: 1000px;
 
-    width: min(root.most, row.preferred-width);
-    height: root.small ? 28px : 36px;
-    border-radius: Tokens.radius-control;
-    background: OnModel.ground;
-
-    row := HorizontalLayout {
-        padding-left: root.small ? 9px : 12px;
-        padding-right: self.padding-left;
-        spacing: 9px;
-
-        Words {
-            horizontal-stretch: 0;
-            vertical-alignment: center;
-            text: root.tile.letter;
-            font-size: root.small ? Tokens.text-body : Tokens.text-h2;
-            font-weight: Tokens.weight-title;
-            color: OnModel.ink;
-            accessible-role: none;
-        }
-
-        if root.tile.name != "": Words {
-            min-width: 0px;
-            vertical-alignment: center;
-            text: root.tile.name + ", " + root.tile.run;
-            font-size: root.small ? Tokens.text-label : Tokens.text-small;
-            font-weight: Tokens.weight-strong;
-            color: OnModel.ink;
-            overflow: elide;
-            accessible-role: none;
-        }
-    }
+    letter: root.tile.letter;
+    text: root.tile.name != "" ? root.tile.name + ", " + root.tile.run : "";
 }
 
 // The ten grades. The keys 1 to 9 and 0 do the same.
@@ -246,60 +217,12 @@ component TakeBack inherits Button {
     clicked => { Rank.graded(root.tile.index, 0); }
 }
 
-// The reference, large: beside one result, or beside the two.
-component ReferenceLarge inherits Rectangle {
-    callback smaller();
-    callback hidden();
-    in property <bool> can-shrink;
-
-    Shot {
-        border-radius: Tokens.radius-card;
-        picture: Rank.reference;
-        ground: Rank.reference-ground;
-        tells: true;
-        sized(w, h) => { Rank.sized(RankPicture.reference, w, h); }
-    }
-
-    Rectangle {
-        x: 12px;
-        y: 12px;
-        width: min(parent.width - (root.can-shrink ? 96px : 64px), words.preferred-width + 20px);
-        height: 28px;
-        border-radius: Tokens.radius-control;
-        background: OnModel.ground;
-
-        words := Words {
-            x: 10px;
-            width: parent.width - 20px;
-            height: 100%;
-            vertical-alignment: center;
-            text: "Reference" + (root.width > 300px && Rank.reference-line != "" ? ", " + Rank.reference-line : "");
-            font-size: Tokens.text-label;
-            font-weight: Tokens.weight-strong;
-            color: OnModel.ink;
-            overflow: elide;
-        }
-    }
-
-    HorizontalLayout {
-        x: parent.width - self.preferred-width - 12px;
-        y: 12px;
-        width: self.preferred-width;
-        height: 28px;
-        spacing: 4px;
-
-        if root.can-shrink: ModelButton {
-            icon: Icons.minimise;
-            tip: "Reference in the corner";
-            clicked => { root.smaller(); }
-        }
-
-        ModelButton {
-            icon: Icons.close;
-            tip: "Hide the reference";
-            clicked => { root.hidden(); }
-        }
-    }
+// The reference beside one result, or beside the two.
+component ReferenceBeside inherits ReferenceLarge {
+    picture: Rank.reference;
+    ground: Rank.reference-ground;
+    line: Rank.reference-line;
+    sized(w, h) => { Rank.sized(RankPicture.reference, w, h); }
 }
 
 // The reference in the corner of the model, or above the notes: a click makes it large.
@@ -363,10 +286,8 @@ component ReferenceSmall inherits Rectangle {
     }
 }
 
-// What drag and wheel do, where they are needed.
-component ModelHelp inherits ModelButton {
-    icon: Icons.help;
-    tip: "Drag to turn. Drag with the right button to move. Wheel to zoom. Double click to go back.\nKeys: 1 to 9 and 0 for ten give a grade, Backspace takes it back, the arrows go to the next result, a letter opens that one. Shift and arrows turn, Ctrl and arrows move, + and - zoom.";
+component Help inherits ModelHelp {
+    keys: "1 to 9 and 0 for ten give a grade, Backspace takes it back, the arrows go to the next result, a letter opens that one.";
 }
 
 component Notes inherits VerticalLayout {
@@ -782,7 +703,7 @@ export component RankScreen inherits StageScreen {
                 name: "Result " + single.tile.letter;
             }
 
-            NamePlate {
+            ResultPlate {
                 x: 12px;
                 y: 12px;
                 most: parent.wide - 24px - (corner.showing ? corner.width + 12px : 0px);
@@ -792,10 +713,10 @@ export component RankScreen inherits StageScreen {
             ModelAngles {
                 x: 12px;
                 y: root.high - 40px;
-                height: 28px;
+                room: parent.wide;
             }
 
-            ModelHelp {
+            Help {
                 x: parent.wide - 40px;
                 y: root.high - 40px;
             }
@@ -821,7 +742,7 @@ export component RankScreen inherits StageScreen {
                 clicked => { Rank.reference-place = ReferencePlace.corner; }
             }
 
-            if self.beside: ReferenceLarge {
+            if self.beside: ReferenceBeside {
                 x: parent.wide + root.gap;
                 y: 0px;
                 width: parent.reference;
@@ -971,7 +892,7 @@ export component RankScreen inherits StageScreen {
                     border-color: Tokens.ink;
                 }
 
-                NamePlate {
+                ResultPlate {
                     x: 12px;
                     y: 12px;
                     most: parent.width - 24px - (i == 1 ? 90px : 0px);
@@ -981,10 +902,10 @@ export component RankScreen inherits StageScreen {
                 if i == 0: ModelAngles {
                     x: 12px;
                     y: root.high - 40px;
-                    height: 28px;
+                    room: parent.width;
                 }
 
-                if i == Rank.large.length - 1: ModelHelp {
+                if i == Rank.large.length - 1: Help {
                     x: parent.width - 40px;
                     y: root.high - 40px;
                 }
@@ -1024,7 +945,7 @@ export component RankScreen inherits StageScreen {
                 }
             }
 
-            if self.aside: ReferenceLarge {
+            if self.aside: ReferenceBeside {
                 x: parent.free + root.gap;
                 y: 0px;
                 width: parent.reference;
@@ -1041,79 +962,47 @@ export component RankScreen inherits StageScreen {
         }
 
         // All results, as large as fits.
-        if root.stage && Rank.view == RankView.overview: grid := Rectangle {
-            property <length> gap: 12px;
-            property <length> least: Tokens.narrow ? 190px : 230px;
-            property <int> count: Rank.tiles.length;
-            property <int> across: max(1, Rank.across(self.count, self.width, self.height, self.least));
-            property <int> down: ceil(self.count / self.across);
-            property <length> wide: floor((self.width - (self.across - 1) * self.gap) / self.across / 1px) * 1px;
-            property <length> high: max(self.least, floor((self.height - (self.down - 1) * self.gap) / self.down / 1px) * 1px);
-
+        if root.stage && Rank.view == RankView.overview: grid := ModelGrid {
             x: root.stage-left;
             y: root.top;
             width: root.stage-width;
             height: root.bottom - root.top;
+            count: Rank.tiles.length;
+            at <=> Rank.at;
 
-            area := ScrollArea {
-                // Its bar is in the gutter.
-                x: 0px;
-                y: 0px;
-                width: parent.width + 20px;
-                height: parent.height;
-                content-y <=> Rank.at;
-                content-height: grid.down * (grid.high + grid.gap) - grid.gap;
+            for tile[i] in Rank.tiles: Control {
+                x: grid.left-of(i);
+                y: grid.top-of(i);
+                width: grid.wide;
+                height: grid.high;
+                accessible-role: button;
+                name: "Result " + tile.letter + (tile.name != "" ? ", " + tile.name + ", " + tile.run : "") + ", " + tile.said
+                    + (tile.noted ? ", with notes" : "") + ". Look at it large";
+                border-radius: Tokens.radius-card;
+                ring-tint: OnModel.ink;
+                ring-offset: -4px;
+                clicked => { Rank.opened(tile.index); }
 
-                Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    height: parent.height;
+                Viewport {
+                    slot: i;
+                    acts: true;
+                    scrolls: grid.scrolls;
+                    seen: grid.sees(i);
+                    tapped => { Rank.opened(tile.index); }
+                }
 
-                    for tile[i] in Rank.tiles: Control {
-                        x: mod(i, grid.across) * (grid.wide + grid.gap);
-                        y: floor(i / grid.across) * (grid.high + grid.gap);
-                        width: grid.wide;
-                        height: grid.high;
-                        accessible-role: button;
-                        name: "Result " + tile.letter + (tile.name != "" ? ", " + tile.name + ", " + tile.run : "") + ", " + tile.said
-                            + (tile.noted ? ", with notes" : "") + ". Look at it large";
-                        border-radius: Tokens.radius-card;
-                        ring-tint: OnModel.ink;
-                        ring-offset: -4px;
-                        clicked => { Rank.opened(tile.index); }
+                ResultPlate {
+                    x: 10px;
+                    y: 10px;
+                    small: true;
+                    most: parent.width - 20px - (tile.mark != "" ? 44px : 0px);
+                    tile: tile;
+                }
 
-                        Viewport {
-                            slot: i;
-                            acts: true;
-                            scrolls: area.bar;
-                            seen: parent.y + parent.height > -area.content-y && parent.y < area.visible-height - area.content-y;
-                            tapped => { Rank.opened(tile.index); }
-                        }
-
-                        NamePlate {
-                            x: 10px;
-                            y: 10px;
-                            small: true;
-                            most: parent.width - 20px - (tile.mark != "" ? 44px : 0px);
-                            tile: tile;
-                        }
-
-                        if tile.mark != "": Rectangle {
-                            x: parent.width - self.width - 10px;
-                            y: 10px;
-                            width: max(28px, mark.preferred-width + 16px);
-                            height: 28px;
-                            border-radius: Tokens.radius-control;
-                            background: OnModel.chosen;
-
-                            mark := Words {
-                                text: tile.mark;
-                                font-weight: Tokens.weight-title;
-                                color: OnModel.on-chosen;
-                                accessible-role: none;
-                            }
-                        }
-                    }
+                if tile.mark != "": MarkPlate {
+                    x: parent.width - self.width - 10px;
+                    y: 10px;
+                    text: tile.mark;
                 }
             }
         }

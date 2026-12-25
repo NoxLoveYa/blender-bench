@@ -95,13 +95,13 @@ fn compare() {
     opened.app.kit().set_theme(nuk::Theme::Dark);
     save(&opened, "compare-900-dark");
     resize(1280, 800);
-    opened.window.global::<Compare>().invoke_turned(12);
-    save(&opened, "compare-turned-dark");
-    testing::click((1190.0, 579.0));
+    opened.window.global::<Compare>().invoke_angle_picked(1);
+    save(&opened, "compare-angle-dark");
+    testing::click((450.0, 422.0));
     save(&opened, "compare-run-menu-dark");
     testing::press(slint::platform::Key::Escape);
     opened.settle();
-    testing::click((300.0, 764.0));
+    testing::click((890.0, 770.0));
     save(&opened, "compare-results-list-dark");
     testing::press(slint::platform::Key::Escape);
     opened.settle();

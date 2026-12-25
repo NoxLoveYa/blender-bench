@@ -36,6 +36,8 @@ pub struct Bench {
     pub asked: Mutex<Vec<String>>,
     /// What a build at work rendered since the last look, by its run.
     pub renders: Mutex<HashMap<String, RgbaImage>>,
+    /// The folders of the runs whose models were asked for.
+    pub models: Mutex<Vec<PathBuf>>,
     /// Why nothing can be saved, started, stopped or given up now; "" when it can.
     pub refuses: Mutex<&'static str>,
     /// While a test holds it, a removal does not end.
@@ -47,7 +49,12 @@ impl Bench {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("live-{name}"));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
-        Arc::new(Self {
+        Arc::new(Self::at(root))
+    }
+
+    /// One that is there already.
+    pub fn at(root: PathBuf) -> Self {
+        Self {
             disk: Disk::at(&root),
             root,
             running: Mutex::default(),
@@ -59,9 +66,10 @@ impl Bench {
             hangs: Mutex::default(),
             asked: Mutex::default(),
             renders: Mutex::default(),
+            models: Mutex::default(),
             refuses: Mutex::default(),
             removal: Mutex::default(),
-        })
+        }
     }
 
     /// As another process does it: `experiment.json` comes last.
@@ -134,6 +142,15 @@ impl Bench {
         fs::rename(folder.join("new"), folder.join("review.json")).unwrap();
     }
 
+    /// What is no model, but lies where one does. Returns its path.
+    pub fn write_model(&self, id: &str, run: &str) -> PathBuf {
+        let folder = self.root.join("experiments").join(id);
+        let folder = folder.join("runs").join(run).join("out");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("model.glb"), "glTF").unwrap();
+        folder.join("model.glb")
+    }
+
     pub fn write_outcome(&self, id: &str, run: &str, json: &str) {
         let folder = self
             .root
@@ -172,11 +189,12 @@ impl Source for Bench {
         self.disk.set_skills_repo(repo)
     }
     fn ids(&self) -> Result<Vec<String>> {
-        // As the engine does it: also one whose main file is gone.
+        // As the engine does it: also one whose main file is gone, but not the folder of its locks.
         let folders = fs::read_dir(self.root.join("experiments"));
         let folders = folders.into_iter().flatten().flatten();
         Ok(folders
             .map(|f| f.file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with('.'))
             .collect())
     }
     fn mark(&self, id: &str) -> u64 {
@@ -261,6 +279,7 @@ impl Source for Bench {
         self.disk.picture(path, side)
     }
     fn model(&self, run: &Path) -> Option<PathBuf> {
+        self.models.lock().unwrap().push(run.into());
         self.disk.model(run)
     }
     fn open_folder(&self, folder: &Path) -> Result<()> {
