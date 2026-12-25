@@ -9,8 +9,8 @@ use std::process::Command;
 
 use serde_json::Value;
 
-use crate::agent::{self, Ending, Part, Session};
-use crate::files::{at, entries, find_named, is_link, remove_named};
+use crate::agent::{self, Ending, Kept, Part, Session};
+use crate::files::{at, find_named};
 use crate::places::{home, state_dir, testing};
 use crate::result::{self, ResultLine};
 use crate::{Result, Reviewer, Version};
@@ -227,44 +227,51 @@ pub fn folder_of(transcript: &Path) -> io::Result<Option<String>> {
     Ok(None)
 }
 
-/// Removes these transcripts of the session `id`, in the project folder of each what else has its name and the folder
-/// `<id>`, and that project folder once nothing is left in it. Nothing in any other project.
-pub fn forget(id: &str, records: &[PathBuf]) -> Result<()> {
+/// The project folder that Claude Code gives to sessions in this folder: its path with `-` for what is not a letter or
+/// digit. None for a path so long that Claude Code cuts the name.
+pub fn project_of(folder: &str) -> Option<PathBuf> {
+    let name: String = folder
+        .encode_utf16()
+        .map(|unit| match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii_alphanumeric() => char::from(byte),
+            _ => '-',
+        })
+        .collect();
+    (name.len() <= 200).then(|| config_dir().join("projects").join(name))
+}
+
+/// What goes of these transcripts of the session `id`: in the project folder of each what else has its name and the
+/// folder `<id>`, the transcript last; and that project folder once empty, if it is the one of the folder that the
+/// transcript is of. Nothing in any other project.
+pub fn files_of(id: &str, records: &[PathBuf]) -> Result<Kept> {
     let prefix = format!("{id}.");
-    let projects = config_dir().join("projects");
-    for project in records.iter().filter_map(|record| record.parent()) {
-        remove_named(project, 0, &|name, is_dir| {
+    let mut kept = Kept::default();
+    for record in records {
+        let Some(project) = record.parent() else {
+            continue;
+        };
+        let mut files = find_named(project, 0, &|name, is_dir| {
             if is_dir {
                 name == id
             } else {
                 name.starts_with(&prefix)
             }
         })?;
-        if project != projects {
-            // Fails on a folder with anything in it.
-            let _ = fs::remove_dir(project);
+        files.sort_by_key(|file| file == record);
+        kept.files.append(&mut files);
+        let of = folder_of(record).map_err(at(record))?;
+        let same = |own: &PathBuf| {
+            let [own, project] = [own, project].map(|path| path.to_string_lossy());
+            own.eq_ignore_ascii_case(&project)
+        };
+        if of
+            .and_then(|of| project_of(&of))
+            .is_some_and(|own| same(&own))
+        {
+            kept.emptied.push(project.to_path_buf());
         }
     }
-    Ok(())
-}
-
-/// Removes the project folder of work in `work` once it is empty, also when its transcript went long ago. Its name is
-/// the folder's path with `-` for what is not a letter or digit, so it ends in the two random names of `work`. One of a
-/// path so long that Claude Code cuts the name is not found, and stays.
-pub fn forget_empty(work: &Path) {
-    let (Some(parent), Some(folder)) = (work.parent().and_then(Path::file_name), work.file_name())
-    else {
-        return;
-    };
-    let end = format!("-{}-{}", parent.to_string_lossy(), folder.to_string_lossy());
-    for project in entries(&config_dir().join("projects")).unwrap_or_default() {
-        let ours = project
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().ends_with(&end));
-        if ours && !is_link(&project) {
-            let _ = fs::remove_dir(&project);
-        }
-    }
+    Ok(kept)
 }
 
 pub fn ending(log: &str, stderr: &str) -> Ending {

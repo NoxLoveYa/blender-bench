@@ -104,9 +104,8 @@ fn cut(versions: &[Version], run: &mut Run) -> Result<()> {
     };
     match fate {
         Fate::Fresh => {
-            session::forget(model, &run.dir);
             // Its work folder stayed behind, where a later build could read it.
-            build::clear_work(&run.dir);
+            session::discard(Some(model), &run.dir);
             session::note_nothing_spent(&run.dir)?;
             run.outcome = Outcome::default();
         }

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::build;
+use crate::agent::Kept;
 use crate::files::{at, entries, patiently, write_text};
 use crate::{MODELS, Outcome, Provider, Result, agent};
 
@@ -261,19 +262,20 @@ pub fn transcript(model: &str, run: &Path) -> Option<(String, PathBuf)> {
     })
 }
 
-/// Removes it, if it is surely of that work folder.
+/// Removes it, if it is surely of that work folder. Its record goes too, if the folder went before.
 pub fn forget_transcript(model: &str, (id, folder): &(String, PathBuf)) {
-    if let Err(e) = agent::forget_session(model, id, folder) {
-        eprintln!("the transcript of {}: {e}", folder.display());
+    match agent::forget_session(model, id, folder) {
+        Ok(()) => build::release(folder),
+        Err(e) => eprintln!("the transcript of {}: {e}", folder.display()),
     }
 }
 
-/// Removes every transcript that the programs still keep of a session of the run in `dir`, whose work folder is
-/// `folder`. For a removal: also where the note is damaged or the version unknown, as each is only removed on the
-/// proof that it is of that folder. An error: one of them may still be there.
-pub fn forget_all(dir: &Path, folder: &Path) -> Result<()> {
+/// What the programs still keep of sessions of the run in `dir`, one of whose work folders is `folder`. For a removal:
+/// also where the note is damaged or the version unknown, as each only counts on the proof that it is of that folder.
+pub fn kept(dir: &Path, folder: &Path) -> Result<Kept> {
     let noted = note_text(dir)?.and_then(|text| Some(text.lines().next()?.to_string()));
     let logs = logs(dir)?;
+    let mut kept = Kept::default();
     for provider in [Provider::Claude, Provider::OpenAi] {
         // Any model of the provider says which program's records and logs these are.
         let Some(model) = MODELS.iter().find(|model| model.provider == provider) else {
@@ -285,16 +287,26 @@ pub fn forget_all(dir: &Path, folder: &Path) -> Result<()> {
             .chain(&said)
             .filter(|id| agent::is_session_id(id))
         {
-            agent::forget_session(model.id, id, folder)?;
+            kept.add(agent::session_files(model.id, id, folder)?);
         }
     }
-    Ok(())
+    Ok(kept)
 }
 
 /// The transcript that the program keeps of the run's session.
 pub fn forget(model: &str, run: &Path) {
     if let Some(found) = transcript(model, run) {
         forget_transcript(model, &found);
+    }
+}
+
+/// The work folder of the run's session goes, and the program's transcript of it.
+pub fn discard(model: Option<&str>, run: &Path) {
+    // Read while the folder is there.
+    let transcript = model.and_then(|model| Some((model, transcript(model, run)?)));
+    build::clear_work(run);
+    if let Some((model, transcript)) = transcript {
+        forget_transcript(model, &transcript);
     }
 }
 

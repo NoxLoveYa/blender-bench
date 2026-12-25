@@ -7,6 +7,10 @@ use super::*;
 /// Run by `main.rs`.
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "a_damaged_skills_setting_holds_back_only_versions_with_skills",
+        a_damaged_skills_setting_holds_back_only_versions_with_skills,
+    ),
+    (
         "a_stop_during_a_start_ends_with_no_session",
         a_stop_during_a_start_ends_with_no_session,
     ),
@@ -363,4 +367,28 @@ fn a_benchmark_without_its_experiment_file_is_listed_and_stops() {
     let said = bench.ok(&["stop", &id]);
     assert_eq!(said["status"], "stopped", "{said}");
     assert!(!bench::Store::open(&bench.root).unwrap().is_running(&id));
+}
+
+fn a_damaged_skills_setting_holds_back_only_versions_with_skills() {
+    let bench = Bench::new("skills-setting");
+    fs::write(bench.root.join("state/skills-repo.txt"), [0xff, 0xfe, 0xff]).unwrap();
+    let mut start = Command::new(env!("CARGO_BIN_EXE_bbench"));
+    start.args([
+        "start",
+        "--case",
+        "box",
+        "--versions",
+        "a",
+        "--builds",
+        "1",
+        "--by",
+        "test",
+    ]);
+    bench.set_up(&mut start);
+    // It would win over the setting.
+    start.env_remove("BENCH_SKILLS_REPO");
+    let output = start.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let said: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(bench.run(&["wait", said["id"].as_str().unwrap()]).0, 0);
 }
