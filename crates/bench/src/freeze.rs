@@ -107,6 +107,11 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
 
 /// Whether an experiment can be made as asked; gives its case, with the minutes it will have, and versions.
 pub fn check(store: &Store, new: &NewExperiment) -> Result<(Case, Vec<Version>)> {
+    checked(store, new).map(|(case, versions, _)| (case, versions))
+}
+
+/// `check`, and the skills repo that it was checked against; none when no version has skills, and then it is not read.
+fn checked(store: &Store, new: &NewExperiment) -> Result<(Case, Vec<Version>, Option<PathBuf>)> {
     if !(1..=5).contains(&new.repeats) {
         return Err("each version is built 1 to 5 times".into());
     }
@@ -128,6 +133,7 @@ pub fn check(store: &Store, new: &NewExperiment) -> Result<(Case, Vec<Version>)>
     }
     check_case(&case, &store.case_dir(&case.id))?;
     let mut versions: Vec<Version> = Vec::new();
+    let mut repo = None;
     for id in &new.versions {
         // Windows takes `a` and `A` for one folder.
         if versions.iter().any(|v| v.id.eq_ignore_ascii_case(id)) {
@@ -135,12 +141,15 @@ pub fn check(store: &Store, new: &NewExperiment) -> Result<(Case, Vec<Version>)>
         }
         let version = store::version(store, id)?;
         store::check_version(&version)?;
-        if let Skills::Commit(commit) = &version.skills {
-            commit_files(&skills_repo()?, commit)?;
+        if !matches!(version.skills, Skills::None) && repo.is_none() {
+            repo = Some(skills_repo()?);
+        }
+        if let (Skills::Commit(commit), Some(repo)) = (&version.skills, &repo) {
+            commit_files(repo, commit)?;
         }
         versions.push(version);
     }
-    Ok((case, versions))
+    Ok((case, versions, repo))
 }
 
 /// What `check` asks of a new experiment, asked again of one on disk before any work on it: its files can be old or
@@ -170,12 +179,13 @@ pub fn check_frozen(experiment: &Experiment) -> Result<()> {
 }
 
 pub fn create(store: &Store, new: &NewExperiment) -> Result<String> {
-    let (case, versions) = check(store, new)?;
+    let (case, versions, repo) = checked(store, new)?;
     let created = now();
     let all = store.root().join("experiments");
     fs::create_dir_all(&all).map_err(at(&all))?;
     let (id, folder) = new_folder(store, &format!("{created}-{}", case.id))?;
-    let frozen = fill(store, new, &case, &versions, created, &folder);
+    let repo = repo.as_deref();
+    let frozen = fill(store, new, &case, &versions, created, repo, &folder);
     if frozen.is_err() {
         let _ = fs::remove_dir_all(&folder);
     }
@@ -274,6 +284,7 @@ fn fill(
     case: &Case,
     versions: &[Version],
     created: u64,
+    repo: Option<&Path>,
     folder: &Path,
 ) -> Result<()> {
     let case_dir = folder.join("case");
@@ -287,14 +298,14 @@ fn fill(
         }
     }
     prompt::freeze(folder)?;
-    let repo = skills_repo()?;
     for version in versions {
         let target = folder.join("versions").join(&version.id);
         fs::create_dir_all(&target).map_err(at(&target))?;
-        match &version.skills {
-            Skills::None => {}
-            Skills::WorkingCopy => copy_working(&repo, &target)?,
-            Skills::Commit(commit) => archive_commit(&repo, commit, &target)?,
+        match (&version.skills, repo) {
+            (Skills::WorkingCopy, Some(repo)) => copy_working(repo, &target)?,
+            (Skills::Commit(commit), Some(repo)) => archive_commit(repo, commit, &target)?,
+            // Without skills; a repo was found for every other.
+            _ => {}
         }
         write_json(&target.join("version.json"), version)?;
     }

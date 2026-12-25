@@ -185,13 +185,6 @@ pub fn records(id: &str) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// Removes these rollout files, and no other.
-pub fn forget(records: &[PathBuf]) -> Result<()> {
-    records
-        .iter()
-        .try_for_each(|file| fs::remove_file(file).map_err(at(file)))
-}
-
 /// What every session gets. `codex exec resume` refuses two of the options, so for it one is said as a setting;
 /// `agents.enabled=false` of `SETTINGS` says the other.
 fn session(model: &str, effort: &str, work: &Path, resume: bool) -> Result<Command> {

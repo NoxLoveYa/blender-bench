@@ -17,12 +17,14 @@ use crate::freeze::{frames_dir, is_video, now};
 use crate::process::Ended;
 use crate::providers::provider_of;
 use crate::result::Verdict;
-use crate::{Outcome, Provider, Result, Run, State, Version, agent, outside, places, prompt};
+use crate::{
+    Outcome, Provider, Result, Run, State, Version, agent, outside, owned, places, prompt,
+};
 
 /// The file in a run or a review that says where its work folder is: the two random names under the work root.
 pub(super) const WORK_NOTE: &str = "work.txt";
 
-fn work_root() -> PathBuf {
+pub fn work_root() -> PathBuf {
     places::state_dir().join("work")
 }
 
@@ -42,7 +44,7 @@ pub fn new_work() -> PathBuf {
 
 /// The work folder under `root` that a note names, if it names one that `new_work` can have made: nothing else is
 /// taken from a file, as that folder gets removed. Notes used to hold the full path.
-fn named(root: &Path, note: &str) -> Option<PathBuf> {
+pub fn named(root: &Path, note: &str) -> Option<PathBuf> {
     let note = note.trim();
     let names = Path::new(note)
         .strip_prefix(root)
@@ -53,17 +55,18 @@ fn named(root: &Path, note: &str) -> Option<PathBuf> {
     (is_random_name(parent) && is_random_name(folder)).then(|| root.join(parent).join(folder))
 }
 
-/// Notes in `dir` where the work folder of its session is.
+/// Notes in `dir` where the work folder of its session is, once a record says whose it is. Before it is made.
 pub fn note_work(dir: &Path, folder: &Path) -> Result<()> {
     let names = folder
         .strip_prefix(work_root())
         .map_err(|e| format!("{}: {e}", folder.display()))?;
+    owned::record(folder, dir)?;
     let note = dir.join(WORK_NOTE);
     fs::write(&note, names.to_string_lossy().as_bytes()).map_err(at(&note))
 }
 
-/// The work folder that the note in `dir` leads to; none without a note, or with one that names none.
-pub fn noted_work(dir: &Path) -> Result<Option<PathBuf>> {
+/// The work folder that the note in `dir` names, whoever's it is; none without a note, or with one that names none.
+pub fn read_note(dir: &Path) -> Result<Option<PathBuf>> {
     let note = dir.join(WORK_NOTE);
     match fs::read(&note) {
         Ok(text) => Ok(named(&work_root(), &String::from_utf8_lossy(&text))),
@@ -72,20 +75,42 @@ pub fn noted_work(dir: &Path) -> Result<Option<PathBuf>> {
     }
 }
 
+/// `read_note`, but none that a record gives to another: a note can be a copy.
+pub fn noted_work(dir: &Path) -> Result<Option<PathBuf>> {
+    Ok(match read_note(dir)? {
+        Some(work) if !owned::allows(&work, dir)? => None,
+        work => work,
+    })
+}
+
 /// Removes the work folder that the note in `dir` leads to.
 pub fn clear_work(dir: &Path) {
-    if let Ok(Some(folder)) = noted_work(dir) {
-        remove_work(&folder);
+    if let Ok(Some(folder)) = noted_work(dir)
+        && let Err(e) = remove_work(&folder)
+    {
+        eprintln!("{e}");
     }
 }
 
-/// A junction or symlink on the way down from the work root leads to what is not ours.
-fn check_links(folder: &Path) -> Result<()> {
-    let link = [folder.parent(), Some(folder)]
-        .into_iter()
-        .flatten()
-        .find(|part| is_link(part));
-    match link {
+/// Once the work folder and what was kept of its session are gone, so is its record.
+pub fn release(folder: &Path) {
+    let parent = folder.parent().map(Path::try_exists);
+    if matches!(parent, Some(Ok(false))) {
+        owned::clear(folder);
+    }
+}
+
+/// The work folder of a session of which the program keeps nothing.
+pub fn discard(folder: &Path) {
+    if let Err(e) = remove_work(folder) {
+        eprintln!("{e}");
+    }
+    release(folder);
+}
+
+/// A junction or symlink among these leads to what is not ours.
+fn check_no_link(parts: &[Option<&Path>]) -> Result<()> {
+    match parts.iter().flatten().find(|part| is_link(part)) {
         Some(link) => Err(format!(
             "{} is a link to another folder: it is left as it is",
             link.display()
@@ -94,20 +119,32 @@ fn check_links(folder: &Path) -> Result<()> {
     }
 }
 
-/// Removes a work folder and its private parent, and nothing that is not one.
-pub fn remove_work(folder: &Path) {
-    remove_under(&work_root(), folder);
+/// On the way to a work folder, from its private parent on.
+fn check_links(folder: &Path) -> Result<()> {
+    check_no_link(&[folder.parent(), Some(folder)])
 }
 
-fn remove_under(root: &Path, folder: &Path) {
+/// Why a work folder is not removed: for that, `work` itself must be no link either.
+pub fn check_removable(root: &Path, folder: &Path) -> Result<()> {
+    check_no_link(&[Some(root), folder.parent(), Some(folder)])
+}
+
+/// Removes a work folder and its private parent, and nothing that is not one.
+pub fn remove_work(folder: &Path) -> Result<()> {
+    remove_under(&work_root(), folder)
+}
+
+fn remove_under(root: &Path, folder: &Path) -> Result<()> {
     // Exactly the root and two random names: with a `..` or any other name it could lead anywhere.
     let ours = named(root, &folder.to_string_lossy()).as_deref() == Some(folder);
-    if ours
-        && check_links(folder).is_ok()
-        && let Some(parent) = folder.parent()
-    {
-        // It removes the links that the model left, not what is behind them.
-        let _ = fs::remove_dir_all(parent);
+    let Some(parent) = folder.parent().filter(|_| ours) else {
+        return Err(format!("{} is no work folder", folder.display()));
+    };
+    check_removable(root, folder)?;
+    // It removes the links that the model left, not what is behind them.
+    match fs::remove_dir_all(parent) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(parent)(e)),
+        _ => Ok(()),
     }
 }
 
@@ -285,10 +322,13 @@ pub fn build(work: &Work, run: &Run) {
                     };
                 }
                 Ok(Fate::Fresh) => {
-                    session::forget(&version.model, &run.dir);
+                    let transcript = session::transcript(&version.model, &run.dir);
                     let noted = session::note_nothing_spent(&run.dir);
                     if let Err(e) = noted.and_then(|()| collect(&folder, &run.dir)) {
                         eprintln!("run \"{}\": {e}", run.id);
+                    }
+                    if let Some(transcript) = transcript {
+                        session::forget_transcript(&version.model, &transcript);
                     }
                     outcome = Outcome {
                         reason,
@@ -385,8 +425,8 @@ fn attempt(
     }
     let (prompt_file, text, agent_prompt) = match resume {
         None => {
-            fs::create_dir_all(folder).map_err(at(folder))?;
             note_work(&run.dir, folder)?;
+            fs::create_dir_all(folder).map_err(at(folder))?;
             let agent_prompt = fill(work, version, provider, folder)?;
             let text = prompt::build(experiment, &agent::blender())?;
             (run.dir.join("prompt.md"), text, agent_prompt)
@@ -513,7 +553,10 @@ fn agent_prompt(work: &Work, version: &Version) -> Result<Option<String>> {
 /// What a session left in its work folder goes into the run, and the folder goes.
 pub fn collect(folder: &Path, run: &Path) -> Result<()> {
     keep(folder, run)?;
-    remove_work(folder);
+    // What stays, its record still leads to.
+    if let Err(e) = remove_work(folder) {
+        eprintln!("{e}");
+    }
     Ok(())
 }
 
@@ -610,7 +653,7 @@ mod tests {
         let mut listing = fs::read_dir(folder.join("views")).unwrap();
         assert!(listing.next().is_some());
         keep(&folder, &run).unwrap();
-        remove_under(&root, &folder);
+        remove_under(&root, &folder).unwrap();
         assert!(run.join("out/a.png").is_file() && run.join("work/views/b.png").is_file());
         assert!(!root.join(A).exists());
         drop(listing);
@@ -648,18 +691,18 @@ mod tests {
             named(&root, &full.display().to_string()),
             Some(full.clone())
         );
-        remove_under(&root, &root.join("..").join("other"));
+        assert!(remove_under(&root, &root.join("..").join("other")).is_err());
         assert!(sentinel.is_file());
 
         // The parent of the work folder, then the folder itself, is a junction to elsewhere.
         junction(&root.join(A), &other);
-        remove_under(&root, &full);
+        assert!(remove_under(&root, &full).is_err());
         assert!(keep(&full, &run).is_err());
         assert!(sentinel.is_file() && root.join(A).exists());
         fs::remove_dir(root.join(A)).unwrap();
         fs::create_dir_all(root.join(A)).unwrap();
         junction(&full, sentinel.parent().unwrap());
-        remove_under(&root, &full);
+        assert!(remove_under(&root, &full).is_err());
         assert!(keep(&full, &run).is_err());
         assert!(sentinel.is_file() && full.exists());
 
@@ -670,7 +713,7 @@ mod tests {
             junction(&full.join(name), sentinel.parent().unwrap());
         }
         keep(&full, &run).unwrap();
-        remove_under(&root, &full);
+        remove_under(&root, &full).unwrap();
         assert!(sentinel.is_file());
         assert!(!run.join("out").exists());
         // The way of another drive, which copies.

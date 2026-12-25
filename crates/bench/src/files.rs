@@ -126,16 +126,60 @@ pub fn find_named(
     Ok(found)
 }
 
-/// Removes what `find_named` finds.
-pub fn remove_named(folder: &Path, depth: u32, ours: &dyn Fn(&str, bool) -> bool) -> Result<()> {
-    for path in find_named(folder, depth, ours)? {
-        if path.is_dir() {
-            fs::remove_dir_all(&path).map_err(at(&path))?;
-        } else {
-            fs::remove_file(&path).map_err(at(&path))?;
+/// Removes a file, or a folder with all in it; of a link only the link. What is not there is no error.
+pub fn remove_whole(path: &Path) -> Result<()> {
+    let removed = patiently(|| {
+        let found = fs::symlink_metadata(path)?;
+        match (found.is_dir(), is_reparse(&found)) {
+            (true, false) => fs::remove_dir_all(path),
+            // A junction is removed as a folder is, and a link to a folder says that it is none.
+            (_, true) => fs::remove_file(path).or_else(|_| fs::remove_dir(path)),
+            (false, false) => fs::remove_file(path),
         }
+    });
+    match removed {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(path)(e)),
+        _ => Ok(()),
     }
-    Ok(())
+}
+
+/// Removes a folder if it is empty. One with something in it, a link or one that is not there stays as it is.
+pub fn remove_empty(folder: &Path) -> Result<()> {
+    if is_link(folder) {
+        return Ok(());
+    }
+    match fs::remove_dir(folder) {
+        Err(e)
+            if !matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Err(at(folder)(e))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// With `\\` for every slash and without the extended prefix.
+pub fn plain(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    path.strip_prefix(r"\\?\").unwrap_or(&path).into()
+}
+
+/// The real name of what is there, with what is gone added as written, in lower case.
+pub fn real_path(path: &Path) -> String {
+    let path = PathBuf::from(plain(&path.to_string_lossy()));
+    let found = path.ancestors().find_map(|there| {
+        let real = fs::canonicalize(there).ok()?;
+        Some(real.join(path.strip_prefix(there).ok()?))
+    });
+    plain(&found.unwrap_or(path).to_string_lossy())
+        .trim_end_matches('\\')
+        .to_lowercase()
 }
 
 /// Again for a moment while it fails for another reason than something that is not there, as when a virus scanner

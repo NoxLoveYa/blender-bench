@@ -3,7 +3,9 @@
 ## 0.1.1 - 2026-12-25
 
 - A benchmark that is not running can be removed from the list: its results, pictures, ranking and notes, its work
-  folders and what Claude Code and Codex kept of its sessions. Cases and versions stay.
+  folders and what Claude Code and Codex kept of its sessions. Cases and versions stay. It is refused, with nothing
+  removed, while something uses the benchmark or has one of these files open. The work folders of builds that 0.1.0
+  left unfinished stay, and the message names them.
 - A benchmark that was stopped after some builds says "Stopped", not "Not started", and counts what is built before
   the pictures are there.
 - Claude Code's project folders that a finished build left empty are removed.
