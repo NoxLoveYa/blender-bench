@@ -1,8 +1,8 @@
 //! The session of a build, so that a cut one is gone on with: the note of its id, the logs of its parts, whether
 //! anything of a run may have been paid for and what becomes of a run whose session did not end.
 
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -253,7 +253,8 @@ pub fn span(log: &Path, started: Option<u64>) -> Result<(u64, f64)> {
     ))
 }
 
-/// The id of the run's session: from the note, else as Codex said it in the logs.
+/// The id of the run's session: from the note, else as Codex said it in the logs, else that of the program's only record
+/// of work in the run's work folder, which is of this try alone.
 pub fn id(model: &str, run: &Path) -> Result<Option<String>> {
     let Some(note) = note(run)?.filter(|note| !note.spent_nothing()) else {
         return Ok(None);
@@ -261,7 +262,29 @@ pub fn id(model: &str, run: &Path) -> Result<Option<String>> {
     if agent::is_session_id(&note.id) {
         return Ok(Some(note.id));
     }
-    Ok(agent::session_in(model, &logs(run)?))
+    if let Some(id) = agent::session_in(model, &logs(run)?) {
+        return Ok(Some(id));
+    }
+    match build::noted_work(run)? {
+        Some(folder) => agent::session_of_folder(model, &folder),
+        None => Ok(None),
+    }
+}
+
+/// Writes the id that the program has said so far into the note of a session that was launched without one. Tells
+/// whether it has said it: a write that fails is not tried again, as the end of the part writes the note too. Only the
+/// start of the log is read, where it says it.
+pub fn note_said_id(model: &str, run: &Path) -> bool {
+    let mut head = Vec::new();
+    let read = File::open(run.join(LOG)).and_then(|log| log.take(64 << 10).read_to_end(&mut head));
+    let said = [String::from_utf8_lossy(&head).into_owned()];
+    let Some(id) = read.ok().and_then(|_| agent::session_in(model, &said)) else {
+        return false;
+    };
+    if let Err(e) = write_note(run, &id, 0.0) {
+        aside!("{e}");
+    }
+    true
 }
 
 /// What names the transcript of the run's session: its id, from the note, and its work folder. A failure to remove it
@@ -299,12 +322,20 @@ fn noted_id(run: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// The ids that the logs of the run name, also where the version is unknown.
+/// Every id that the logs of the run name, also where the version is unknown. For clean-up, where each counts only on
+/// the proof of its work folder; to go on with a session, `id` takes only one that they all say.
 fn logged_ids(run: &Path) -> Result<Vec<String>> {
     let logs = logs(run)?;
     Ok(of_each_provider()
-        .filter_map(|model| agent::session_in(model, &logs))
+        .flat_map(|model| agent::ids_in(model, &logs))
         .collect())
+}
+
+/// Whether the program's own record of a session that the run names, in its note or its logs, is of work in `folder`.
+pub fn names_folder(run: &Path, folder: &Path) -> Result<bool> {
+    let mut ids = noted_id(run)?;
+    ids.extend(logged_ids(run)?);
+    Ok(!files_of(&ids, folder)?.files.is_empty())
 }
 
 /// What the programs keep of these sessions of work in `folder`: each counts only on the proof that it is of it.
@@ -466,16 +497,33 @@ pub fn fate(model: &str, run: &Path, how: How) -> Result<Fate> {
     })
 }
 
-/// Its session cannot be gone on with: what it left goes into the run, and only `Store::build_again` builds it.
+/// Its session cannot be gone on with: what it left goes into the run, and only `Store::build_again` builds it. A work
+/// folder that is not surely its own stays as it is, and is named.
 pub fn lose(run: &Path, outcome: &mut Outcome, why: &str) {
-    if let Ok(Some(folder)) = build::noted_work(run)
-        && let Err(e) = build::collect(&folder, run)
-    {
-        aside!("{}: {e}", run.display());
+    let mut left = String::new();
+    match build::noted_work(run) {
+        Ok(Some(folder)) => {
+            if let Err(e) = build::collect(&folder, run) {
+                aside!("{}: {e}", run.display());
+            }
+        }
+        unsure => {
+            if let Err(e) = unsure {
+                aside!("{}: {e}", run.display());
+            }
+            if let Ok(Some(folder)) = build::read_note(run)
+                && folder.is_dir()
+            {
+                left = format!(
+                    " The work folder {} is left as it is: nothing says surely that it is of this run.",
+                    folder.display()
+                );
+            }
+        }
     }
     *outcome = Outcome {
         reason: format!(
-            "Its session was cut off and cannot be gone on with: {why}. Building it again spends one more session."
+            "Its session was cut off and cannot be gone on with: {why}. Building it again spends one more session.{left}"
         ),
         lost: true,
         cached: outcome.cached,

@@ -1,7 +1,9 @@
 //! A removed benchmark takes all that is its own on this PC and nothing else, or it stays whole. The window removes,
 //! `bbench` has no command for it, so this program calls the store itself in a process with the same places.
 
+use std::ffi::c_void;
 use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 
 use super::*;
 
@@ -44,6 +46,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_copy_takes_nothing_over_from_its_original,
     ),
     (
+        "a_work_note_of_another_run_takes_nothing",
+        a_work_note_of_another_run_takes_nothing,
+    ),
+    (
         "a_removal_finds_the_session_that_build_again_could_not_remove",
         a_removal_finds_the_session_that_build_again_could_not_remove,
     ),
@@ -54,8 +60,38 @@ const FINISH: &str = "*";
 /// What the names of everything begin with that a removal has set aside.
 const ASIDE: &str = ".removing-";
 
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
+    fn AdjustTokenPrivileges(
+        token: *mut c_void,
+        disable_all: i32,
+        new: *const c_void,
+        size: u32,
+        old: *mut c_void,
+        needed: *mut u32,
+    ) -> i32;
+}
+
+/// The window runs without the rights of a backup, which pass over permissions. A test over ssh has them on, and then
+/// lists a folder that nobody may list.
+fn without_backup_rights() {
+    const ADJUST_PRIVILEGES: u32 = 0x20;
+    // Their number, then of each the two halves of its id and "off": `SeBackupPrivilege` and `SeRestorePrivilege`.
+    let off: [u32; 7] = [2, 17, 0, 0, 18, 0, 0];
+    let mut token = std::ptr::null_mut();
+    // SAFETY: the handle of this process, and room for that of its token, which lives as long as the process; `off` is
+    // as long as its number says.
+    unsafe {
+        assert!(OpenProcessToken(GetCurrentProcess(), ADJUST_PRIVILEGES, &mut token) != 0);
+        let (none, size) = (std::ptr::null_mut(), std::ptr::null_mut());
+        assert!(AdjustTokenPrivileges(token, 0, off.as_ptr().cast(), 0, none, size) != 0);
+    }
+}
+
 /// `--remove <id>` of this program: `Store::remove_experiment` as the window calls it.
 pub fn stand_in_removal(id: &str) {
+    without_backup_rights();
     let root = PathBuf::from(std::env::var_os("BLENDER_BENCH_ROOT").unwrap());
     let done = bench::Store::open(&root).and_then(|store| match id {
         FINISH => store.finish_removals(),
@@ -67,22 +103,110 @@ pub fn stand_in_removal(id: &str) {
     }
 }
 
-/// `Err` is what the user is told.
-fn remove(bench: &Bench, id: &str) -> Result<(), String> {
+fn removal(bench: &Bench, id: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args(["--remove", id]);
     bench.set_up(&mut command);
+    command
+}
+
+/// `Err` is what the user is told.
+fn remove(bench: &Bench, id: &str) -> Result<(), String> {
+    let mut command = removal(bench, id);
     let (send, output) = mpsc::channel();
     thread::spawn(move || send.send(command.output().unwrap()));
     let output = output
         .recv_timeout(PATIENCE)
         .expect("the removal did not return");
+    told(output)
+}
+
+fn told(output: std::process::Output) -> Result<(), String> {
     let said = String::from_utf8_lossy(&output.stdout).into_owned();
     match output.status.code() {
         Some(0) => Ok(()),
         Some(1) => Err(said),
         _ => panic!("{said}{}", String::from_utf8_lossy(&output.stderr)),
     }
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentProcess() -> *mut c_void;
+    fn DeviceIoControl(
+        device: *mut c_void,
+        code: u32,
+        input: *mut c_void,
+        input_size: u32,
+        output: *mut c_void,
+        output_size: u32,
+        returned: *mut u32,
+        overlapped: *mut [usize; 4],
+    ) -> i32;
+}
+
+/// Holds a removal at its last look, at a file of the benchmark folder: all that goes is set aside, and nothing is
+/// decided. A batch oplock keeps whoever opens the file waiting until it is closed here.
+struct Gate {
+    /// Dropped first: closing it lets the removal go on, and ends what writes `state`.
+    _file: fs::File,
+    /// An `OVERLAPPED`, whose first field is `STATUS_PENDING` until the file is asked for.
+    state: Box<[usize; 4]>,
+}
+
+const PENDING: usize = 0x103;
+
+impl Gate {
+    /// A removal of `id` that has come to the gate.
+    fn hold(bench: &Bench, id: &str) -> (Child, Self) {
+        const OVERLAPPED: u32 = 0x4000_0000;
+        const REQUEST_BATCH_OPLOCK: u32 = 0x0009_0008;
+        let path = folder(bench, id).join("gate.txt");
+        fs::write(&path, "").unwrap();
+        let mut options = fs::File::options();
+        let file = options.read(true).write(true).custom_flags(OVERLAPPED);
+        let file = file.open(&path).unwrap();
+        let mut state = Box::new([PENDING, 0, 0, 0]);
+        // SAFETY: the handle is open, and `state` stays where it is until the handle is closed.
+        let done = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                REQUEST_BATCH_OPLOCK,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut *state,
+            )
+        };
+        let why = std::io::Error::last_os_error();
+        assert!(done == 0 && why.raw_os_error() == Some(997), "{why}");
+        let gate = Self { _file: file, state };
+        let mut command = removal(bench, id);
+        let child = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = child.spawn().unwrap();
+        wait_until("removal at the gate", || gate.reached());
+        (child, gate)
+    }
+
+    fn reached(&self) -> bool {
+        // SAFETY: it is valid, and Windows writes it from another thread.
+        unsafe { std::ptr::read_volatile(&self.state[0]) != PENDING }
+    }
+}
+
+/// What a removal that was held at the gate says in the end.
+fn let_go(child: Child, gate: Gate) -> Result<(), String> {
+    drop(gate);
+    told(child.wait_with_output().unwrap())
+}
+
+/// As 0.1.0 left the run in `dir`: a note of one line, and no record of whose the work folder is.
+fn of_0_1_0(bench: &Bench, dir: &Path) {
+    fs::remove_file(owner(bench, &work(bench, dir))).unwrap();
+    let note = fs::read_to_string(dir.join("work.txt")).unwrap();
+    fs::write(dir.join("work.txt"), note.lines().next().unwrap()).unwrap();
 }
 
 /// A benchmark that was stopped while its builds were at work: each keeps its session and its work folder.
@@ -122,7 +246,8 @@ fn run_dir(bench: &Bench, id: &str, version: &str) -> PathBuf {
 
 /// The work folder that the note in `dir` names.
 fn work(bench: &Bench, dir: &Path) -> PathBuf {
-    let names = fs::read_to_string(dir.join("work.txt")).unwrap();
+    let note = fs::read_to_string(dir.join("work.txt")).unwrap();
+    let names = note.lines().next().unwrap();
     bench.root.join("state").join("work").join(names)
 }
 
@@ -208,8 +333,7 @@ fn icacls(path: &Path, args: &[&str]) {
 struct Denied<'a>(&'a Bench);
 
 impl Denied<'_> {
-    /// `file` still opens and gets a new name with its folders, but cannot be deleted: a removal that comes to it has
-    /// decided, and is cut short there.
+    /// `file` still opens and gets a new name with its folders, but cannot be deleted.
     fn deny(&self, file: &Path) {
         // To everyone: to delete the file, and to delete what is in its folder.
         for (path, right) in [(file, "(DE)"), (file.parent().unwrap(), "(DC)")] {
@@ -400,6 +524,23 @@ fn a_benchmark_is_removed_whole_or_not_at_all() {
     assert!(work.is_dir() && transcript.is_file());
     nothing_aside(&bench);
 
+    // What the permissions keep from deletion, and a folder that cannot be listed: found before anything is decided.
+    let denied = Denied(&bench);
+    let closed = work.join("closed");
+    fs::create_dir(&closed).unwrap();
+    let refused = || {
+        let said = remove(&bench, &id).unwrap_err();
+        assert!(said.contains("was not removed"), "{said}");
+        assert!(said.contains("does not let"), "{said}");
+        assert!(folder(&bench, &id).is_dir() && work.is_dir() && transcript.is_file());
+        denied.allow();
+        nothing_aside(&bench);
+    };
+    denied.deny(&held);
+    refused();
+    icacls(&closed, &["/deny", "*S-1-1-0:(RD)"]);
+    refused();
+
     // A read-only file is ours as any other.
     let mut rights = fs::metadata(&held).unwrap().permissions();
     rights.set_readonly(true);
@@ -409,6 +550,13 @@ fn a_benchmark_is_removed_whole_or_not_at_all() {
     let session = transcript.with_extension("");
     for dir in [&work, &session, &folder(&bench, &id)] {
         let pinned = Pinned::in_folder(dir);
+        // Read-only, a program that runs refuses an open for writing as one that does not.
+        if dir != &work {
+            let file = dir.join("pinned.exe");
+            let mut rights = fs::metadata(&file).unwrap().permissions();
+            rights.set_readonly(true);
+            fs::set_permissions(&file, rights).unwrap();
+        }
         let said = remove(&bench, &id).unwrap_err();
         assert!(said.contains("was not removed"), "{said}");
         assert!(said.contains("pinned.exe"), "{said}");
@@ -449,23 +597,37 @@ fn a_removal_that_was_cut_short_is_finished_later() {
         found.retain(|path| path.to_string_lossy().contains(&start));
         found.pop().expect("a folder of the removal")
     };
-    let cut_short = |id: &str| {
-        let said = remove(&bench, id).unwrap_err();
-        assert!(said.contains("not all that it left"), "{said}");
-        assert!(!folder(&bench, id).exists());
-    };
 
     // After the decision, and its files do not go: the proof of its session stays as long as they are there.
     let at_first = work(&bench, &run_dir(&bench, &first, "a"));
     let first_record = record(&claude, &at_first).unwrap();
-    denied.deny(&first_record.with_extension("").join("tool.txt"));
-    cut_short(&first);
-    assert!(!at_first.parent().unwrap().exists());
+    let (child, gate) = Gate::hold(&bench, &first);
+    // Set aside and looked at by now: what is denied from here on shows only when it is deleted.
+    let session = asides(&project).into_iter().find(|p| p.is_dir()).unwrap();
+    denied.deny(&session.join("tool.txt"));
+    let said = let_go(child, gate).unwrap_err();
+    assert!(said.contains("not all that it left"), "{said}");
+    assert!(!folder(&bench, &first).exists() && !at_first.parent().unwrap().exists());
     // Its session folder and its transcript.
     assert_eq!(asides(&project).len(), 2);
     let listed = bench.ok(&["list"]);
     assert_eq!(listed["experiments"].as_array().unwrap().len(), 3);
     denied.allow();
+    // With the benchmark folder neither under its name nor under that of the removal, nothing is touched.
+    let was = staged(&first);
+    let away = bench.root.join("away");
+    fs::rename(&was, &away).unwrap();
+    fs::create_dir(&was).unwrap();
+    fs::write(was.join("precious.txt"), "mine").unwrap();
+    let said = remove(&bench, FINISH).unwrap_err();
+    assert!(said.contains("Nothing was touched"), "{said}");
+    assert_eq!(asides(&project).len(), 2);
+    assert!(was.join("precious.txt").is_file());
+    fs::remove_dir_all(&was).unwrap();
+    fs::rename(&away, &was).unwrap();
+    // A stop of another one does not wait for what is left to delete.
+    bench.ok(&["stop", &other]);
+    assert_eq!(asides(&project).len(), 2);
     remove(&bench, FINISH).unwrap();
     assert_eq!(asides(&project), [] as [PathBuf; 0]);
     assert!(!first_record.exists() && !staged_left(&experiments, &first));
@@ -475,12 +637,13 @@ fn a_removal_that_was_cut_short_is_finished_later() {
     let at_second = work(&bench, &run_dir(&bench, &second, "a"));
     let second_record = record(&claude, &at_second).unwrap();
     fs::write(at_second.join("stays.txt"), "").unwrap();
-    denied.deny(&at_second.join("stays.txt"));
-    cut_short(&second);
-    fs::rename(staged(&second), folder(&bench, &second)).unwrap();
-    denied.allow();
+    let (mut child, gate) = Gate::hold(&bench, &second);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    drop(gate);
     assert!(!at_second.exists() && !second_record.exists());
-    // While not all can be put back, nothing is done that would take the session for gone.
+    // While not all can be put back, nothing is done that would take the session for gone, whatever the benchmark is
+    // called by now.
     let [parent] = &asides(&works)[..] else {
         panic!("{:?}", asides(&works));
     };
@@ -488,38 +651,49 @@ fn a_removal_that_was_cut_short_is_finished_later() {
         .join(at_second.file_name().unwrap())
         .join("stays.txt");
     let open = hold_open(&inside);
-    let (code, said) = bench.run(&["continue", &second]);
-    assert_eq!(code, 1, "{said}");
-    let error = said["error"].as_str().unwrap();
-    assert!(error.contains("cannot be put back"), "{said}");
-    let said = remove(&bench, &second).unwrap_err();
-    assert!(said.contains("cannot be put back"), "{said}");
+    fs::rename(folder(&bench, &second), folder(&bench, "renamed")).unwrap();
+    let refused = |words: &str| {
+        let (code, said) = bench.run(&["continue", "renamed"]);
+        assert_eq!(code, 1, "{said}");
+        let error = said["error"].as_str().unwrap();
+        assert!(error.contains(words), "{said}");
+        let said = remove(&bench, "renamed").unwrap_err();
+        assert!(said.contains(words), "{said}");
+    };
+    refused("cannot be put back");
+    // A journal that cannot be read is no proof that nothing is set aside, and holds up no other benchmark.
+    let removals = bench.root.join("state/removals");
+    let journal = removals.join(&names(&removals)[0]);
+    let text = fs::read(&journal).unwrap();
+    fs::write(&journal, "{").unwrap();
+    refused("journal of a removal cannot be read");
+    bench.ok(&["stop", &other]);
+    fs::write(&journal, text).unwrap();
     drop(open);
-    bench.ok(&["continue", &second]);
-    assert_eq!(bench.run(&["wait", &second]).0, 0);
-    assert_eq!(resume::runs(&bench, &second)[0]["resumed"], 1);
-    assert_eq!(names(&bench.root.join("state/removals")), [] as [&str; 0]);
+    bench.ok(&["continue", "renamed"]);
+    assert_eq!(bench.run(&["wait", "renamed"]).0, 0);
+    assert_eq!(resume::runs(&bench, "renamed")[0]["resumed"], 1);
+    assert_eq!(names(&removals), [] as [&str; 0]);
 
     // Replaced since the removal listed it: each is left as it is, and that is said.
     let at_third = work(&bench, &run_dir(&bench, &third, "a"));
     fs::write(at_third.join("stays.txt"), "").unwrap();
-    denied.deny(&at_third.join("stays.txt"));
-    cut_short(&third);
+    let (child, gate) = Gate::hold(&bench, &third);
     let [parent] = &asides(&works)[..] else {
         panic!("{:?}", asides(&works));
     };
+    let inside = parent.join(at_third.file_name().unwrap());
+    denied.deny(&inside.join("stays.txt"));
+    assert!(let_go(child, gate).is_err());
     let transcript = asides(&project).into_iter().find(|p| p.is_file()).unwrap();
-    let benchmark = staged(&third);
     let elsewhere = bench.root.join("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
     fs::write(elsewhere.join("precious.txt"), "mine").unwrap();
-    for (n, path) in [parent, &transcript, &benchmark].into_iter().enumerate() {
+    for (n, path) in [parent, &transcript].into_iter().enumerate() {
         fs::rename(path, bench.root.join(format!("was-{n}"))).unwrap();
     }
     junction(parent, &elsewhere);
     fs::write(&transcript, "mine").unwrap();
-    fs::create_dir_all(&benchmark).unwrap();
-    fs::write(benchmark.join("precious.txt"), "mine").unwrap();
     denied.allow();
     let said = remove(&bench, FINISH).unwrap_err();
     assert!(said.contains("no longer what the removal listed"), "{said}");
@@ -527,7 +701,6 @@ fn a_removal_that_was_cut_short_is_finished_later() {
         elsewhere.join("precious.txt"),
         parent.join("precious.txt"),
         transcript.clone(),
-        benchmark.join("precious.txt"),
     ] {
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
@@ -537,6 +710,7 @@ fn a_removal_that_was_cut_short_is_finished_later() {
         );
     }
     // Once said, it is done.
+    assert!(!staged_left(&experiments, &third));
     remove(&bench, FINISH).unwrap();
     assert_eq!(bench.states(&other).len(), 1);
     assert!(mine.join("precious.txt").is_file());
@@ -549,6 +723,7 @@ fn staged_left(experiments: &Path, id: &str) -> bool {
         .iter()
         .any(|name| name.starts_with(&start))
 }
+
 fn a_removal_waits_for_nothing_and_refuses() {
     let bench = Bench::new("removal-busy");
     let id = stopped(&bench, "a");
@@ -685,9 +860,9 @@ fn work_without_a_record_stays_and_still_continues() {
     let [goes_on, id, said_where] = ["a", "b", "a"].map(|v| stopped(&bench, v));
     // As 0.1.0 left them: a note, and no record of whose the work folder is.
     for (id, version) in [(&goes_on, "a"), (&id, "b")] {
-        let at = work(&bench, &run_dir(&bench, id, version));
-        fs::remove_file(owner(&bench, &at)).unwrap();
+        of_0_1_0(&bench, &run_dir(&bench, id, version));
     }
+    let of_goes_on = work(&bench, &run_dir(&bench, &goes_on, "a"));
     // A record of the first form says where the benchmark is, not which folder it is: no folder is removed by it.
     let of_first_form = work(&bench, &run_dir(&bench, &said_where, "a"));
     let file = owner(&bench, &of_first_form);
@@ -698,6 +873,7 @@ fn work_without_a_record_stays_and_still_continues() {
     bench.ok(&["continue", &goes_on]);
     assert_eq!(bench.run(&["wait", &goes_on]).0, 0);
     assert_eq!(bench.states(&goes_on)[0].0, "done");
+    assert!(!of_goes_on.parent().unwrap().exists());
 
     let at = work(&bench, &run_dir(&bench, &id, "b"));
     let transcript = record(&claude, &at).unwrap();
@@ -718,6 +894,48 @@ fn work_without_a_record_stays_and_still_continues() {
     let said = remove(&bench, &said_where).unwrap_err();
     assert!(said.contains("not all that it left"), "{said}");
     assert!(of_first_form.is_dir());
+}
+
+fn a_work_note_of_another_run_takes_nothing() {
+    let bench = Bench::new("removal-foreign-note");
+    let claude = bench.root.join("state/claude/projects");
+    let [theirs, ours, lost] = ["a", "a", "a"].map(|v| stopped(&bench, v));
+    let at = work(&bench, &run_dir(&bench, &theirs, "a"));
+    let transcript = record(&claude, &at).unwrap();
+    resume::write_render(&at.join("view.png"));
+    assert!(resume::shows_render(&bench, &theirs));
+    // Both as 0.1.0 left them, and `ours` notes the work of `theirs`, as after a copy of the file.
+    for id in [&theirs, &ours] {
+        of_0_1_0(&bench, &run_dir(&bench, id, "a"));
+    }
+    let note = |id: &str| run_dir(&bench, id, "a").join("work.txt");
+    fs::copy(note(&theirs), note(&ours)).unwrap();
+    assert!(!resume::shows_render(&bench, &ours));
+    bench.ok(&["continue", &ours]);
+    assert_eq!(bench.run(&["wait", &ours]).0, 3);
+    let run = &resume::runs(&bench, &ours)[0];
+    assert_eq!(run["lost"], true, "{run}");
+    let reason = run["reason"].as_str().unwrap();
+    assert!(reason.contains(&*at.to_string_lossy()), "{reason}");
+    assert!(at.join("view.png").is_file() && transcript.is_file());
+    bench.ok(&["again", &ours, "--run", "a-1"]);
+    assert_eq!(bench.run(&["wait", &ours]).0, 0);
+    assert!(at.join("view.png").is_file() && transcript.is_file());
+
+    // A note written since 0.1.0 says that its folder had a record: without it, the folder is nobody's.
+    let of_lost = work(&bench, &run_dir(&bench, &lost, "a"));
+    fs::remove_file(owner(&bench, &of_lost)).unwrap();
+    let calls = resume::calls(&bench, "-p").len();
+    bench.ok(&["continue", &lost]);
+    assert_eq!(bench.run(&["wait", &lost]).0, 3);
+    bench.ok(&["leave-out", &lost, "--run", "a-1"]);
+    assert_eq!(resume::calls(&bench, "-p").len(), calls);
+    assert!(of_lost.is_dir() && record(&claude, &of_lost).is_some());
+
+    // The other one goes on, in its session.
+    bench.ok(&["continue", &theirs]);
+    assert_eq!(bench.run(&["wait", &theirs]).0, 0);
+    assert_eq!(resume::runs(&bench, &theirs)[0]["resumed"], 1);
 }
 
 /// A copy is not the folder that the record names, also under the name of the original, as a restore puts it.
@@ -769,6 +987,17 @@ fn a_removal_finds_the_session_that_build_again_could_not_remove() {
         let id = stopped(&bench, version);
         let at = work(&bench, &run_dir(&bench, &id, version));
         let transcript = record(&state.join(kept), &at).unwrap();
+        if version == "gpt" {
+            // A note without the id, and a damaged log that names two.
+            let run = run_dir(&bench, &id, version);
+            fs::write(run.join("session.txt"), "\n0\n").unwrap();
+            let log = run.join("log.jsonl");
+            let mut said = fs::read_to_string(&log).unwrap();
+            said.push_str(
+                r#"{"type":"thread.started","thread_id":"11111111-2222-4333-8444-555555555555"}"#,
+            );
+            fs::write(log, said).unwrap();
+        }
         let open = hold_open(&transcript);
         let run = format!("{version}-1");
         bench.ok(&["again", &id, "--run", &run]);

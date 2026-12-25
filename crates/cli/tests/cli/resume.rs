@@ -36,6 +36,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_quick_silent_end_is_not_paid_for_again,
     ),
     (
+        "a_codex_session_whose_id_is_lost_is_found_by_its_work_folder",
+        a_codex_session_whose_id_is_lost_is_found_by_its_work_folder,
+    ),
+    (
         "a_codex_session_without_its_note_is_found_in_its_log",
         a_codex_session_without_its_note_is_found_in_its_log,
     ),
@@ -94,6 +98,44 @@ fn after<'a>(call: &'a Value, name: &str) -> Option<&'a str> {
     let args = args(call);
     let at = args.iter().position(|a| *a == name)?;
     args.get(at + 1).copied()
+}
+
+/// `--renders <id>` of this program: whether the live page has a render of the first run, as the window asks.
+pub fn stand_in_renders(id: &str) {
+    let root = PathBuf::from(std::env::var_os("BLENDER_BENCH_ROOT").unwrap());
+    let experiment = bench::Store::open(&root).unwrap().experiment(id).unwrap();
+    print!(
+        "{}",
+        bench::Renders::new(&experiment.runs[0]).look().is_some()
+    );
+}
+
+pub fn shows_render(bench: &Bench, id: &str) -> bool {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--renders", id]);
+    bench.set_up(&mut command);
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    output.stdout == b"true"
+}
+
+/// A PNG as a render of Blender, written a while ago.
+pub fn write_render(file: &Path) {
+    let chunk = |kind: &str, data: &[u8]| {
+        let length = (data.len() as u32).to_be_bytes();
+        [&length[..], kind.as_bytes(), data, &[0; 4]].concat()
+    };
+    let png = [
+        b"\x89PNG\r\n\x1a\n".to_vec(),
+        chunk("IHDR", &[0, 0, 0, 8, 0, 0, 0, 8, 8, 6, 0, 0, 0]),
+        chunk("tEXt", b"RenderTime\x0000:01.00"),
+        chunk("IDAT", b"x"),
+        b"\0\0\0\0IEND\xae\x42\x60\x82".to_vec(),
+    ];
+    fs::write(file, png.concat()).unwrap();
+    let written = fs::File::options().write(true).open(file).unwrap();
+    let before = std::time::SystemTime::now() - Duration::from_secs(10);
+    written.set_modified(before).unwrap();
 }
 
 pub fn runs(bench: &Bench, id: &str) -> Vec<Value> {
@@ -591,6 +633,64 @@ fn a_codex_session_without_its_note_is_found_in_its_log() {
     assert!(first.contains(thread), "{first}");
 }
 
+fn a_codex_session_whose_id_is_lost_is_found_by_its_work_folder() {
+    let bench = Bench::new("codex-no-id");
+    bench.ok(&[
+        "version",
+        "add",
+        "gpt",
+        "--title",
+        "t",
+        "--model",
+        "gpt-6.3-astra",
+        "--effort",
+        "low",
+        "--skills",
+        "none",
+    ]);
+    bench.hold();
+    let cut = || {
+        let n = count(&bench.stub(), "build-") + 1;
+        let id = bench.start("gpt", "1");
+        building(&bench, n);
+        let run = bench.root.join("experiments").join(&id).join("runs/gpt-1");
+        // The id is in the note while the build is still at work.
+        let note = run.join("session.txt");
+        wait_until("the id in the note", || {
+            fs::read_to_string(&note).is_ok_and(|note| !note.starts_with('\n'))
+        });
+        let said = fs::read_to_string(&note).unwrap();
+        let thread = said.lines().next().unwrap().to_string();
+        bench.ok(&["stop", &id]);
+        // As a power cut early in the session leaves it: no id in the note, and nothing of the log.
+        fs::write(&note, "\n0\n").unwrap();
+        fs::write(run.join("log.jsonl"), "").unwrap();
+        fs::write(run.join("outcome.json"), r#"{"state":"building"}"#).unwrap();
+        (id, thread)
+    };
+    let (id, thread) = cut();
+    let (twice, other) = cut();
+    // A second record that names the work folder of `twice`: which session is its own cannot be told.
+    let day = bench.root.join("state/codex/sessions/2026/01/01");
+    let second = "11111111-2222-4333-8444-555555555555";
+    let rollout = day.join(format!("rollout-2026-01-01T00-00-00-{other}.jsonl"));
+    let text = fs::read_to_string(&rollout).unwrap();
+    let copy = day.join(format!("rollout-2026-01-01T00-00-00-{second}.jsonl"));
+    fs::write(copy, text.replace(&other, second)).unwrap();
+    bench.release();
+
+    bench.ok(&["continue", &twice]);
+    waits(&bench, &twice);
+    assert_eq!(runs(&bench, &twice)[0]["lost"], true);
+    assert_eq!(calls(&bench, "exec").len(), 2);
+
+    bench.ok(&["continue", &id]);
+    finishes(&bench, &id);
+    assert_eq!(runs(&bench, &id)[0]["resumed"], 1);
+    let builds = calls(&bench, "exec");
+    assert_eq!(after(&builds[2], "resume"), Some(&*thread));
+}
+
 /// Another program holds the transcript: that says nothing of whose it is.
 fn an_unreadable_record_leaves_the_run_waiting() {
     let bench = Bench::new("unreadable");
@@ -638,11 +738,15 @@ fn no_session_goes_through_a_link_to_the_work() {
     bench.release();
     let dir = bench.root.join("experiments").join(&id).join("runs/a-1");
     let work = bench.root.join("state/work");
-    let folder = work.join(fs::read_to_string(dir.join("work.txt")).unwrap());
+    let note = fs::read_to_string(dir.join("work.txt")).unwrap();
+    let folder = work.join(note.lines().next().unwrap());
     let moved = bench.root.join("moved");
+    write_render(&folder.join("view.png"));
+    assert!(shows_render(&bench, &id));
     for link in [&work, folder.parent().unwrap(), &folder] {
         fs::rename(link, &moved).unwrap();
         removal::junction(link, &moved);
+        assert!(!shows_render(&bench, &id), "{}", link.display());
         bench.ok(&["continue", &id]);
         waits(&bench, &id);
         let run = &runs(&bench, &id)[0];

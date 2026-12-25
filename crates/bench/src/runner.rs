@@ -357,15 +357,18 @@ fn forget_session(experiment: &mut Experiment, run: &str) -> Result<()> {
     if let Some(folder) = read_note(&run.dir)? {
         check_links(&folder)?;
     }
-    // Read while the note still names it.
+    // Read while the note still names it, which also the proof of a folder of 0.1.0 takes.
     let transcript = model.and_then(|model| session::transcript(model, &run.dir));
+    let folder = noted_work(&run.dir).ok().flatten();
     // This gives the old session up: nothing of it is removed before, and nothing after is an error.
     session::note_nothing_spent(&run.dir)?;
     run.outcome = Outcome::default();
     if let Err(e) = write_json(&run.dir.join("outcome.json"), &run.outcome) {
         aside!("{e}");
     }
-    build::clear_work(&run.dir);
+    if let Some(folder) = folder {
+        build::remove_noted(&folder);
+    }
     if let (Some(model), Some(transcript)) = (model, &transcript) {
         session::forget_transcript(model, transcript);
     }
