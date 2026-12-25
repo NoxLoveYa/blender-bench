@@ -26,7 +26,8 @@ pub struct Error {
 }
 
 impl Error {
-    pub(crate) fn new(problem: Problem, detail: impl ToString) -> Self {
+    /// Also for what stands in for a `Viewer`, such as in a test.
+    pub fn new(problem: Problem, detail: impl ToString) -> Self {
         Self {
             problem,
             detail: detail.to_string(),

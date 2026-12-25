@@ -54,9 +54,46 @@ struct Pile {
 
 /// `stop` says whether nobody wants it any more.
 pub fn build(glb: &Glb, surfaces: &[Surface], stop: &dyn Fn() -> bool) -> Result<Scene> {
-    let worlds = worlds(&glb.json.nodes)?;
     let mut piles: Vec<(usize, Pile)> = Vec::new();
     let mut places = HashMap::new();
+    let (mut vertices, mut indices) = (0, 0);
+    each(glb, surfaces, stop, |material, soup| {
+        vertices += soup.positions.len();
+        indices += soup.indices.len();
+        let alone = surfaces[material].mode == Mode::Blend && piles.len() < MOST_PARTS;
+        let place = if alone {
+            piles.len()
+        } else {
+            *places.entry(material).or_insert(piles.len())
+        };
+        if place == piles.len() {
+            piles.push((material, Pile::default()));
+        }
+        soup.pour(&mut piles[place].1);
+    })?;
+    join(piles, vertices, indices)
+}
+
+/// Only where the vertices stand, in Blender's axes and the units of the file.
+pub fn points(glb: &Glb, surfaces: &[Surface]) -> Result<Vec<Vec3>> {
+    let mut points = Vec::new();
+    each(glb, surfaces, &|| false, |_, soup| {
+        points.extend(soup.positions);
+    })?;
+    if points.is_empty() {
+        return Err(broken("nothing to show"));
+    }
+    Ok(points)
+}
+
+/// Every primitive of the scene with its material, where it stands.
+fn each(
+    glb: &Glb,
+    surfaces: &[Surface],
+    stop: &dyn Fn() -> bool,
+    mut take: impl FnMut(usize, Soup),
+) -> Result<()> {
+    let worlds = worlds(&glb.json.nodes)?;
     let (mut vertices, mut indices) = (0, 0);
     for index in shown(glb)? {
         if stop() {
@@ -89,19 +126,10 @@ pub fn build(glb: &Glb, surfaces: &[Surface], stop: &dyn Fn() -> bool) -> Result
             if vertices > MOST_VERTICES || indices > MOST_INDICES {
                 return Err(too_large("its triangles"));
             }
-            let alone = surface.mode == Mode::Blend && piles.len() < MOST_PARTS;
-            let place = if alone {
-                piles.len()
-            } else {
-                *places.entry(material).or_insert(piles.len())
-            };
-            if place == piles.len() {
-                piles.push((material, Pile::default()));
-            }
-            soup.pour(&mut piles[place].1);
+            take(material, soup);
         }
     }
-    join(piles, vertices, indices)
+    Ok(())
 }
 
 fn join(piles: Vec<(usize, Pile)>, vertices: usize, indices: usize) -> Result<Scene> {

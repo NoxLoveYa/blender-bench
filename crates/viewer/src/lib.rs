@@ -34,6 +34,7 @@ mod glb;
 mod gpu;
 mod load;
 mod material;
+mod outline;
 mod scene;
 #[cfg(test)]
 mod tests;
@@ -42,4 +43,5 @@ mod viewer;
 
 pub use camera::{Camera, TURN_PITCH};
 pub use error::{Error, Problem};
+pub use outline::Outline;
 pub use viewer::{Drawn, Event, View, Viewer};

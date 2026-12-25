@@ -73,5 +73,7 @@ pub trait Source: Send + Sync {
     fn limit(&self) -> u32;
     /// `side` is how large it will be shown, for a source that draws it.
     fn picture(&self, path: &Path, side: u32) -> Result<RgbaImage>;
+    /// The model of the run in this folder, a `.glb` file. `None` while it has none.
+    fn model(&self, run: &Path) -> Option<PathBuf>;
     fn open_folder(&self, folder: &Path) -> Result<()>;
 }

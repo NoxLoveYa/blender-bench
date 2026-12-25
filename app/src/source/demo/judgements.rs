@@ -1,6 +1,6 @@
 //! Invented rankings and notes of the owner, and what the engine does with new ones, in memory.
 
-use bench::{Experiment, Judgement, Result, RunNote, State, VersionNote};
+use bench::{Experiment, GRADES, Grade, Judgement, Result, RunNote, State, VersionNote};
 
 /// The letters: another order than that of the builds, and the same in every demo.
 pub fn drawn(experiment: &Experiment) -> Judgement {
@@ -24,16 +24,32 @@ pub fn saved(stored: Judgement, given: &Judgement) -> Result<Judgement> {
     if stored.changed > given.changed {
         return Err("The notes were saved elsewhere since you read them.".into());
     }
-    if stored.ranked.is_some() && stored.order != given.order {
-        return Err("The ranking is submitted: its order cannot change.".into());
+    if given.grades.iter().any(|g| !GRADES.contains(&g.grade)) {
+        return Err("A grade is a whole number from 1 to 10.".into());
     }
-    Ok(Judgement {
+    let graded = |run: &String| {
+        given.grade(run).map(|grade| Grade {
+            run: run.clone(),
+            grade,
+        })
+    };
+    let mut next = Judgement {
+        grades: stored.labels.iter().filter_map(graded).collect(),
         ranked: stored.ranked,
         blind: stored.blind,
         skipped: stored.skipped,
         changed: stored.changed,
         ..given.clone()
-    })
+    };
+    if stored.ranked.is_some() {
+        if next.grades != stored.grades {
+            return Err("The ranking is submitted: its grades cannot change.".into());
+        }
+        next.order = stored.order;
+    } else if !next.grades.is_empty() || !stored.grades.is_empty() {
+        next.order = next.order_of_grades();
+    }
+    Ok(next)
 }
 
 fn of_run(run: &str, better: &str, worse: &str) -> RunNote {

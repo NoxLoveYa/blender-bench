@@ -3,17 +3,18 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use bench::{Judgement, RunNote};
+use bench::{Grade, Judgement, RunNote};
 use blender_bench::source::{Demo, Source as _};
 use blender_bench::ui::{
     Answer, Benchmark, CardMenu, Compare, Details, Home, Keep, Nav, New, Note, Question, Rank,
-    RankView, Ranking, RowMenu, Runs, Screen,
+    RankTile, RankView, Ranking, ReferencePlace, RowMenu, Runs, Screen, Viewports,
 };
 use nuk::testing;
+use slint::platform::Key;
 use slint::{ComponentHandle as _, Model as _};
 
 use crate::bench_on_disk::{Bench, a_second_later};
-use crate::support::{NOW, Opened, open, open_with};
+use crate::support::{NOW, Opened, Stand, open, open_with};
 
 fn demo() -> (Arc<Demo>, Opened) {
     let demo = Arc::new(Demo::new(NOW));
@@ -23,6 +24,24 @@ fn demo() -> (Arc<Demo>, Opened) {
 
 fn stored(demo: &Demo, id: &str) -> Judgement {
     demo.experiment(id).unwrap().judgement.unwrap_or_default()
+}
+
+/// A result by its place among the letters.
+fn result(rank: &Rank, index: i32) -> RankTile {
+    rank.get_strip().iter().find(|t| t.index == index).unwrap()
+}
+
+/// The letters that are large.
+fn large(rank: &Rank) -> String {
+    rank.get_large()
+        .iter()
+        .map(|t| t.letter.to_string())
+        .collect()
+}
+
+fn grades(judgement: &Judgement) -> Vec<Option<u8>> {
+    let labels = judgement.labels.iter();
+    labels.map(|run| judgement.grade(run)).collect()
 }
 
 /// Everything the screens of a benchmark are given to show or to say, but its title.
@@ -44,11 +63,12 @@ fn told(opened: &Opened) -> String {
     texts!(Benchmark: get_sub get_own get_hidden_title get_hidden_text get_hidden_count);
     texts!(Details: get_title get_text get_outside get_own_line);
     texts!(Ranking: get_verdict get_own get_now);
-    texts!(Rank: get_sub get_next get_tie get_reference_line get_their_order get_overall);
+    texts!(Rank: get_sub get_missing get_reference_line get_overall);
     rows!(Compare: get_tiles);
     rows!(Runs: get_rows);
     rows!(Ranking: get_rows);
-    rows!(Rank: get_tiles get_large get_letters get_versions get_moves);
+    rows!(Rank: get_tiles get_strip get_large get_versions);
+    rows!(Viewports: get_all);
     rows!(RowMenu: get_rows);
     rows!(CardMenu: get_rows);
     all
@@ -100,11 +120,16 @@ fn nothing_tells_who_made_a_result_before_the_blind_ranking() {
     opened.settle();
     assert_eq!(opened.app.screen(), Screen::Rank);
     let rank = window.global::<Rank>();
-    assert_eq!(rank.get_tiles().row_count(), 6);
-    for view in [RankView::One, RankView::Two, RankView::Versions] {
+    assert_eq!(rank.get_strip().row_count(), 6);
+    rank.set_notes(1);
+    for view in [
+        RankView::One,
+        RankView::Two,
+        RankView::Overview,
+        RankView::Versions,
+    ] {
         rank.invoke_view_picked(view);
-        rank.invoke_placed(0);
-        rank.invoke_moves_asked(0);
+        rank.invoke_graded(0, 7);
         opened.settle();
         says_nothing(&format!("{view:?}"));
     }
@@ -165,63 +190,198 @@ fn a_halt_does_not_tell_whose_results_wait_for_the_blind_ranking() {
 }
 
 #[test]
-fn a_favourite_is_enough_and_then_only_the_notes_change() {
+fn a_grade_goes_to_its_letter_and_outlives_the_window() {
     let (demo, opened) = demo();
     let rank = opened.window.global::<Rank>();
     opened.app.open("9-crate");
     opened.settle();
-    assert!(!rank.get_has_order());
-    rank.invoke_placed(2);
-    assert!(rank.get_has_order());
-    rank.invoke_submitted();
+    assert_eq!(large(&rank), "A");
+    let press = |key: slint::SharedString, then: &str| {
+        testing::press(key.clone());
+        opened.settle();
+        assert_eq!(large(&rank), then, "after {key:?}");
+    };
+    // A first grade leads on to the next result, another grade does not.
+    press("7".into(), "B");
+    press("0".into(), "C");
+    press(Key::LeftArrow.into(), "B");
+    press("3".into(), "B");
+    press("f".into(), "F");
+    press("9".into(), "C");
+    press("4".into(), "D");
+    press("c".into(), "C");
+    press(Key::Backspace.into(), "C");
+    assert_eq!(rank.get_sub(), "3 of 6 graded. Saved");
+    // The best first, then those without a grade.
+    let strip = rank.get_strip();
+    let strip: String = strip.iter().map(|t| t.letter.to_string()).collect();
+    assert_eq!(strip, "FABCDE");
+    opened.app.finish();
+    let saved = stored(&demo, "9-crate");
+    assert_eq!(
+        grades(&saved),
+        [Some(7), Some(3), None, None, None, Some(9)]
+    );
+    drop(opened);
+
+    let opened = open_with(demo.clone(), 1280, 800);
+    let rank = opened.window.global::<Rank>();
+    opened.app.open("9-crate");
+    opened.settle();
+    assert_eq!(large(&rank), "C");
+    assert_eq!(result(&rank, 5).grade, 9);
+}
+
+#[test]
+fn it_ends_only_when_every_result_has_a_grade() {
+    let (demo, opened) = demo();
+    let rank = opened.window.global::<Rank>();
     let question = opened.window.global::<Question>();
-    assert!(question.get_text().contains("cannot change afterwards"));
+    opened.app.open("9-crate");
+    opened.settle();
+    for (i, grade) in [8, 3, 6, 9, 2].into_iter().enumerate() {
+        rank.invoke_graded(i as i32, grade);
+    }
+    assert_eq!(rank.get_missing(), "1 result has no grade yet");
+    rank.invoke_submitted();
+    assert!(!question.get_open());
+    rank.invoke_graded(5, 7);
+    assert_eq!(rank.get_missing(), "");
+    rank.invoke_submitted();
+    assert!(question.get_open() && question.get_text().contains("fixed after this"));
     question.invoke_answered(Answer::Main);
     opened.settle();
     let first = stored(&demo, "9-crate");
     assert!(first.ranked.is_some() && first.blind);
-    assert_eq!(first.order, [[first.labels[2].clone()]]);
 
     // Each letter has its name now, and the reviewer its say.
     assert!(rank.get_named() && !rank.get_editable());
-    assert!(rank.get_tiles().iter().all(|t| !t.name.is_empty()));
+    assert!(rank.get_strip().iter().all(|t| !t.name.is_empty()));
     assert!(!opened.window.global::<Benchmark>().get_hidden());
-    rank.invoke_placed(0);
+    let versions = rank.get_versions();
+    assert!(versions.iter().all(|v| v.standing.ends_with(" of 10")));
+    rank.invoke_graded(0, 1);
     rank.invoke_typed(Note::Overall, 0, "Closer than I thought.".into());
     testing::advance(1000);
     opened.settle();
     let then = stored(&demo, "9-crate");
-    assert_eq!(then.order, first.order);
+    assert_eq!(grades(&then), grades(&first));
     assert_eq!(then.overall, "Closer than I thought.");
 }
 
 #[test]
-fn results_share_a_place_and_a_change_is_undone() {
-    let (demo, opened) = demo();
+fn side_by_side_the_keys_mean_one_of_the_two() {
+    let (_, opened) = demo();
     let rank = opened.window.global::<Rank>();
     opened.app.open("9-crate");
     opened.settle();
-    rank.invoke_placed(1);
-    rank.invoke_placed(4);
-    assert_eq!(rank.get_tie(), "Tie with E");
-    rank.invoke_tied(0);
-    let places = || {
-        let tiles = rank.get_tiles();
-        tiles
-            .iter()
-            .map(|t| t.place.to_string())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(places(), ["2nd", "1st", "", "", "2nd", ""]);
-    // After two that share the second place comes the fourth.
-    assert_eq!(rank.get_next(), "Place 4th");
-    rank.invoke_undone();
-    assert_eq!(places(), ["", "1st", "", "", "2nd", ""]);
-    testing::advance(1000);
+    rank.invoke_view_picked(RankView::Two);
     opened.settle();
-    let saved = stored(&demo, "9-crate");
-    let label = |i: usize| vec![saved.labels[i].clone()];
-    assert_eq!(saved.order, [label(1), label(4)]);
+    assert_eq!(large(&rank), "AB");
+    // A click on the model at the right.
+    testing::click((900.0, 300.0));
+    opened.settle();
+    assert_eq!(rank.get_side(), 1);
+    testing::press("8");
+    opened.settle();
+    assert_eq!((large(&rank).as_str(), result(&rank, 1).grade), ("AB", 8));
+    rank.invoke_opened(4);
+    opened.settle();
+    assert_eq!(large(&rank), "AE");
+    // One that is there already is only meant.
+    rank.invoke_opened(0);
+    assert_eq!((large(&rank).as_str(), rank.get_side()), ("AE", 0));
+}
+
+/// Until a model is drawn, and when it cannot be, its flat picture stands there.
+#[test]
+fn flat_pictures_stand_in_for_what_is_not_drawn() {
+    let (demo, opened) = demo();
+    let stand = Stand::under(&opened);
+    let rank = opened.window.global::<Rank>();
+    let viewports = opened.window.global::<Viewports>();
+    opened.app.open("9-crate");
+    opened.settle();
+    let model = || viewports.get_all().row_data(0).unwrap();
+    // A flat picture is square, the viewport is not.
+    let is_flat = || model().picture.size().width == model().picture.size().height;
+    assert!(is_flat() && model().width > 300.0 && !model().stuck);
+    stand.draw();
+    opened.settle();
+    assert!(!is_flat());
+    let first = stand.views.lock().unwrap()[0].clone();
+    assert_eq!(model().width, first.width as f32);
+
+    // Dragged: another camera for all, and no work once it rests.
+    testing::drag((500.0, 300.0), (560.0, 300.0));
+    opened.settle();
+    let turned = stand.views.lock().unwrap()[0].clone();
+    assert_eq!(turned.id, first.id);
+    assert!(turned.camera.yaw != first.camera.yaw);
+
+    // One that is damaged, and then the whole graphics card.
+    stand.fail(turned.model.clone());
+    opened.settle();
+    assert!(is_flat() && model().stuck && !viewports.get_flat());
+    rank.invoke_opened(1);
+    opened.settle();
+    stand.draw();
+    opened.settle();
+    assert!(!is_flat());
+    stand.lose();
+    opened.settle();
+    assert!(is_flat() && !model().stuck && viewports.get_flat());
+    testing::press("6");
+    opened.app.finish();
+    assert_eq!(grades(&stored(&demo, "9-crate"))[1], Some(6));
+}
+
+#[test]
+fn only_what_is_on_the_screen_is_drawn() {
+    let (_, opened) = demo();
+    let stand = Stand::under(&opened);
+    let rank = opened.window.global::<Rank>();
+    let count = || stand.views.lock().unwrap().len();
+    opened.app.open("9-crate");
+    opened.settle();
+    rank.invoke_view_picked(RankView::Overview);
+    opened.settle();
+    assert_eq!(count(), 6);
+    testing::resize(900, 300);
+    opened.settle();
+    assert!((1..6).contains(&count()), "{} are drawn", count());
+    opened.app.go(Screen::Home);
+    opened.settle();
+    assert_eq!(count(), 0);
+    assert_eq!(stand.forgotten.lock().unwrap().len(), 6);
+    // And they come back.
+    opened.app.open("9-crate");
+    opened.settle();
+    assert!(count() > 0);
+}
+
+/// One that was submitted, and one that was only begun, from before there were grades.
+#[test]
+fn a_ranking_without_grades_still_opens() {
+    let (_, opened) = demo();
+    let rank = opened.window.global::<Rank>();
+    opened.app.open_at("11-crate", Screen::Rank);
+    opened.settle();
+    assert!(!rank.get_editable() && rank.get_named());
+    let marks = rank.get_strip();
+    let marks: Vec<_> = marks.iter().map(|t| t.mark.to_string()).collect();
+    assert_eq!(marks[..5], ["1st", "2nd", "3rd", "3rd", ""]);
+    let first = rank.get_versions().row_data(0).unwrap();
+    assert_eq!(
+        (first.title.as_str(), first.standing.as_str()),
+        ("Opus with skills", "1st")
+    );
+
+    opened.app.open_at("12-stool", Screen::Rank);
+    opened.settle();
+    assert!(rank.get_editable());
+    assert!(rank.get_strip().iter().all(|t| t.mark.is_empty()));
+    assert!(!rank.get_missing().is_empty());
 }
 
 #[test]
@@ -235,14 +395,16 @@ fn what_is_typed_saves_itself_after_a_pause_and_when_the_screen_is_left() {
     };
     opened.app.open("9-crate");
     opened.settle();
-    rank.invoke_opened(0);
+    rank.set_notes(1);
+    rank.set_reference_place(ReferencePlace::Hidden);
     opened.settle();
-    // "b" is a letter of the text here, not the way to result B.
-    testing::click((1088.0, 205.0));
+    // "b" is a letter of the text here, not the way to result B, and "5" is no grade.
+    testing::click((1080.0, 175.0));
     testing::press("b");
-    testing::press("c");
-    assert_eq!(rank.get_large().row_data(0).unwrap().letter, "A");
-    assert_eq!(rank.get_large().row_data(0).unwrap().better.text, "bc");
+    testing::press("5");
+    assert_eq!(large(&rank), "A");
+    let shown = rank.get_large().row_data(0).unwrap();
+    assert_eq!((shown.better.text.as_str(), shown.grade), ("b5", 0));
     // A key of the test takes its time; this one does not.
     rank.invoke_typed(Note::Better, 0, "bc,".into());
     opened.app.wait();
@@ -278,7 +440,7 @@ fn a_refused_save_keeps_the_text() {
     testing::advance(1000);
     opened.settle();
     assert!(rank.get_alert() && rank.get_sub().starts_with("Not saved yet"));
-    let text = || rank.get_tiles().row_data(0).unwrap().worse.text;
+    let text = || result(&rank, 0).worse.text;
     assert_eq!(text(), "Too thin");
     // Not even leaving the screen drops it.
     opened.app.go(Screen::Home);
@@ -314,7 +476,7 @@ fn a_window_asks_before_it_closes_on_a_text_it_could_not_save() {
         assert_eq!(question.get_title(), "Close without saving your notes?");
         question.invoke_answered(Answer::Cancel);
         opened.settle();
-        assert_eq!(rank.get_tiles().row_data(0).unwrap().worse.text, "Too thin");
+        assert_eq!(result(&rank, 0).worse.text, "Too thin");
     }
     // There is room again: it closes without a question.
     *bench.refuses.lock().unwrap() = "";
@@ -342,7 +504,7 @@ fn of_two_windows_none_loses_a_word() {
         }];
         bench.save_judgement("a", &theirs).unwrap();
     };
-    let tile = || rank.get_tiles().row_data(0).unwrap();
+    let tile = || result(&rank, 0);
     // Their note shows by itself, where nobody writes here.
     write("", "Their worse");
     a_second_later(&opened);
@@ -369,39 +531,54 @@ fn of_two_windows_none_loses_a_word() {
 }
 
 #[test]
-fn of_two_orders_none_is_submitted_before_one_is_chosen() {
-    let bench = Bench::new("rank-two-orders");
+fn of_two_grades_none_is_fixed_before_one_is_chosen() {
+    let bench = Bench::new("rank-two-grades");
     bench.add_blind("a");
     let opened = open_with(bench.clone(), 1280, 800);
     let rank = opened.window.global::<Rank>();
     let question = opened.window.global::<Question>();
     opened.app.open("a");
     opened.settle();
-    let labels = bench.judge("a").unwrap().labels;
     let saved = || bench.judge("a").unwrap();
-    let submit = || {
-        question.invoke_answered(Answer::Main);
-        opened.settle();
+    let write = |index: usize, grade: u8| {
+        let mut theirs = saved();
+        let run = theirs.labels[index].clone();
+        theirs.grades.retain(|g| g.run != run);
+        theirs.grades.push(Grade { run, grade });
+        bench.save_judgement("a", &theirs).unwrap();
     };
-    rank.invoke_placed(0);
-    rank.invoke_submitted();
-    // The other window saves its order while the confirmation is open, and the save of this one is still under way.
-    let mut theirs = saved();
-    theirs.order = vec![vec![labels[1].clone()]];
-    bench.save_judgement("a", &theirs).unwrap();
+    // Each window graded another result: both count.
+    rank.invoke_graded(0, 8);
+    write(1, 4);
     testing::advance(1000);
-    submit();
-    assert_eq!(rank.get_their_order(), "1st B");
+    opened.settle();
+    assert_eq!(grades(&saved()), [Some(8), Some(4)]);
+    assert_eq!(result(&rank, 1).grade, 4);
+
+    // The other window changes one while the question is open.
+    rank.invoke_graded(0, 9);
+    rank.invoke_submitted();
+    write(0, 2);
+    testing::advance(1000);
+    question.invoke_answered(Answer::Main);
+    opened.settle();
     assert!(saved().ranked.is_none());
+    let tile = result(&rank, 0);
+    assert_eq!(tile.dispute, "Another window gave it 2");
+    assert_eq!(
+        (tile.keep.as_str(), tile.take.as_str()),
+        ("Keep 9", "Take 2")
+    );
     // Nor is it asked again.
     rank.invoke_submitted();
     assert!(!question.get_open());
 
-    rank.invoke_order_settled(Keep::Mine);
+    rank.invoke_grade_settled(0, Keep::Mine);
     rank.invoke_submitted();
-    submit();
+    question.invoke_answered(Answer::Main);
+    opened.settle();
     assert!(saved().ranked.is_some());
-    assert_eq!(saved().order, [[labels[0].clone()]]);
+    assert_eq!(grades(&saved()), [Some(9), Some(4)]);
 }
 
 #[test]
@@ -424,7 +601,7 @@ fn texts_of_two_benchmarks_that_could_not_be_saved_both_come_back() {
     for (id, text) in written {
         opened.app.open(id);
         opened.settle();
-        assert_eq!(rank.get_tiles().row_data(0).unwrap().worse.text, text);
+        assert_eq!(result(&rank, 0).worse.text, text);
     }
 }
 
@@ -460,7 +637,7 @@ fn a_text_outlives_the_files_of_its_benchmark() {
         a_second_later(&opened);
         opened.app.open("a");
         opened.settle();
-        assert_eq!(rank.get_tiles().row_data(0).unwrap().worse.text, text);
+        assert_eq!(result(&rank, 0).worse.text, text);
         testing::advance(1000);
         opened.settle();
         let saved = bench.experiment("a").unwrap().judgement.unwrap();

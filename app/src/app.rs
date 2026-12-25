@@ -12,13 +12,14 @@ use nuk::Kit;
 use slint::{ComponentHandle as _, Timer, TimerMode};
 
 use crate::args::Args;
-use crate::jobs::{Done, Jobs, Tasks};
+use crate::jobs::{Done, Jobs, Post, Tasks};
 use crate::pictures::{Cache, Loaded, Shown, Want};
 use crate::preferences::{Last, LastReviewer};
 use crate::reviews;
 use crate::screens::{compare, home, live, menu, new, rank, ranking, review, runs, version};
 use crate::source::Source;
 use crate::ui::{Answer, Benchmark, Home, MainWindow, Nav, Preferences, Question, Screen, Shell};
+use crate::viewport::{self, Engine, Tell};
 use crate::watch::{Damaged, News, Watch};
 use crate::words;
 use bench::figures::Counts;
@@ -125,6 +126,7 @@ struct Inner {
     compare: compare::State,
     ranking: ranking::State,
     rank: rank::State,
+    viewport: viewport::State,
     review: review::State,
     live: live::State,
     last_reviewer: LastReviewer,
@@ -166,6 +168,7 @@ impl App {
             compare: compare::State::default(),
             ranking: ranking::State::default(),
             rank: rank::State::default(),
+            viewport: viewport::State::default(),
             review: review::State::default(),
             live: live::State::default(),
             last_reviewer: LastReviewer::default(),
@@ -182,6 +185,7 @@ impl App {
         compare::connect(&app);
         ranking::connect(&app);
         rank::connect(&app);
+        viewport::connect(&app);
         review::connect(&app);
         live::connect(&app);
         menu::connect(&app);
@@ -293,6 +297,10 @@ impl App {
         &self.0.rank
     }
 
+    pub fn viewport(&self) -> &viewport::State {
+        &self.0.viewport
+    }
+
     pub fn review(&self) -> &review::State {
         &self.0.review
     }
@@ -335,6 +343,11 @@ impl App {
         then: impl FnOnce(&App, T) + Send + 'static,
     ) {
         self.work_on(&self.0.jobs.live, work, then);
+    }
+
+    /// For threads that are not of the app, such as the one that draws the models.
+    pub(crate) fn post(&self) -> Post {
+        self.0.jobs.post.clone()
     }
 
     fn work_on<T: Send + 'static>(
@@ -559,10 +572,25 @@ impl App {
             Screen::Compare => compare::draw_tiles(self),
             Screen::Runs => runs::draw(self),
             Screen::Ranking => ranking::draw(self),
-            Screen::Rank => rank::draw_tiles(self),
+            Screen::Rank => {
+                rank::draw_tiles(self);
+                viewport::draw(self);
+            }
             _ => {}
         }
         runs::redraw_details(self);
+    }
+
+    /// How models are drawn in 3D: `start` runs when the first one shows. Without it flat pictures show.
+    pub fn draw_models_with(&self, start: impl Fn(Tell) -> Arc<dyn Engine> + 'static) {
+        self.0.viewport.draw_with(start);
+    }
+
+    /// The camera of the viewports moved, or a flat picture stands in for a model.
+    pub(crate) fn camera_moved(&self) {
+        if self.screen() == Screen::Rank {
+            rank::camera_moved(self);
+        }
     }
 
     // ---- Screens ----
@@ -603,6 +631,7 @@ impl App {
             compare::opened(self);
             runs::opened(self);
             ranking::opened(self);
+            self.data(|d| viewport::opened(self, d.opened()));
             rank::opened(self);
             live::opened(self);
         }
@@ -660,7 +689,6 @@ impl App {
     fn back(&self) {
         match self.screen() {
             Screen::Home | Screen::Settings => {}
-            Screen::Rank if rank::back(self) => {}
             // Its other screens tell nothing while it is hidden.
             Screen::Rank if self.data(|d| d.revealed().is_some()) => self.go(Screen::Ranking),
             _ => self.go(Screen::Home),
@@ -943,8 +971,16 @@ impl App {
             self.0.data.borrow_mut().open = None;
         }
         // On the thread of the looks, so that none reads it half gone and every save of it has ended.
+        let engine = self.0.viewport.engine();
         self.look_after(
-            move |source| (source.remove_experiment(&id), source.folder(&id), id),
+            move |source| {
+                let folder = source.folder(&id);
+                // A model that is being read would hold its file.
+                if let Some(engine) = engine {
+                    engine.forget(&folder);
+                }
+                (source.remove_experiment(&id), folder, id)
+            },
             move |app, (removed, folder, id)| {
                 app.0.data.borrow_mut().removing.retain(|r| *r != id);
                 let is_listed =

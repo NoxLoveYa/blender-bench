@@ -508,36 +508,75 @@ pub fn when_to_rank(first: bool) -> &'static str {
     }
 }
 
-/// What a submit means. `left`: so many results have no place.
-pub fn submit(left: usize) -> String {
-    let left = match left {
-        0 => "",
-        1 => "The result without a place counts as last. ",
-        _ => "The results without a place share the last one. ",
-    };
-    format!("{left}The order cannot change afterwards. You can still write and change your notes.")
-}
+/// What it means to finish.
+pub const FINISH: &str = "Your grades are fixed after this, and you see which version made each result. You can still write and change your notes.";
 
-/// What this ranking is worth.
-pub fn own_kind(is_blind: bool, is_submitted: bool) -> &'static str {
-    match (is_blind, is_submitted) {
-        (true, false) => "Your blind ranking",
-        (true, true) => "Your blind ranking, submitted",
-        (false, false) => "Your ranking, counts as not blind",
-        (false, true) => "Your ranking, submitted, not blind",
+/// How far the grading is: "5 of 18 graded".
+pub fn graded(done: usize, of: usize) -> String {
+    if done == of {
+        format!("All {of} graded")
+    } else {
+        format!("{done} of {of} graded")
     }
 }
 
-pub fn disputed(notes: usize) -> String {
-    match notes {
-        1 => "Another window changed a note you wrote".into(),
-        n => format!("Another window changed {n} notes you wrote"),
+/// Why it can't be finished yet.
+pub fn ungraded(left: usize) -> String {
+    match left {
+        1 => "1 result has no grade yet".into(),
+        n => format!("{n} results have no grade yet"),
     }
 }
 
-/// "1st, won 83 %"
-pub fn own_standing(place: u32, wins: f64) -> String {
-    format!("{}, won {} %", self::place(place as usize), whole(wins))
+/// What a finished ranking is worth.
+pub fn own_kind(is_blind: bool) -> &'static str {
+    if is_blind {
+        "Ranked blind"
+    } else {
+        "Ranked, not blind"
+    }
+}
+
+/// Beside the mean grade of a version; "" when none of its builds failed.
+pub fn failed_as_nothing(failed: usize) -> String {
+    match failed {
+        0 => String::new(),
+        1 => "1 failed build counts as 0".into(),
+        n => format!("{n} failed builds count as 0"),
+    }
+}
+
+/// Two windows graded the same result: what the other one did, and the words to keep this one or to take that.
+pub fn two_grades(mine: Option<u8>, theirs: Option<u8>) -> [String; 3] {
+    [
+        theirs.map_or("Another window took it back".into(), |g| {
+            format!("Another window gave it {g}")
+        }),
+        mine.map_or("Leave it empty".into(), |g| format!("Keep {g}")),
+        theirs.map_or("Take it back".into(), |g| format!("Take {g}")),
+    ]
+}
+
+/// Grades and notes that wait for a choice.
+pub fn disputed(count: usize) -> String {
+    match count {
+        1 => "Another window changed what you wrote".into(),
+        n => format!("Another window changed {n} things you wrote"),
+    }
+}
+
+/// "7.5", and "7" for a whole one.
+pub fn mean_grade(mean: f64) -> String {
+    let text = format!("{mean:.1}");
+    text.strip_suffix(".0").map_or(text.clone(), str::to_owned)
+}
+
+/// Of a version in the user's ranking: "7.5 of 10", or its place in one from before there were grades.
+pub fn own_standing(rank: &HumanRank) -> String {
+    rank.mean_grade.map_or_else(
+        || place(rank.place as usize),
+        |mean| format!("{} of 10", mean_grade(mean)),
+    )
 }
 
 /// Why there is nothing to rank, a title and a text.
@@ -623,20 +662,37 @@ pub fn own_verdict<'a>(ranks: &[HumanRank], title: impl Fn(&str) -> &'a str) -> 
     }
 }
 
-/// Of the best: "Ranked blind. It won 83 % of its comparisons."
-pub fn own_result(is_blind: bool, best: usize, wins: f64) -> String {
-    let kind = if is_blind {
-        "Ranked blind"
-    } else {
-        "Ranked, not blind"
+/// Of the best: "Ranked blind. Its mean grade is 7.5 of 10." From before there were grades: "It won 83 % of its
+/// comparisons."
+pub fn own_result(is_blind: bool, ranks: &[HumanRank]) -> String {
+    let kind = own_kind(is_blind);
+    let Some(first) = ranks.first() else {
+        return format!("{kind}.");
     };
-    let won = if best == 1 { "It" } else { "Each" };
-    format!("{kind}. {won} won {} % of its comparisons.", whole(wins))
+    let is_alone = ranks.iter().filter(|r| r.place == 1).count() == 1;
+    match first.mean_grade {
+        Some(mean) => {
+            let of = if is_alone { "Its" } else { "Their" };
+            format!("{kind}. {of} mean grade is {} of 10.", mean_grade(mean))
+        }
+        None => {
+            let won = if is_alone { "It" } else { "Each" };
+            format!(
+                "{kind}. {won} won {} % of its comparisons.",
+                whole(first.wins)
+            )
+        }
+    }
 }
 
 /// Of a run in the user's order: "You put it 2nd of 6."
 pub fn own_place(place: usize, of: usize) -> String {
     format!("You put it {} of {of}.", self::place(place))
+}
+
+/// Of a run: "You gave it 8 of 10."
+pub fn own_grade(grade: u8) -> String {
+    format!("You gave it {grade} of 10.")
 }
 
 /// Whether the user and the review name the same best version. `best` are the titles the review leads with.

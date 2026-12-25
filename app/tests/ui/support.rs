@@ -1,10 +1,12 @@
 //! Opens the demo. One window per test: each runs on a thread of its own.
 
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use blender_bench::App;
 use blender_bench::source::{Demo, Source};
 use blender_bench::ui::{Frame, MainWindow, Tokens};
+use blender_bench::viewport::{Drawn, Engine, Error, Event, Problem, Tell, View};
 use nuk::testing;
 use slint::ComponentHandle as _;
 
@@ -47,5 +49,64 @@ impl Opened {
             self.app.wait();
         }
         testing::settle();
+    }
+}
+
+/// Stands in for the graphics card: it draws plain pictures, and only when a test says so.
+pub struct Stand {
+    pub views: Mutex<Vec<View>>,
+    pub forgotten: Mutex<Vec<PathBuf>>,
+    tell: Mutex<Option<Tell>>,
+}
+
+impl Engine for Stand {
+    fn show(&self, views: Vec<View>) {
+        *self.views.lock().unwrap() = views;
+    }
+
+    fn forget(&self, path: &Path) {
+        self.forgotten.lock().unwrap().push(path.into());
+    }
+}
+
+impl Stand {
+    pub fn under(opened: &Opened) -> Arc<Self> {
+        let stand = Arc::new(Self {
+            views: Mutex::default(),
+            forgotten: Mutex::default(),
+            tell: Mutex::default(),
+        });
+        let this = stand.clone();
+        opened.app.draw_models_with(move |tell| {
+            *this.tell.lock().unwrap() = Some(tell);
+            this.clone()
+        });
+        stand
+    }
+
+    /// Everything that is asked for.
+    pub fn draw(&self) {
+        for view in self.views.lock().unwrap().clone() {
+            self.say(Event::Drawn(Drawn {
+                id: view.id,
+                width: view.width,
+                height: view.height,
+                camera: view.camera,
+                pixels: vec![90; (view.width * view.height * 4) as usize],
+            }));
+        }
+    }
+
+    pub fn fail(&self, model: PathBuf) {
+        let error = Error::new(Problem::Broken, "opus-1 is broken");
+        self.say(Event::Failed { model, error });
+    }
+
+    pub fn lose(&self) {
+        self.say(Event::Lost(Error::new(Problem::Graphics, "gone")));
+    }
+
+    fn say(&self, event: Event) {
+        self.tell.lock().unwrap().as_mut().unwrap()(event);
     }
 }

@@ -379,14 +379,17 @@ export struct RankRow {
     // The two parts of the score, together at most 1.
     by-quality: float,
     by-speed: float,
-    // In the user's own ranking: "1st", "83 %"; "-" and "" without a place.
+    // In the user's own ranking: "1st"; "-" without a place. And its mean grade, "7.5"; "83 %" of its comparisons in one
+    // from before there were grades.
     own: string,
-    wins: string,
+    own-value: string,
 }
 
 // The user's own ranking, beside the review.
 export struct OwnRanking {
     there: bool,
+    // By grades, not by an order alone as the old ones.
+    graded: bool,
     title: string,
     text: string,
     // The note on the whole comparison.
@@ -452,40 +455,47 @@ export struct RankTile {
     name: string,
     // "Run 2"; "" as long as the name.
     run: string,
-    // "1st"; "" without a place.
-    place: string,
+    // 1 to 10; 0 without one.
+    grade: int,
+    // "8", or "2nd" in a ranking from before there were grades; "" without one.
+    mark: string,
+    // The same for assistive technology: "grade 8", "no grade yet".
+    said: string,
+    // Another window gave it another grade: what it says, and the words of the two choices. "" when there is none.
+    dispute: string,
+    keep: string,
+    take: string,
     better: NoteText,
     worse: NoteText,
     noted: bool,
+    // In the row of all results: it is the one that is open, and the first of those without a grade.
+    shown: bool,
+    starts: bool,
     picture: image,
     ground: color,
 }
 
-// A letter in the order of the user, the best first; then those without a place.
-export struct OrderLetter {
-    index: int,
-    letter: string,
-    // The first of its place has the number before it.
-    number: string,
-    starts: bool,
-    placed: bool,
-    shown: bool,
-}
-
 // The notes on a version as a whole, beside its builds.
 export struct VersionNotes {
+    // Its place in the benchmark: here the best is first.
+    index: int,
     title: string,
     line: string,
-    // "1st, wins 83 %"
+    // "7.5 of 10", or "1st" in a ranking from before there were grades.
     standing: string,
+    // "1 failed build counts as 0"; "" without one.
+    failed: string,
     better: NoteText,
     worse: NoteText,
     builds: [RankTile],
 }
 
-export enum RankView { all, one, two, versions }
+export enum RankView { one, two, overview, versions }
 
-export enum RankPicture { tile, reference, large, build }
+export enum RankPicture { tile, reference, build }
+
+// Where the reference is while one result is large.
+export enum ReferencePlace { corner, beside, hidden }
 
 export enum Note { better, worse, version-better, version-worse, overall }
 
@@ -502,55 +512,86 @@ export global Rank {
     // The line needs the user.
     in property <bool> alert;
     in property <string> action;
+    // All by their letters; all by their grades; and the one or the two that are large, each in the slot of its number.
     in property <[RankTile]> tiles;
+    in property <[RankTile]> strip;
     in property <[RankTile]> large;
-    in property <[OrderLetter]> letters;
+    // Which of the two the keys and the row of all results mean.
+    in property <int> side;
     in property <[VersionNotes]> versions;
     in property <NoteText> overall;
     in property <bool> has-reference;
     in property <image> reference;
     in property <color> reference-ground;
     in property <string> reference-line;
-    in property <[Choice]> angles;
-    in property <int> angle;
-    in property <int> frame;
-    in property <string> degrees;
+    in-out property <ReferencePlace> reference-place;
+    in-out property <bool> reference-aside;
     // The letters have their names.
     in property <bool> named;
     // The names may be shown and hidden here: nothing is blind.
     in property <bool> open;
-    // The order is not submitted yet.
+    // The grades are not fixed yet.
     in property <bool> editable;
-    in property <bool> has-order;
-    in property <bool> can-undo;
-    // What a click gives a result without a place: "Favourite", "Place 2nd". And the place it can share: "Tie with B".
-    in property <string> next;
-    in property <string> tie;
-    in property <[MenuRow]> moves;
-    // Another window has another order: "1st B, 2nd A".
-    in property <string> their-order;
+    // Why it cannot be finished: "13 results have no grade yet". "" when it can.
+    in property <string> missing;
+    // 0: the notes are open where there is room, 1 always, 2 never.
+    in-out property <int> notes;
     in-out property <length> at;
     in-out property <length> versions-at;
     callback sized(RankPicture, int, int);
-    callback turned(int);
-    callback angle-picked(int);
     callback view-picked(RankView);
     // Large, by its place among the letters.
     callback opened(int);
-    // A key the screen got: a letter, a number or an arrow. False: it does nothing.
-    callback key(string) -> bool;
-    callback placed(int);
-    callback tied(int);
-    callback moves-asked(int);
-    callback move-picked(int);
-    callback undone();
-    callback order-settled(Keep);
+    // The one before or after it, by letter.
+    callback stepped(int);
+    callback side-picked(int);
+    // By its place among the letters: a grade, and 0 to take it back.
+    callback graded(int, int);
+    callback grade-settled(int, Keep);
+    // A key the screen got, with Shift and with Ctrl. False: it does nothing.
+    callback key(string, bool, bool) -> bool;
+    // So many tiles in so much room, none smaller than the last number: how many stand side by side.
+    pure callback across(int, length, length, length) -> int;
     callback typed(Note, int, string);
     callback settled(Note, int, Keep);
     callback names-toggled(bool);
     callback action-clicked();
     callback submitted();
     callback skipped();
+}
+
+// What stands in one viewport: a drawn model, or the flat picture in its place. All in pixels of the screen, from the
+// middle of the viewport.
+export struct ModelView {
+    picture: image,
+    // Of a flat picture; a drawn model fills the viewport.
+    ground: color,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    // It cannot be shown in 3D.
+    stuck: bool,
+}
+
+// The viewports of the screen that is open: see `viewport.slint`.
+export global Viewports {
+    in property <[ModelView]> all;
+    // The angles one click away, and the one the camera is at; -1 for none.
+    in property <[Choice]> angles;
+    in property <int> angle: -1;
+    // Nothing can be drawn in 3D here: flat pictures show.
+    in property <bool> flat;
+    // Another arrangement of them: each tells its size anew.
+    in property <int> round;
+    // Slot, width and height, 0 when it is out of sight.
+    callback sized(int, int, int);
+    // Slot and way; true moves the model, false turns it.
+    callback dragged(int, float, float, bool);
+    // Slot, factor and the point that stays where it is.
+    callback zoomed(int, float, float, float);
+    callback reset();
+    callback angle-picked(int);
 }
 
 export global Preferences {

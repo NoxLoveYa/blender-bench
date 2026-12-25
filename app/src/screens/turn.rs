@@ -52,6 +52,25 @@ impl Camera {
         })
     }
 
+    /// Of the flat pictures the one taken from nearest to a camera anywhere: an angle of the case, or a step of the
+    /// turn.
+    pub fn nearest_to(views: &[View], yaw: f32, pitch: f32) -> Self {
+        let here = towards(yaw, pitch);
+        let near = |camera: Self| {
+            let (yaw, pitch) = camera.place(views);
+            dot(towards(yaw, pitch), here)
+        };
+        let mut best = Self::turned(nearest_frame(yaw));
+        // Of equal ones the angle of the case.
+        let mut nearness = near(best) - 1e-4;
+        for angle in (0..views.len()).filter_map(|i| Self::at_angle(views, i)) {
+            if near(angle) > nearness {
+                (best, nearness) = (angle, near(angle));
+            }
+        }
+        best
+    }
+
     /// Around the model and above the horizon.
     fn place(self, views: &[View]) -> (f32, f32) {
         let view = self.view.and_then(|i| views.get(i));
@@ -70,19 +89,9 @@ impl Camera {
         {
             return Some((view, true));
         }
-        let towards = |yaw: f32, pitch: f32| {
-            let ((sy, cy), (sp, cp)) = (yaw.to_radians().sin_cos(), pitch.to_radians().sin_cos());
-            [sy * cp, cy * cp, sp]
-        };
         let (yaw, pitch) = self.place(views);
         let here = towards(yaw, pitch);
-        let near = |v: &View| {
-            towards(v.yaw, v.pitch)
-                .iter()
-                .zip(here)
-                .map(|(a, b)| a * b)
-                .sum::<f32>()
-        };
+        let near = |v: &View| dot(towards(v.yaw, v.pitch), here);
         let with_picture = views
             .iter()
             .enumerate()
@@ -121,6 +130,16 @@ impl Camera {
         }
         paths
     }
+}
+
+/// From the model to a camera there.
+fn towards(yaw: f32, pitch: f32) -> [f32; 3] {
+    let ((sy, cy), (sp, cp)) = (yaw.to_radians().sin_cos(), pitch.to_radians().sin_cos());
+    [sy * cp, cy * cp, sp]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
 fn nearest_frame(yaw: f32) -> i32 {
@@ -181,5 +200,9 @@ mod tests {
         assert_ne!(at(Some(2), 18), Some((0, false)));
         assert_eq!(Camera::default().nearest(&views[2..3]), None);
         assert_eq!((nearest_frame(357.0), nearest_frame(-10.0)), (0, 35));
+        let flat = |yaw, pitch| Camera::nearest_to(&views, yaw, pitch);
+        assert_eq!(flat(2.0, 3.0).view, Some(0));
+        assert_eq!(flat(47.0, 12.0), Camera::turned(5));
+        assert_eq!(flat(200.0, 80.0).view, Some(3));
     }
 }

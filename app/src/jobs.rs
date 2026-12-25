@@ -72,10 +72,25 @@ pub struct Jobs {
     pub looks: Tasks,
     /// The reads of what the builds at work do: a long log or a large render holds up nothing the user asks for.
     pub live: Tasks,
+    pub post: Post,
     done: Receiver<Done>,
     /// Asked for and not back yet.
     open: Arc<AtomicUsize>,
     board: Arc<Board>,
+}
+
+/// Hands work over to the UI thread, for threads that are not of the queues.
+#[derive(Clone)]
+pub struct Post {
+    back: Back,
+    open: Arc<AtomicUsize>,
+}
+
+impl Post {
+    pub fn send(&self, done: Done) {
+        self.open.fetch_add(1, Ordering::SeqCst);
+        self.back.send(done);
+    }
 }
 
 impl Jobs {
@@ -107,6 +122,10 @@ impl Jobs {
             tasks,
             looks,
             live,
+            post: Post {
+                back,
+                open: open.clone(),
+            },
             done,
             open,
             board,

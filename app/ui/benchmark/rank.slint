@@ -1,11 +1,12 @@
 import {
-    Badge, Button, ButtonKind, Chips, Control, Curve, Dock, Empty, FocusMode, Ground, H2, H3, Head, Icon, Icons, Label, MenuButton,
-    PageBody, ScrollArea, Segments, Slider, Soft, StageScreen, TextBox, Tokens, Words
+    Button, ButtonKind, Control, Curve, Empty, FocusMode, Ground, H2, H3, Icon, Icons, Label, MenuButton, PageBody, ScrollArea,
+    Segments, Shell, Soft, StageScreen, TextBox, Tokens, Words
 } from "@nuk/nuk.slint";
 import {
-    Benchmark, Keep, Note, NoteText, OrderLetter, Rank, RankPicture, RankTile, RankView, VersionNotes
+    Benchmark, Keep, Note, NoteText, Rank, RankPicture, RankTile, RankView, ReferencePlace, VersionNotes, Viewports
 } from "../state.slint";
 import { Shot } from "../shot.slint";
+import { ModelAngles, ModelButton, OnModel, Viewport } from "../viewport.slint";
 
 // A text of the user. What Rust writes reaches the box also after it was typed in, and only when it says something else:
 // the cursor keeps its place.
@@ -105,195 +106,267 @@ component NoteBox inherits VerticalLayout {
     }
 }
 
-// Dragging a picture turns all of them; a click is a click.
-component Turner inherits TouchArea {
-    property <int> from;
-    property <bool> dragged;
-    callback tapped();
-
-    mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
-    pointer-event(event) => {
-        if (event.kind == PointerEventKind.down) {
-            self.from = Rank.frame;
-            self.dragged = false;
-        }
-    }
-    moved => {
-        if (self.pressed) {
-            let steps = round((self.pressed-x - self.mouse-x) / 14px);
-            if (steps != 0) { self.dragged = true; }
-            // On past the last frame, as a turntable goes.
-            if (self.dragged) { Rank.turned(mod(self.from + steps + 3600, 36)); }
-        }
-    }
-    clicked => {
-        if (!self.dragged) { root.tapped(); }
-    }
-}
-
-// The place of a result, or the button that gives it one.
-component Place inherits HorizontalLayout {
+// The dark plate with the letter of a result on its model, and its name once the names show.
+component NamePlate inherits Rectangle {
     in property <RankTile> tile;
-    // With room for the second choice.
-    in property <bool> wide;
-    in property <bool> tab-stop: true;
+    in property <bool> small;
+    in property <length> most: 1000px;
 
-    alignment: end;
-    spacing: 4px;
+    width: min(root.most, row.preferred-width);
+    height: root.small ? 28px : 36px;
+    border-radius: Tokens.radius-control;
+    background: OnModel.ground;
 
-    if root.tile.place == "" && Rank.editable && root.wide && Rank.tie != "": Button {
-        text: Rank.tie;
-        small: true;
-        kind: ButtonKind.quiet;
-        clicked => { Rank.tied(root.tile.index); }
-    }
-
-    if root.tile.place == "" && Rank.editable: Button {
-        text: Rank.next;
-        small: true;
-        tab-stop: root.tab-stop;
-        clicked => { Rank.placed(root.tile.index); }
-    }
-
-    if root.tile.place != "" && Rank.editable: MenuButton {
-        text: root.tile.place;
-        tip: "Change the place of " + root.tile.letter;
-        small: true;
-        strong: true;
-        align-right: true;
-        rows: Rank.moves;
-        opening => { Rank.moves-asked(root.tile.index); }
-        picked(i) => { Rank.move-picked(i); }
-    }
-
-    if root.tile.place != "" && !Rank.editable: Words {
-        text: root.tile.place;
-        font-weight: Tokens.weight-title;
-    }
-}
-
-// The name comes to the letter when the names show.
-component Name inherits HorizontalLayout {
-    in property <RankTile> tile;
-    in property <bool> large;
-
-    spacing: 9px;
-
-    if root.large: H2 {
-        horizontal-stretch: 0;
-        text: root.tile.letter;
-        accessible-label: "Result " + root.tile.letter;
-    }
-
-    if !root.large: H3 {
-        horizontal-stretch: 0;
-        text: root.tile.letter;
-        accessible-role: none;
-    }
-
-    VerticalLayout {
-        horizontal-stretch: 1;
-        alignment: center;
+    row := HorizontalLayout {
+        padding-left: root.small ? 9px : 12px;
+        padding-right: self.padding-left;
+        spacing: 9px;
 
         Words {
-            property <bool> here: Rank.named;
+            horizontal-stretch: 0;
+            vertical-alignment: center;
+            text: root.tile.letter;
+            font-size: root.small ? Tokens.text-body : Tokens.text-h2;
+            font-weight: Tokens.weight-title;
+            color: OnModel.ink;
+            accessible-role: none;
+        }
+
+        if root.tile.name != "": Words {
             min-width: 0px;
-            text: root.tile.name + (root.tile.run != "" && root.large ? ", " + root.tile.run : "");
+            vertical-alignment: center;
+            text: root.tile.name + ", " + root.tile.run;
+            font-size: root.small ? Tokens.text-label : Tokens.text-small;
             font-weight: Tokens.weight-strong;
+            color: OnModel.ink;
             overflow: elide;
-            opacity: self.here ? 1 : 0;
-            animate opacity {
-                delay: Tokens.reduced-motion ? 0ms : min(root.tile.index, 8) * 45ms;
-                duration: Tokens.dur-slow * 1.5;
-                easing: Curve.ease-out;
-            }
+            accessible-role: none;
         }
     }
 }
 
-// One result among all of them.
-component Tile inherits Rectangle {
+// The ten grades. The keys 1 to 9 and 0 do the same.
+component GradeKeys inherits Rectangle {
     in property <RankTile> tile;
-    in property <length> picture-height;
+    in property <length> cell: 40px;
+    in property <length> gap: 4px;
 
-    picture := Control {
-        y: 0px;
-        height: root.picture-height;
-        accessible-role: button;
-        name: "Result " + root.tile.letter + (root.tile.name != "" ? ", " + root.tile.name + ", " + root.tile.run : "")
-            + (root.tile.place != "" ? ", " + root.tile.place : "") + (root.tile.noted ? ", with notes" : "") + ". Look at it large";
+    width: 10 * root.cell + 9 * root.gap;
+    height: 40px;
+    accessible-role: radio-group;
+    accessible-label: "Grade of result " + root.tile.letter;
+
+    for n in 10: Control {
+        property <bool> chosen: root.tile.grade == n + 1;
+
+        x: n * (root.cell + root.gap);
+        width: root.cell;
+        height: 40px;
+        accessible-role: radio-button;
+        accessible-checkable: true;
+        accessible-checked: self.chosen;
+        name: (n + 1) + " of 10";
+        tab-stop: n == max(0, root.tile.grade - 1);
+        border-radius: Tokens.radius-control;
+        ring-offset: 2px;
+        background: self.chosen ? Tokens.ink : self.hover ? Tokens.tone-2 : Tokens.tone;
+        animate background { duration: Tokens.dur-fast; easing: Curve.ease-out; }
+        clicked => { Rank.graded(root.tile.index, n + 1); }
+
+        Words {
+            width: 100%;
+            height: 100%;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            text: n + 1;
+            font-size: Tokens.text-sub;
+            font-weight: Tokens.weight-title;
+            color: parent.chosen ? Tokens.on-ink : Tokens.ink;
+            accessible-role: none;
+        }
+    }
+}
+
+// Another window gave this result another grade.
+component GradeDispute inherits HorizontalLayout {
+    in property <RankTile> tile;
+    in property <bool> tight;
+
+    alignment: center;
+    spacing: 8px;
+
+    Icon {
+        cross-axis-self-alignment: center;
+        size: 15px;
+        glyph: Icons.alert;
+        tint: Tokens.ink;
+    }
+
+    Words {
+        cross-axis-self-alignment: center;
+        text: root.tile.dispute;
+        font-size: root.tight ? Tokens.text-small : Tokens.text-body;
+        font-weight: Tokens.weight-strong;
+    }
+
+    Button {
+        cross-axis-self-alignment: center;
+        text: root.tile.keep;
+        small: true;
+        clicked => { Rank.grade-settled(root.tile.index, Keep.mine); }
+    }
+
+    Button {
+        cross-axis-self-alignment: center;
+        text: root.tile.take;
+        small: true;
+        clicked => { Rank.grade-settled(root.tile.index, Keep.theirs); }
+    }
+}
+
+// What stands in place of the ten once they are fixed.
+component GradeFixed inherits Words {
+    in property <RankTile> tile;
+
+    height: 40px;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+    text: root.tile.grade > 0 ? "You gave it " + root.tile.grade + " of 10"
+        : root.tile.mark != "" ? "You ranked it " + root.tile.mark : "You gave it no grade";
+    font-weight: Tokens.weight-strong;
+}
+
+component TakeBack inherits Button {
+    in property <RankTile> tile;
+
+    width: self.preferred-width;
+    icon: Icons.undo;
+    tip: "Take the grade back";
+    kind: ButtonKind.quiet;
+    clicked => { Rank.graded(root.tile.index, 0); }
+}
+
+// The reference, large: beside one result, or beside the two.
+component ReferenceLarge inherits Rectangle {
+    callback smaller();
+    callback hidden();
+    in property <bool> can-shrink;
+
+    Shot {
         border-radius: Tokens.radius-card;
-        clicked => { Rank.opened(root.tile.index); }
+        picture: Rank.reference;
+        ground: Rank.reference-ground;
+        tells: true;
+        sized(w, h) => { Rank.sized(RankPicture.reference, w, h); }
+    }
 
-        Shot {
-            border-radius: Tokens.radius-card;
-            picture: root.tile.picture;
-            ground: root.tile.ground;
-            tells: root.tile.index == 0;
-            sized(w, h) => { Rank.sized(RankPicture.tile, w, h); }
+    Rectangle {
+        x: 12px;
+        y: 12px;
+        width: min(parent.width - (root.can-shrink ? 96px : 64px), words.preferred-width + 20px);
+        height: 28px;
+        border-radius: Tokens.radius-control;
+        background: OnModel.ground;
+
+        words := Words {
+            x: 10px;
+            width: parent.width - 20px;
+            height: 100%;
+            vertical-alignment: center;
+            text: "Reference" + (root.width > 300px && Rank.reference-line != "" ? ", " + Rank.reference-line : "");
+            font-size: Tokens.text-label;
+            font-weight: Tokens.weight-strong;
+            color: OnModel.ink;
+            overflow: elide;
         }
     }
 
     HorizontalLayout {
-        x: 2px;
-        y: root.picture-height + 4px;
-        width: parent.width - 2px;
-        height: 32px;
-        spacing: 8px;
+        x: parent.width - self.preferred-width - 12px;
+        y: 12px;
+        width: self.preferred-width;
+        height: 28px;
+        spacing: 4px;
 
-        Name {
-            horizontal-stretch: 1;
-            tile: root.tile;
+        if root.can-shrink: ModelButton {
+            icon: Icons.minimise;
+            tip: "Reference in the corner";
+            clicked => { root.smaller(); }
         }
 
-        if root.tile.noted: Icon {
-            cross-axis-self-alignment: center;
-            size: 15px;
-            glyph: Icons.edit;
-            tint: Tokens.soft;
-        }
-
-        Place {
-            horizontal-stretch: 0;
-            tile: root.tile;
+        ModelButton {
+            icon: Icons.close;
+            tip: "Hide the reference";
+            clicked => { root.hidden(); }
         }
     }
 }
 
-component Reference inherits Rectangle {
-    in property <length> picture-height;
-    in property <RankPicture> kind;
+// The reference in the corner of the model, or above the notes: a click makes it large.
+component ReferenceSmall inherits Rectangle {
+    in property <length> most: 1000px;
 
-    Shot {
-        y: 0px;
-        height: root.picture-height;
-        border-radius: Tokens.radius-sheet;
-        picture: Rank.reference;
-        ground: Rank.reference-ground;
-        tells: true;
-        sized(w, h) => { Rank.sized(root.kind, w, h); }
-    }
+    height: min(root.most, self.width * 0.78 + 30px);
+    border-radius: Tokens.radius-card;
+    background: OnModel.ground-2;
 
-    Turner { height: root.picture-height; }
-
-    VerticalLayout {
+    Control {
         x: 4px;
-        y: root.picture-height + 6px;
+        y: 4px;
         width: parent.width - 8px;
-        height: 42px;
-        alignment: start;
+        height: parent.height - 34px;
+        accessible-role: button;
+        name: "Reference, " + Rank.reference-line + ". Show it beside the model";
+        border-radius: Tokens.radius-control;
+        ring-tint: OnModel.ink;
+        ring-offset: -3px;
+        clicked => { Rank.reference-place = ReferencePlace.beside; }
 
-        Words {
-            text: "Reference";
-            font-weight: Tokens.weight-title;
-        }
-
-        Label {
-            min-width: 0px;
-            text: Rank.reference-line;
-            overflow: elide;
+        Shot {
+            border-radius: Tokens.radius-control;
+            corners: OnModel.ground-2;
+            picture: Rank.reference;
+            ground: Rank.reference-ground;
+            tells: true;
+            sized(w, h) => { Rank.sized(RankPicture.reference, w, h); }
         }
     }
+
+    Words {
+        x: 10px;
+        y: parent.height - 30px;
+        width: parent.width - 72px;
+        height: 30px;
+        vertical-alignment: center;
+        text: "Reference";
+        font-size: Tokens.text-label;
+        font-weight: Tokens.weight-strong;
+        color: OnModel.ink;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    ModelButton {
+        x: parent.width - 60px;
+        y: parent.height - 29px;
+        icon: Icons.maximise;
+        tip: "Reference beside the model";
+        clicked => { Rank.reference-place = ReferencePlace.beside; }
+    }
+
+    ModelButton {
+        x: parent.width - 31px;
+        y: parent.height - 29px;
+        icon: Icons.close;
+        tip: "Hide the reference";
+        clicked => { Rank.reference-place = ReferencePlace.hidden; }
+    }
+}
+
+// What drag and wheel do, where they are needed.
+component ModelHelp inherits ModelButton {
+    icon: Icons.help;
+    tip: "Drag to turn. Drag with the right button to move. Wheel to zoom. Double click to go back.\nKeys: 1 to 9 and 0 for ten give a grade, Backspace takes it back, the arrows go to the next result, a letter opens that one. Shift and arrows turn, Ctrl and arrows move, + and - zoom.";
 }
 
 component Notes inherits VerticalLayout {
@@ -321,128 +394,110 @@ component Notes inherits VerticalLayout {
     }
 }
 
-// A result, large. Its notes stand under it when two are beside each other.
-component Large inherits Rectangle {
-    in property <RankTile> tile;
-    in property <length> picture-height;
-    in property <bool> notes-under;
+// All results small, the best first, then those without a grade.
+component Strip inherits Rectangle {
+    property <int> count: Rank.strip.length;
+    property <length> gap: 6px;
+    // Between those with a grade and those without.
+    property <length> apart: 18px;
+    property <length> cell: max(38px, min(84px, floor((root.width - root.apart - 8px - root.count * root.gap) / max(1, root.count) / 1px) * 1px));
+    property <length> shot: root.height - 22px;
 
-    Shot {
-        y: 0px;
-        height: root.picture-height;
-        border-radius: Tokens.radius-sheet;
-        picture: root.tile.picture;
-        ground: root.tile.ground;
-        tells: true;
-        sized(w, h) => { Rank.sized(RankPicture.large, w, h); }
-    }
-
-    Turner { height: root.picture-height; }
-
-    HorizontalLayout {
-        x: 4px;
-        y: root.picture-height + 8px;
-        width: parent.width - 4px;
-        height: 34px;
-        spacing: 10px;
-
-        Name {
-            horizontal-stretch: 1;
-            large: true;
-            tile: root.tile;
-        }
-
-        Place {
-            horizontal-stretch: 0;
-            tile: root.tile;
-            wide: !root.notes-under && !Tokens.narrow;
+    function reveal(x: length) {
+        if (x < -flick.content-x) {
+            flick.content-x = min(0px, -x + 4px);
+        } else if (x + root.cell + 4px > flick.width - flick.content-x) {
+            flick.content-x = flick.width - x - root.cell - 4px;
         }
     }
 
-    if root.notes-under: ScrollArea {
-        // Its bar is between the columns.
-        x: 0px;
-        y: root.picture-height + 50px;
-        width: parent.width + 12px;
-        height: parent.height - self.y;
-
-        HorizontalLayout {
-            x: 0px;
-            width: parent.width - 12px;
-            padding: 2px;
-            padding-bottom: 14px;
-            spacing: 10px;
-
-            for side in 2: NoteBox {
-                horizontal-stretch: 1;
-                preferred-width: 0px;
-                of: "Result " + root.tile.letter;
-                title: side == 0 ? "What is better" : "What is worse";
-                note: side == 0 ? root.tile.better : root.tile.worse;
-                typed(text) => { Rank.typed(side == 0 ? Note.better : Note.worse, root.tile.index, text); }
-                settled(keep) => { Rank.settled(side == 0 ? Note.better : Note.worse, root.tile.index, keep); }
-            }
-        }
-    }
-}
-
-component DockRow inherits HorizontalLayout {
-    in property <string> name;
-
-    height: 32px;
-    spacing: 14px;
-
-    Words {
-        width: 76px;
-        text: root.name;
-        font-weight: Tokens.weight-strong;
-        accessible-role: none;
-    }
-
-    @children
-}
-
-// The order as a line of letters, the best first, then those without a place.
-component Order inherits HorizontalLayout {
-    property <bool> tight: Rank.letters.length > (Tokens.narrow ? 12 : 18);
-    property <length> cell: Rank.letters.length > (Tokens.narrow ? 18 : 25) ? 22px : root.tight ? 26px : 32px;
-
-    alignment: start;
-    spacing: root.tight ? 2px : 4px;
-
-    for it[i] in Rank.letters: HorizontalLayout {
-        spacing: 5px;
-
-        // Between two places.
-        if it.starts && i > 0: Rectangle { width: root.tight ? 2px : it.placed ? 6px : 16px; }
-
-        if it.starts && it.placed && !root.tight: Label {
-            text: it.number;
-            vertical-alignment: center;
-            accessible-role: none;
+    TouchArea {
+        scroll-event(event) => {
+            let by = event.delta-x + event.delta-y;
+            if (flick.content-width <= flick.width || by == 0px || event.modifiers.control) { return reject; }
+            flick.content-x = max(flick.width - flick.content-width, min(0px, flick.content-x + by));
+            return accept;
         }
 
-        Control {
-            width: root.cell;
-            height: 32px;
-            accessible-role: button;
-            name: "Result " + it.letter + (it.placed ? ", place " + it.number : ", without a place");
-            border-radius: Tokens.radius-control;
-            ring-offset: -1px;
-            background: it.shown ? Tokens.ink : self.hover ? Tokens.lifted : it.placed ? Tokens.tone-2 : Tokens.sheet;
-            animate background { duration: Tokens.dur-fast; easing: Curve.ease-out; }
-            clicked => { Rank.opened(it.index); }
+        flick := Flickable {
+            interactive: false;
+            content-width: max(self.width, row.preferred-width);
+            content-height: self.height;
 
-            Words {
-                width: 100%;
-                height: 100%;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                text: it.letter;
-                font-size: Tokens.text-small;
-                font-weight: it.placed ? Tokens.weight-title : Tokens.weight-text;
-                color: it.shown ? Tokens.on-ink : it.placed ? Tokens.ink : Tokens.soft;
-                accessible-role: none;
+            row := HorizontalLayout {
+                width: parent.content-width;
+                height: root.height;
+                alignment: center;
+                padding-left: 4px;
+                padding-right: 4px;
+                spacing: root.gap;
+
+                for tile[i] in Rank.strip: HorizontalLayout {
+                    if tile.starts && i > 0: Rectangle { width: root.apart; }
+
+                    one := Control {
+                        property <bool> shown: tile.shown;
+                        function look() {
+                            if (self.shown) { root.reveal(self.absolute-position.x - flick.absolute-position.x - flick.content-x); }
+                        }
+                        property <length> room: root.width + root.cell;
+                        changed shown => { self.look(); }
+                        changed room => { self.look(); }
+
+                        width: root.cell;
+                        accessible-role: button;
+                        accessible-checkable: true;
+                        accessible-checked: tile.shown;
+                        name: "Result " + tile.letter + (tile.name != "" ? ", " + tile.name + ", " + tile.run : "") + ", " + tile.said;
+                        tip: tile.name != "" ? tile.name + ", " + tile.run : "";
+                        border-radius: Tokens.radius-control;
+                        ring-offset: -1px;
+                        clicked => { Rank.opened(tile.index); }
+
+                        Shot {
+                            x: 2px;
+                            y: 2px;
+                            width: parent.width - 4px;
+                            height: root.shot - 4px;
+                            picture: tile.picture;
+                            ground: tile.ground;
+                            tells: i == 0;
+                            sized(w, h) => { Rank.sized(RankPicture.tile, w, h); }
+                        }
+
+                        Rectangle {
+                            y: 0px;
+                            height: root.shot;
+                            border-radius: Tokens.radius-control + 2px;
+                            border-width: 2px;
+                            border-color: tile.shown ? Tokens.ink : one.hover ? Tokens.soft : transparent;
+                        }
+
+                        HorizontalLayout {
+                            y: root.shot;
+                            height: 22px;
+                            alignment: center;
+                            spacing: 5px;
+
+                            Words {
+                                vertical-alignment: center;
+                                text: tile.letter;
+                                font-size: Tokens.text-label;
+                                font-weight: tile.shown ? Tokens.weight-title : Tokens.weight-text;
+                                color: tile.shown ? Tokens.ink : Tokens.soft;
+                                accessible-role: none;
+                            }
+
+                            if tile.mark != "": Words {
+                                vertical-alignment: center;
+                                text: tile.mark;
+                                font-size: Tokens.text-small;
+                                font-weight: Tokens.weight-title;
+                                accessible-role: none;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -450,7 +505,8 @@ component Order inherits HorizontalLayout {
 
 component VersionPart inherits VerticalLayout {
     in property <VersionNotes> version;
-    in property <int> index;
+    // The first one tells the size of the pictures.
+    in property <bool> tells;
 
     property <length> left: round((self.width - 32px) * (Tokens.narrow ? 0.44 : 0.48) / 1px) * 1px;
 
@@ -476,10 +532,19 @@ component VersionPart inherits VerticalLayout {
             }
         }
 
-        Words {
+        VerticalLayout {
             horizontal-stretch: 0;
-            text: root.version.standing;
-            font-weight: Tokens.weight-strong;
+
+            H2 {
+                horizontal-alignment: right;
+                text: root.version.standing;
+                accessible-role: AccessibleRole.text;
+            }
+
+            if root.version.failed != "": Label {
+                horizontal-alignment: right;
+                text: root.version.failed;
+            }
         }
     }
 
@@ -508,7 +573,7 @@ component VersionPart inherits VerticalLayout {
                         border-radius: Tokens.radius-card;
                         picture: build.picture;
                         ground: build.ground;
-                        tells: root.index == 0 && i == 0;
+                        tells: root.tells && i == 0;
                         sized(w, h) => { Rank.sized(RankPicture.build, w, h); }
                     }
                 }
@@ -531,7 +596,7 @@ component VersionPart inherits VerticalLayout {
                         Words {
                             horizontal-stretch: 1;
                             min-width: 0px;
-                            text: build.run + (build.place != "" ? ", " + build.place : "");
+                            text: build.run + ", " + build.said;
                             color: Tokens.soft;
                             overflow: elide;
                         }
@@ -563,8 +628,8 @@ component VersionPart inherits VerticalLayout {
                 title: "What is better";
                 hint: "What this version does well, over all its builds";
                 note: root.version.better;
-                typed(text) => { Rank.typed(Note.version-better, root.index, text); }
-                settled(keep) => { Rank.settled(Note.version-better, root.index, keep); }
+                typed(text) => { Rank.typed(Note.version-better, root.version.index, text); }
+                settled(keep) => { Rank.settled(Note.version-better, root.version.index, keep); }
             }
 
             NoteBox {
@@ -572,22 +637,106 @@ component VersionPart inherits VerticalLayout {
                 title: "What is worse";
                 hint: "What it keeps getting wrong";
                 note: root.version.worse;
-                typed(text) => { Rank.typed(Note.version-worse, root.index, text); }
-                settled(keep) => { Rank.settled(Note.version-worse, root.index, keep); }
+                typed(text) => { Rank.typed(Note.version-worse, root.version.index, text); }
+                settled(keep) => { Rank.settled(Note.version-worse, root.version.index, keep); }
             }
         }
     }
 }
 
+// One line: how far it is, how the results show, and the end of it.
+component TopLine inherits HorizontalLayout {
+    height: 40px;
+    spacing: 10px;
+
+    Button {
+        icon: Icons.left;
+        tip: "Back";
+        kind: ButtonKind.quiet;
+        clicked => { Shell.back(); }
+    }
+
+    HorizontalLayout {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        alignment: start;
+        spacing: 12px;
+
+        H3 {
+            horizontal-stretch: 0;
+            min-width: 0px;
+            vertical-alignment: center;
+            text: Benchmark.title;
+            overflow: elide;
+        }
+
+        if Rank.alert: Icon {
+            cross-axis-self-alignment: center;
+            size: 15px;
+            glyph: Icons.alert;
+            tint: Tokens.ink;
+        }
+
+        Words {
+            horizontal-stretch: 0;
+            vertical-alignment: center;
+            text: Rank.sub;
+            font-size: Tokens.text-small;
+            font-weight: Rank.alert ? Tokens.weight-strong : Tokens.weight-text;
+            color: Rank.alert ? Tokens.ink : Tokens.soft;
+        }
+
+        if Rank.action != "": Button {
+            cross-axis-self-alignment: center;
+            text: Rank.action;
+            small: true;
+            clicked => { Rank.action-clicked(); }
+        }
+    }
+
+    // Out of the way: most never need it.
+    if Rank.loaded && (Rank.open || (Rank.editable && !Rank.named)): MenuButton {
+        icon: Icons.dots;
+        tip: "More";
+        align-right: true;
+        rows: [{
+            text: !Rank.open ? "Show the names without ranking" : Rank.named ? "Hide the names" : "Show the names",
+            icon: Rank.named ? Icons.eye-off : Icons.eye,
+        }];
+        picked => {
+            if (Rank.open) { Rank.names-toggled(!Rank.named); } else { Rank.skipped(); }
+        }
+    }
+
+    if Rank.loaded: Segments {
+        name: "Show";
+        choices: Rank.named
+            ? [{ text: "One" }, { text: "Side by side" }, { text: "Overview" }, { text: "Versions" }]
+            : [{ text: "One" }, { text: "Side by side" }, { text: "Overview" }];
+        current: Rank.view == RankView.one ? 0 : Rank.view == RankView.two ? 1 : Rank.view == RankView.overview ? 2 : 3;
+        picked(i) => {
+            Rank.view-picked(i == 0 ? RankView.one : i == 1 ? RankView.two : i == 2 ? RankView.overview : RankView.versions);
+        }
+    }
+
+    if Rank.loaded && Rank.editable: Button {
+        text: "Finish";
+        kind: Rank.missing == "" ? ButtonKind.main : ButtonKind.plain;
+        enabled: Rank.missing == "";
+        tip: Rank.missing;
+        clicked => { Rank.submitted(); }
+    }
+}
+
 export component RankScreen inherits StageScreen {
-    property <bool> all: Rank.view == RankView.all;
-    property <bool> two: Rank.view == RankView.two;
-    property <bool> versions: Rank.view == RankView.versions;
-    property <bool> stage: Rank.loaded && Rank.trouble == "" && !root.versions;
-    property <length> top: root.stage-top + 8px;
-    // Over the bottom of the free area nothing stands but words.
-    property <length> room: root.stage-height - 16px;
-    property <length> gap: Tokens.narrow ? 16px : 24px;
+    property <bool> stage: Rank.loaded && Rank.trouble == "" && Rank.view != RankView.versions;
+    property <bool> notes: Rank.notes == 1 || (Rank.notes == 0 && root.width >= 1500px);
+    property <length> top: 58px;
+    property <length> bottom: root.height - Tokens.bar - 12px;
+    property <length> strip: Tokens.low ? 64px : 78px;
+    // The large models, between the line at the top and the grades.
+    property <length> high: root.bottom - root.strip - 10px - 40px - 10px - root.top;
+    property <length> gap: 14px;
 
     entered => { keys.focus(); }
 
@@ -600,119 +749,386 @@ export component RankScreen inherits StageScreen {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         key-pressed(event) => {
-            if (FocusMode.typing || event.modifiers.control || event.modifiers.alt || event.modifiers.meta) { return reject; }
-            return Rank.key(event.text) ? accept : reject;
+            if (FocusMode.typing || event.modifiers.alt || event.modifiers.meta) { return reject; }
+            return Rank.key(event.text, event.modifiers.shift, event.modifiers.control) ? accept : reject;
         }
 
-        // All results, with the reference beside them.
-        if root.stage && root.all: grid := Rectangle {
-            property <length> reference: !Rank.has-reference ? 0px : Tokens.narrow ? 240px : 320px;
-            property <length> free: root.stage-width - (Rank.has-reference ? self.reference + root.gap : 0px);
-            property <int> count: Rank.tiles.length;
-            // As few beside each other as leave the pictures large.
-            property <int> across: self.count <= 2 ? max(1, self.count) : self.count == 4 ? 2 : self.count <= 9 ? 3 : Tokens.narrow ? 3 : 4;
-            property <int> down: ceil(self.count / self.across);
-            property <length> wide: (self.free - (self.across - 1) * 16px) / self.across;
-            property <length> high: max(Tokens.low ? 96px : 130px, min(self.wide * 0.95, root.room / min(self.down, 2) - 38px - 12px));
+        TopLine {
+            x: root.stage-left - 10px;
+            y: 6px;
+            width: root.stage-width + 10px;
+        }
+
+        // One result, as large as it can be.
+        if root.stage && Rank.view == RankView.one: single := Rectangle {
+            property <RankTile> tile: Rank.large[0];
+            property <length> side: !root.notes ? 0px : Tokens.narrow ? 250px : 320px;
+            property <length> free: self.width - (root.notes ? self.side + root.gap : 0px);
+            property <bool> beside: Rank.has-reference && Rank.reference-place == ReferencePlace.beside;
+            property <length> reference: self.beside ? round(self.free * 0.4 / 1px) * 1px : 0px;
+            property <length> wide: self.free - (self.beside ? self.reference + root.gap : 0px);
 
             x: root.stage-left;
             y: root.top;
             width: root.stage-width;
-            height: root.room + 8px;
+            height: root.high + 50px;
 
-            if Rank.has-reference: Reference {
+            Viewport {
                 x: 0px;
                 y: 0px;
-                width: parent.reference;
-                height: parent.height;
-                picture-height: min(self.width * 1.15, root.room - 52px);
-                kind: RankPicture.reference;
+                width: parent.wide;
+                height: root.high;
+                slot: 0;
+                name: "Result " + single.tile.letter;
             }
 
-            ScrollArea {
-                // Its bar is in the gutter, and the rings are whole.
-                x: parent.width - parent.free - 6px;
-                y: -6px;
-                width: parent.free + 24px;
-                height: parent.height + 6px;
+            NamePlate {
+                x: 12px;
+                y: 12px;
+                most: parent.wide - 24px - (corner.showing ? corner.width + 12px : 0px);
+                tile: single.tile;
+            }
+
+            ModelAngles {
+                x: 12px;
+                y: root.high - 40px;
+                height: 28px;
+            }
+
+            ModelHelp {
+                x: parent.wide - 40px;
+                y: root.high - 40px;
+            }
+
+            corner := Rectangle {
+                property <bool> showing: Rank.has-reference && Rank.reference-place == ReferencePlace.corner && !root.notes;
+
+                x: parent.wide - self.width - 12px;
+                y: 12px;
+                width: max(132px, min(280px, parent.wide * 0.2));
+                height: self.width;
+
+                if corner.showing: ReferenceSmall {
+                    y: 0px;
+                    width: parent.width;
+                }
+            }
+
+            if Rank.has-reference && Rank.reference-place == ReferencePlace.hidden: ModelButton {
+                x: parent.wide - self.width - 12px;
+                y: 12px;
+                text: "Reference";
+                clicked => { Rank.reference-place = ReferencePlace.corner; }
+            }
+
+            if self.beside: ReferenceLarge {
+                x: parent.wide + root.gap;
+                y: 0px;
+                width: parent.reference;
+                height: root.high;
+                can-shrink: true;
+                smaller => { Rank.reference-place = ReferencePlace.corner; }
+                hidden => { Rank.reference-place = ReferencePlace.hidden; }
+            }
+
+            for tile in Rank.large: Rectangle {
+                x: parent.width - parent.side;
+                y: 0px;
+                width: parent.side;
+                height: root.high;
+
+                if root.notes: ScrollArea {
+                    x: 0px;
+                    width: parent.width + 14px;
+
+                    VerticalLayout {
+                        x: 0px;
+                        width: parent.width - 14px;
+                        alignment: start;
+                        spacing: 14px;
+
+                        // Here it covers nothing of the model.
+                        if Rank.has-reference && Rank.reference-place == ReferencePlace.corner: ReferenceSmall {
+                            most: root.high * 0.46;
+                        }
+
+                        Notes {
+                            padding: 2px;
+                            tile: tile;
+                        }
+                    }
+                }
+            }
+
+            // The grades, in the middle of the window whatever is beside them.
+            Rectangle {
+                y: root.high + 10px;
+                height: 40px;
+
+                if single.tile.grade > 0 && Rank.editable && single.tile.dispute == "": TakeBack {
+                    x: 0px;
+                    tile: single.tile;
+                    text: Tokens.narrow ? "" : "Take back";
+                }
+
+                HorizontalLayout {
+                    x: (parent.width - self.width) / 2;
+                    width: self.preferred-width;
+                    height: 40px;
+                    spacing: 10px;
+
+                    Button {
+                        icon: Icons.left;
+                        tip: "Previous result";
+                        kind: ButtonKind.quiet;
+                        clicked => { Rank.stepped(-1); }
+                    }
+
+                    if Rank.editable && single.tile.dispute == "": Label {
+                        vertical-alignment: center;
+                        text: "Worst";
+                        accessible-role: none;
+                    }
+
+                    if Rank.editable && single.tile.dispute == "": GradeKeys {
+                        cell: Tokens.narrow ? 36px : 44px;
+                        tile: single.tile;
+                    }
+
+                    if Rank.editable && single.tile.dispute == "": Label {
+                        vertical-alignment: center;
+                        text: "Best";
+                        accessible-role: none;
+                    }
+
+                    if Rank.editable && single.tile.dispute != "": GradeDispute { tile: single.tile; }
+
+                    if !Rank.editable: GradeFixed {
+                        min-width: 260px;
+                        tile: single.tile;
+                    }
+
+                    Button {
+                        icon: Icons.right;
+                        tip: "Next result";
+                        kind: ButtonKind.quiet;
+                        clicked => { Rank.stepped(1); }
+                    }
+                }
+
+                Button {
+                    x: parent.width - self.width;
+                    y: (parent.height - self.height) / 2;
+                    width: self.preferred-width;
+                    icon: Icons.edit;
+                    text: "Notes";
+                    kind: ButtonKind.quiet;
+                    strong: single.tile.noted;
+                    open: root.notes;
+                    accessible-expandable: true;
+                    accessible-expanded: root.notes;
+                    clicked => { Rank.notes = root.notes ? 2 : 1; }
+                }
+            }
+        }
+
+        // Two against each other.
+        if root.stage && Rank.view == RankView.two: Rectangle {
+            property <int> count: max(1, Rank.large.length);
+            property <bool> aside: Rank.has-reference && Rank.reference-aside;
+            property <length> reference: self.aside ? round(self.width * 0.24 / 1px) * 1px : 0px;
+            property <length> free: self.width - (self.aside ? self.reference + root.gap : 0px);
+            property <length> wide: floor((self.free - (self.count - 1) * root.gap) / self.count / 1px) * 1px;
+
+            x: root.stage-left;
+            y: root.top;
+            width: root.stage-width;
+            height: root.high + 50px;
+
+            for tile[i] in Rank.large: half := Rectangle {
+                property <bool> meant: i == Rank.side && Rank.large.length > 1;
+                property <length> cell: min(40px, floor((self.width - 27px - 44px) / 10 / 1px) * 1px);
+
+                x: i * (parent.wide + root.gap);
+                y: 0px;
+                width: parent.wide;
+                height: root.high + 50px;
+
+                Viewport {
+                    y: 0px;
+                    height: root.high;
+                    slot: i;
+                    name: "Result " + tile.letter;
+                    grabbed => { Rank.side-picked(i); }
+                }
+
+                // The side that the keys and the row below mean.
+                if half.meant: Rectangle {
+                    y: 0px;
+                    height: root.high;
+                    border-radius: Tokens.radius-card;
+                    border-width: 2px;
+                    border-color: Tokens.ink;
+                }
+
+                NamePlate {
+                    x: 12px;
+                    y: 12px;
+                    most: parent.width - 24px - (i == 1 ? 90px : 0px);
+                    tile: tile;
+                }
+
+                if i == 0: ModelAngles {
+                    x: 12px;
+                    y: root.high - 40px;
+                    height: 28px;
+                }
+
+                if i == Rank.large.length - 1: ModelHelp {
+                    x: parent.width - 40px;
+                    y: root.high - 40px;
+                }
+
+                if i == Rank.large.length - 1 && Rank.has-reference && !Rank.reference-aside: ModelButton {
+                    x: parent.width - self.width - 12px;
+                    y: 12px;
+                    text: "Reference";
+                    clicked => { Rank.reference-aside = true; }
+                }
+
+                if Rank.editable && tile.dispute == "": GradeKeys {
+                    // In the middle, unless the button beside it needs the room.
+                    x: min((parent.width - self.width) / 2, parent.width - 44px - self.width);
+                    y: root.high + 10px;
+                    cell: half.cell;
+                    gap: 3px;
+                    tile: tile;
+                }
+
+                if Rank.editable && tile.dispute == "" && tile.grade > 0: TakeBack {
+                    x: parent.width - self.width;
+                    y: root.high + 10px;
+                    tile: tile;
+                }
+
+                if Rank.editable && tile.dispute != "": GradeDispute {
+                    y: root.high + 10px;
+                    height: 40px;
+                    tight: true;
+                    tile: tile;
+                }
+
+                if !Rank.editable: GradeFixed {
+                    y: root.high + 10px;
+                    tile: tile;
+                }
+            }
+
+            if self.aside: ReferenceLarge {
+                x: parent.free + root.gap;
+                y: 0px;
+                width: parent.reference;
+                height: root.high;
+                hidden => { Rank.reference-aside = false; }
+            }
+        }
+
+        if root.stage && Rank.view != RankView.overview: Strip {
+            x: root.stage-left;
+            y: root.bottom - root.strip;
+            width: root.stage-width;
+            height: root.strip;
+        }
+
+        // All results, as large as fits.
+        if root.stage && Rank.view == RankView.overview: grid := Rectangle {
+            property <length> gap: 12px;
+            property <length> least: Tokens.narrow ? 190px : 230px;
+            property <int> count: Rank.tiles.length;
+            property <int> across: max(1, Rank.across(self.count, self.width, self.height, self.least));
+            property <int> down: ceil(self.count / self.across);
+            property <length> wide: floor((self.width - (self.across - 1) * self.gap) / self.across / 1px) * 1px;
+            property <length> high: max(self.least, floor((self.height - (self.down - 1) * self.gap) / self.down / 1px) * 1px);
+
+            x: root.stage-left;
+            y: root.top;
+            width: root.stage-width;
+            height: root.bottom - root.top;
+
+            area := ScrollArea {
+                // Its bar is in the gutter.
+                x: 0px;
+                y: 0px;
+                width: parent.width + 20px;
+                height: parent.height;
                 content-y <=> Rank.at;
-                // Tiles with places of their own tell it no height.
-                content-height: 6px + grid.down * (grid.high + 50px);
+                content-height: grid.down * (grid.high + grid.gap) - grid.gap;
 
                 Rectangle {
                     x: 0px;
                     y: 0px;
                     height: parent.height;
 
-                    for tile[i] in Rank.tiles: Tile {
-                        x: 6px + mod(i, grid.across) * (grid.wide + 16px);
-                        y: 6px + floor(i / grid.across) * (grid.high + 50px);
+                    for tile[i] in Rank.tiles: Control {
+                        x: mod(i, grid.across) * (grid.wide + grid.gap);
+                        y: floor(i / grid.across) * (grid.high + grid.gap);
                         width: grid.wide;
-                        height: grid.high + 38px;
-                        tile: tile;
-                        picture-height: grid.high;
-                    }
-                }
-            }
-        }
+                        height: grid.high;
+                        accessible-role: button;
+                        name: "Result " + tile.letter + (tile.name != "" ? ", " + tile.name + ", " + tile.run : "") + ", " + tile.said
+                            + (tile.noted ? ", with notes" : "") + ". Look at it large";
+                        border-radius: Tokens.radius-card;
+                        ring-tint: OnModel.ink;
+                        ring-offset: -4px;
+                        clicked => { Rank.opened(tile.index); }
 
-        // The reference against one result or two.
-        if root.stage && !root.all: Rectangle {
-            property <int> columns: (Rank.has-reference ? 1 : 0) + Rank.large.length;
-            property <length> notes: root.two ? 0px : Tokens.narrow ? 236px : 304px;
-            property <length> wide: (root.stage-width - (root.two ? 0px : self.notes + root.gap) - (self.columns - 1) * root.gap) / max(1, self.columns);
-            property <length> high: root.two ? max(120px, root.room - 50px - 122px) : root.room - 50px;
+                        Viewport {
+                            slot: i;
+                            acts: true;
+                            scrolls: area.bar;
+                            seen: parent.y + parent.height > -area.content-y && parent.y < area.visible-height - area.content-y;
+                            tapped => { Rank.opened(tile.index); }
+                        }
 
-            x: root.stage-left;
-            y: root.top;
-            width: root.stage-width;
-            height: root.room + 8px;
+                        NamePlate {
+                            x: 10px;
+                            y: 10px;
+                            small: true;
+                            most: parent.width - 20px - (tile.mark != "" ? 44px : 0px);
+                            tile: tile;
+                        }
 
-            if Rank.has-reference: Reference {
-                x: 0px;
-                width: parent.wide;
-                picture-height: parent.high;
-                kind: RankPicture.large;
-            }
+                        if tile.mark != "": Rectangle {
+                            x: parent.width - self.width - 10px;
+                            y: 10px;
+                            width: max(28px, mark.preferred-width + 16px);
+                            height: 28px;
+                            border-radius: Tokens.radius-control;
+                            background: OnModel.chosen;
 
-            for tile[i] in Rank.large: Large {
-                x: (i + (Rank.has-reference ? 1 : 0)) * (parent.wide + root.gap);
-                width: parent.wide;
-                tile: tile;
-                picture-height: parent.high;
-                notes-under: root.two;
-            }
-
-            for tile in Rank.large: Rectangle {
-                x: parent.width - parent.notes;
-                width: parent.notes;
-                visible: !root.two;
-
-                if !root.two: ScrollArea {
-                    x: 0px;
-                    width: parent.width + 14px;
-
-                    Notes {
-                        x: 0px;
-                        width: parent.width - 14px;
-                        padding: 2px;
-                        tile: tile;
+                            mark := Words {
+                                text: tile.mark;
+                                font-weight: Tokens.weight-title;
+                                color: OnModel.on-chosen;
+                                accessible-role: none;
+                            }
+                        }
                     }
                 }
             }
         }
 
         // The notes on the versions, and the one on the whole.
-        if Rank.loaded && Rank.trouble == "" && root.versions: PageBody {
-            y: root.stage-top;
-            height: parent.height - root.stage-top;
+        if Rank.loaded && Rank.trouble == "" && Rank.view == RankView.versions: PageBody {
+            y: root.top;
+            height: parent.height - root.top;
             content-y <=> Rank.versions-at;
 
-            Rectangle { height: 8px; }
+            Rectangle { height: 14px; }
 
             for version[i] in Rank.versions: VersionPart {
                 version: version;
-                index: i;
+                tells: i == 0;
             }
 
             NoteBox {
@@ -724,156 +1140,9 @@ export component RankScreen inherits StageScreen {
             }
         }
 
-        VerticalLayout {
-            alignment: start;
-
-            Head {
-                back: true;
-                back-tip: root.all ? "Back" : "Back to all results";
-                title: Benchmark.title;
-                sub: Rank.sub;
-                sub-icon: Rank.alert ? Icons.alert : "";
-                sub-strong: Rank.alert;
-                sub-action: Rank.action;
-                sub-action-clicked => { Rank.action-clicked(); }
-
-                if Rank.open && Rank.loaded: Button {
-                    cross-axis-self-alignment: center;
-                    icon: Rank.named ? Icons.eye-off : Icons.eye;
-                    text: Tokens.narrow ? "" : Rank.named ? "Hide the names" : "Show the names";
-                    tip: Tokens.narrow ? (Rank.named ? "Hide the names" : "Show the names") : "";
-                    kind: ButtonKind.quiet;
-                    clicked => { Rank.names-toggled(!Rank.named); }
-                }
-
-                if Rank.loaded: Segments {
-                    name: "Show";
-                    choices: Rank.named
-                        ? [{ text: "All" }, { text: "One" }, { text: "Two" }, { text: "Versions" }]
-                        : [{ text: "All" }, { text: "One" }, { text: "Two" }];
-                    current: root.all ? 0 : Rank.view == RankView.one ? 1 : root.two ? 2 : 3;
-                    picked(i) => {
-                        Rank.view-picked(i == 0 ? RankView.all : i == 1 ? RankView.one : i == 2 ? RankView.two : RankView.versions);
-                    }
-                }
-
-                // Why the order cannot be submitted.
-                if Rank.loaded && Rank.editable && Rank.their-order != "": Label {
-                    cross-axis-self-alignment: center;
-                    text: "Choose an order first";
-                }
-
-                if Rank.loaded && Rank.editable: Button {
-                    text: Tokens.narrow ? "Submit" : "Submit the ranking";
-                    kind: ButtonKind.main;
-                    enabled: Rank.has-order && Rank.their-order == "";
-                    tip: Rank.their-order != "" ? "Choose an order first" : Rank.has-order ? "" : "Choose your favourite first";
-                    clicked => { Rank.submitted(); }
-                }
-
-                // The step after the names.
-                if Rank.loaded && !Rank.editable && !root.versions: Button {
-                    text: Tokens.narrow ? "Notes" : "Notes on the versions";
-                    kind: ButtonKind.main;
-                    clicked => { Rank.view-picked(RankView.versions); }
-                }
-            }
-
-            if Rank.trouble != "": Empty {
-                title: Rank.trouble;
-                text: Rank.trouble-text;
-            }
-        }
-
-        if root.stage: Dock {
-            sheet: true;
-
-            VerticalLayout {
-                alignment: space-between;
-
-                DockRow {
-                    name: "Turn";
-
-                    Slider {
-                        cross-axis-self-alignment: center;
-                        name: "Turn";
-                        said: degrees.text;
-                        minimum: 0;
-                        maximum: 35;
-                        step: 1;
-                        value: Rank.frame;
-                        edited(value) => { Rank.turned(round(value)); }
-                    }
-
-                    degrees := Words {
-                        width: 44px;
-                        horizontal-alignment: right;
-                        text: Rank.degrees;
-                        font-weight: Tokens.weight-strong;
-                        accessible-role: none;
-                    }
-                }
-
-                DockRow {
-                    name: "Angle";
-
-                    Chips {
-                        name: "Angle";
-                        on: Ground.sheet;
-                        choices: Rank.angles;
-                        current: Rank.angle;
-                        picked(i) => { Rank.angle-picked(i); }
-                    }
-
-                    Rectangle { horizontal-stretch: 1; }
-
-                    if Rank.editable && !Rank.named && !Rank.open: Button {
-                        text: Tokens.narrow ? "Show the names" : "Show the names without ranking";
-                        small: true;
-                        kind: ButtonKind.quiet;
-                        on: Ground.sheet;
-                        clicked => { Rank.skipped(); }
-                    }
-                }
-
-                DockRow {
-                    name: "Your order";
-
-                    if Rank.their-order == "": Order { }
-
-                    if Rank.their-order != "": Words {
-                        min-width: 0px;
-                        horizontal-stretch: 1;
-                        text: "Another window has " + Rank.their-order;
-                        overflow: elide;
-                    }
-
-                    if Rank.their-order == "": Rectangle { horizontal-stretch: 1; }
-
-                    if Rank.their-order != "": Button {
-                        text: "Keep mine";
-                        small: true;
-                        on: Ground.sheet;
-                        clicked => { Rank.order-settled(Keep.mine); }
-                    }
-
-                    if Rank.their-order != "": Button {
-                        text: "Take theirs";
-                        small: true;
-                        on: Ground.sheet;
-                        clicked => { Rank.order-settled(Keep.theirs); }
-                    }
-
-                    if Rank.can-undo: Button {
-                        icon: Icons.undo;
-                        tip: "Undo the last change of the order";
-                        small: true;
-                        kind: ButtonKind.quiet;
-                        on: Ground.sheet;
-                        clicked => { Rank.undone(); }
-                    }
-                }
-            }
+        if Rank.trouble != "": Empty {
+            title: Rank.trouble;
+            text: Rank.trouble-text;
         }
     }
 }

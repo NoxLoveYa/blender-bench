@@ -59,7 +59,7 @@ component Names inherits HorizontalLayout {
 
     if Ranking.ranked: Label { width: Cols.quality; horizontal-alignment: right; text: "Quality"; }
 
-    if Ranking.own.there: Label { width: Cols.own; horizontal-alignment: right; text: Ranking.ranked ? "Yours" : "Wins"; }
+    if Ranking.own.there: Label { width: Cols.own; horizontal-alignment: right; text: Ranking.ranked ? "Yours" : Ranking.own.graded ? "Grade" : "Wins"; }
 
     Label { width: Cols.time; horizontal-alignment: right; text: "Average time"; }
 
@@ -114,7 +114,7 @@ component Row inherits Control {
     accessible-role: button;
     name: (root.it.place != "" ? "Place " + root.it.place + (root.it.close ? ", too close to call" : "") + ". " : "")
         + root.it.name + ". " + (root.it.score != "" ? "Score " + root.it.score + ", quality " + root.it.quality + ". " : "")
-        + (Ranking.own.there && !root.it.out ? "Yours " + root.it.own + ", wins " + root.it.wins + ". " : "")
+        + (Ranking.own.there && !root.it.out ? "Yours " + root.it.own + (root.it.own-value != "" ? ", " + root.it.own-value : "") + ". " : "")
         + (root.it.out ? "" : "Average time " + root.it.time + ", cost " + root.it.cost + ". ") + root.it.builds;
     height: Cols.row;
     border-radius: Tokens.radius-sheet;
@@ -195,8 +195,8 @@ component Row inherits Control {
 
         if Ranking.own.there: Cell {
             width: Cols.own;
-            text: Ranking.ranked || root.it.wins == "" ? root.it.own : root.it.wins;
-            line: Ranking.ranked ? root.it.wins : "";
+            text: Ranking.ranked || root.it.own-value == "" ? root.it.own : root.it.own-value;
+            line: Ranking.ranked ? root.it.own-value : "";
         }
 
         Cell {
@@ -513,7 +513,9 @@ export component RankingScreen inherits PageScreen {
             vertical-alignment: bottom;
             text: (Ranking.ranked ? "Quality is the average of all results, and a failed build counts 0. Speed is measured against the fastest version. " : "")
                 + (Ranking.some-out ? "Builds that were left out do not count. " : "")
-                + (Ranking.own.there ? (Ranking.ranked ? "Yours" : "Wins") + " tells how many of its comparisons with other versions a version won in your ranking. " : "")
+                + (!Ranking.own.there ? ""
+                    : Ranking.own.graded ? (Ranking.ranked ? "Yours" : "Grade") + " is the average of the grades you gave, and a failed build counts 0 there too. "
+                    : (Ranking.ranked ? "Yours" : "Wins") + " tells how many of its comparisons with other versions a version won in your ranking. ")
                 + "Time and cost count every build that ended, also those that failed. Costs are list prices."
                 + (Ranking.cost-unknown ? " Builds with an unknown cost are left out of the average." : "");
             wrap: word-wrap;

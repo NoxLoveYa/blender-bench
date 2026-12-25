@@ -1,6 +1,8 @@
-//! Invented data, for a look at the app without a store: nothing is built and nothing is written.
+//! Invented data, for a look at the app without a store: nothing is built, and nothing is written but the small models
+//! that the 3D viewer reads, into the folder for temporary files.
 
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Instant, SystemTime};
@@ -81,12 +83,16 @@ fn experiment(
     for n in 0..repeats {
         for (version, outcomes) in versions.iter().zip(&outcomes) {
             let id = format!("{}-{}", version.id, n + 1);
+            let mut outcome = outcomes[n].clone();
+            if let Some(checks) = &mut outcome.checks {
+                checks.size = art::size(thing(&root), look(&id));
+            }
             runs.push(Run {
                 dir: root.join("runs").join(&id),
                 id,
                 version: version.id.clone(),
                 number: n as u32 + 1,
-                outcome: outcomes[n].clone(),
+                outcome,
             });
         }
     }
@@ -973,13 +979,17 @@ impl Source for Demo {
 
     fn submit_ranking(&self, id: &str, given: &Judgement) -> Result<Judgement> {
         self.judged(id, |experiment, stored, now| {
-            if stored.ranked.is_some() || given.order.is_empty() {
-                return Err("It is ranked already, or has no favourite.".into());
+            if stored.ranked.is_some() {
+                return Err("It is ranked already.".into());
+            }
+            let next = judgements::saved(stored, given)?;
+            if next.grades.len() < next.labels.len() {
+                return Err("Every result needs a grade.".into());
             }
             Ok(Judgement {
                 ranked: Some(now),
                 blind: experiment.hides_names(),
-                ..judgements::saved(stored, given)?
+                ..next
             })
         })
     }
@@ -1048,6 +1058,26 @@ impl Source for Demo {
         draw(path, side).ok_or_else(|| format!("{} is not a picture of the demo.", path.display()))
     }
 
+    fn model(&self, run: &Path) -> Option<PathBuf> {
+        let id = {
+            let state = self.state();
+            let mut runs = state.experiments.iter().flat_map(|e| &e.runs);
+            let of = runs.find(|r| r.dir == run)?;
+            (of.outcome.state == State::Done).then(|| of.id.clone())?
+        };
+        let thing = thing(run);
+        let folder = std::env::temp_dir().join("blender-bench-demo");
+        let file = folder.join(format!("{thing:?}-{id}.glb"));
+        fs::create_dir_all(&folder).ok()?;
+        // Whole at once: another demo may read it now, and has the same in it.
+        let new = file.with_extension(format!("{}.new", std::process::id()));
+        fs::write(&new, art::model(thing, look(&id))).ok()?;
+        if fs::rename(&new, &file).is_err() {
+            let _ = fs::remove_file(&new);
+        }
+        file.is_file().then_some(file)
+    }
+
     fn open_folder(&self, _folder: &Path) -> Result<()> {
         Err("The demo has no folders.".into())
     }
@@ -1055,11 +1085,7 @@ impl Source for Demo {
 
 /// What a build at work made of itself so far: every agent has its own angle, ground and shape of picture.
 fn draw_work(run: &Run, count: usize, side: u32) -> RgbaImage {
-    let is_stool = run
-        .dir
-        .iter()
-        .any(|p| p.to_string_lossy().contains("stool"));
-    let thing = if is_stool { Thing::Stool } else { Thing::Crate };
+    let thing = thing(&run.dir);
     let done = look(&run.id);
     let look = Look {
         // It begins with a plain block.
@@ -1089,14 +1115,19 @@ fn draw_work(run: &Run, count: usize, side: u32) -> RgbaImage {
     whole
 }
 
-fn draw(path: &Path, side: u32) -> Option<RgbaImage> {
-    let parts: Vec<_> = path.iter().filter_map(|p| p.to_str()).collect();
-    let name = path.file_stem()?.to_str()?;
-    let thing = if parts.iter().any(|p| p.contains("stool")) {
+fn thing(path: &Path) -> Thing {
+    let mut parts = path.iter();
+    if parts.any(|p| p.to_string_lossy().contains("stool")) {
         Thing::Stool
     } else {
         Thing::Crate
-    };
+    }
+}
+
+fn draw(path: &Path, side: u32) -> Option<RgbaImage> {
+    let parts: Vec<_> = path.iter().filter_map(|p| p.to_str()).collect();
+    let name = path.file_stem()?.to_str()?;
+    let thing = thing(path);
     let (yaw, pitch) = if parts.contains(&"turn") {
         (name.parse::<f32>().ok()? * 10.0, TURN_PITCH)
     } else {

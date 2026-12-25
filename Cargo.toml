@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 bench = { path = "crates/bench" }
+viewer = { path = "crates/viewer" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

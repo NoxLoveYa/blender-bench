@@ -238,6 +238,11 @@ impl Source for Disk {
         Ok(picture.into_rgba8())
     }
 
+    fn model(&self, run: &Path) -> Option<PathBuf> {
+        let model = run.join("out").join("model.glb");
+        model.is_file().then_some(model)
+    }
+
     fn open_folder(&self, folder: &Path) -> Result<()> {
         if !folder.is_dir() {
             return Err(format!("The folder {} is not there.", folder.display()));

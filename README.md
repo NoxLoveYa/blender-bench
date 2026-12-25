@@ -3,8 +3,9 @@
 Which model, and which version of the Blender skills, makes the best model from the same prompt and pictures?
 
 It runs up to five builds of each version and shows them side by side with their time and cost. A model that you
-choose can then score them blind, and the versions are ranked by quality and speed. You can rank the results yourself,
-blind or not, and write down what is better and worse. Windows only. It needs Blender 5.3, `ffmpeg` for
+choose can then score them blind, and the versions are ranked by quality and speed. You can grade the results yourself,
+blind or not: look at each one in 3D from any side, give it 1 to 10, and write down what is better and worse. Windows
+only. It needs Blender 5.3, a graphics card with DirectX 12 for the 3D (without one, pictures show), `ffmpeg` for
 video references, and the program of the models you use: Claude Code, signed in, for Claude models; Codex CLI
 (0.180.0), signed in with ChatGPT, for GPT models.
 

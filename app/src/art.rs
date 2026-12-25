@@ -1,5 +1,5 @@
-//! Things of boxes drawn with the processor: the pictures of the demo. The camera is that of the real pictures:
-//! the front is towards -Y, yaw 0 looks at it, 90 at the model's left (+X).
+//! Things of boxes: the pictures of the demo, drawn with the processor, and its models. The camera is that of the real
+//! pictures: the front is towards -Y, yaw 0 looks at it, 90 at the model's left (+X).
 
 use image::{Rgba, RgbaImage};
 
@@ -124,8 +124,8 @@ impl Canvas {
 
 const STRAIGHT: [V3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-/// Boards and a frame on every side of a dark core.
-fn crate_blocks(look: Look, camera: &Camera) -> Vec<Block> {
+/// Boards and a frame on every side of a dark core. For a camera only the sides that it sees.
+fn crate_blocks(look: Look, camera: Option<&Camera>) -> Vec<Block> {
     let Look {
         wood,
         height,
@@ -149,7 +149,7 @@ fn crate_blocks(look: Look, camera: &Camera) -> Vec<Block> {
     let lid = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.0);
     let sides = [side(0.0), side(90.0), side(180.0), side(270.0), lid];
     for (out, across, up, tall) in sides {
-        let facing = dot(out, camera.back);
+        let facing = camera.map_or(1.0, |camera| dot(out, camera.back));
         if facing <= 0.0 {
             continue;
         }
@@ -236,7 +236,7 @@ fn crate_blocks(look: Look, camera: &Camera) -> Vec<Block> {
     blocks
 }
 
-fn stool_blocks(look: Look, camera: &Camera) -> Vec<Block> {
+fn stool_blocks(look: Look, back: V3) -> Vec<Block> {
     let Look {
         wood,
         height,
@@ -256,7 +256,7 @@ fn stool_blocks(look: Look, camera: &Camera) -> Vec<Block> {
     let top = height * 1.7;
     for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
         let leg = [x * 0.72, y * 0.72, top / 2.0];
-        put(leg, [frame, frame, top / 2.0], 0.92, dot(leg, camera.back));
+        put(leg, [frame, frame, top / 2.0], 0.92, dot(leg, back));
         // From this leg to the next one round.
         let rail = if x == y {
             [0.0, y * 0.72, top * 0.35]
@@ -268,7 +268,7 @@ fn stool_blocks(look: Look, camera: &Camera) -> Vec<Block> {
         } else {
             [frame * 0.6, 0.72, frame * 0.7]
         };
-        put(rail, half, 0.8, dot(rail, camera.back));
+        put(rail, half, 0.8, dot(rail, back));
     }
     let boards = look.boards.clamp(2, 5);
     for i in 0..boards {
@@ -279,25 +279,130 @@ fn stool_blocks(look: Look, camera: &Camera) -> Vec<Block> {
             [0.0, y, top + 0.08],
             [0.97, step * 0.485, 0.09],
             tint,
-            10.0 + y * camera.back[1],
+            10.0 + y * back[1],
         );
     }
     blocks
 }
 
 /// What is drawn.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Thing {
     Crate,
     Stool,
+}
+
+/// Of the angles of the demo cases, for the framing of the pictures.
+const PITCHES: [f32; 3] = [22.0, 5.0, 80.0];
+
+fn all_blocks(thing: Thing, look: Look) -> Vec<Block> {
+    match thing {
+        Thing::Crate => crate_blocks(look, None),
+        Thing::Stool => stool_blocks(look, [0.0; 3]),
+    }
+}
+
+/// The lowest and the highest corner.
+fn bounds(blocks: &[Block]) -> (V3, V3) {
+    let mut bounds = ([f32::MAX; 3], [f32::MIN; 3]);
+    for block in blocks {
+        for i in 0..3 {
+            let reach = [0, 1, 2].map(|a| (block.axes[a][i] * block.half[a]).abs());
+            let reach: f32 = reach.iter().sum();
+            bounds.0[i] = bounds.0[i].min(block.middle[i] - reach);
+            bounds.1[i] = bounds.1[i].max(block.middle[i] + reach);
+        }
+    }
+    bounds
+}
+
+/// Width, depth and height.
+pub fn size(thing: Thing, look: Look) -> V3 {
+    let (low, high) = bounds(&all_blocks(thing, look));
+    along(high, low, -1.0)
+}
+
+/// A side of a block: where it looks, and its corners against the clock as seen from outside.
+fn face(block: &Block, i: usize, sign: f32) -> (V3, [V3; 4]) {
+    let normal = block.axes[i].map(|c| c * sign);
+    let (a, b) = ((i + 1) % 3, (i + 2) % 3);
+    let middle = along(block.middle, normal, block.half[i]);
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(u, v)| {
+        let edge = along(middle, block.axes[a], u * sign * block.half[a]);
+        along(edge, block.axes[b], v * block.half[b])
+    });
+    (normal, corners)
+}
+
+/// The same thing as a `.glb` file.
+pub fn model(thing: Thing, look: Look) -> Vec<u8> {
+    let blocks = all_blocks(thing, look);
+    // In the file up is Y, and the front is towards +Z.
+    let turned = |p: V3| [p[0], p[2], -p[1]];
+    let mut parts: [Vec<u8>; 4] = Default::default();
+    let mut count = 0u32;
+    for block in &blocks {
+        let [r, g, b] = block.colour.map(|c| c.clamp(0.0, 1.0).powf(2.2));
+        for (i, sign) in [0, 1, 2].into_iter().flat_map(|i| [(i, -1.0), (i, 1.0)]) {
+            let (normal, corners) = face(block, i, sign);
+            for corner in corners {
+                let numbers = [&turned(corner)[..], &turned(normal), &[r, g, b, 1.0]];
+                for (part, numbers) in parts.iter_mut().zip(numbers) {
+                    part.extend(numbers.iter().flat_map(|n| n.to_le_bytes()));
+                }
+            }
+            for corner in [0, 1, 2, 0, 2, 3] {
+                parts[3].extend((count + corner).to_le_bytes());
+            }
+            count += 4;
+        }
+    }
+    let mut whole = 0;
+    let views = parts.each_ref().map(|part| {
+        let from = whole;
+        whole += part.len();
+        format!(
+            r#"{{"buffer":0,"byteOffset":{from},"byteLength":{}}}"#,
+            part.len()
+        )
+    });
+    let (low, high) = bounds(&blocks);
+    // The front looks to the other side of its axis: there the ends change places.
+    let (min, max) = ([low[0], low[2], -high[1]], [high[0], high[2], -low[1]]);
+    let mut json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"COLOR_0":2}},"indices":3,"material":0}}]}}],
+"materials":[{{"pbrMetallicRoughness":{{"metallicFactor":0,"roughnessFactor":0.7}}}}],
+"accessors":[{{"bufferView":0,"componentType":5126,"count":{count},"type":"VEC3","min":{min:?},"max":{max:?}}},
+{{"bufferView":1,"componentType":5126,"count":{count},"type":"VEC3"}},
+{{"bufferView":2,"componentType":5126,"count":{count},"type":"VEC4"}},
+{{"bufferView":3,"componentType":5125,"count":{},"type":"SCALAR"}}],
+"bufferViews":[{}],"buffers":[{{"byteLength":{whole}}}]}}"#,
+        parts[3].len() / 4,
+        views.join(",")
+    );
+    while !json.len().is_multiple_of(4) {
+        json.push(' ');
+    }
+    let number = |n: usize| (n as u32).to_le_bytes();
+    let mut file = b"glTF".to_vec();
+    for n in [2, 28 + json.len() + whole, json.len()] {
+        file.extend(number(n));
+    }
+    file.extend(b"JSON");
+    file.extend(json.bytes());
+    file.extend(number(whole));
+    file.extend(b"BIN\0");
+    file.extend(parts.concat());
+    file
 }
 
 /// `side` pixels square, on this colour.
 pub fn draw(thing: Thing, look: Look, yaw: f32, pitch: f32, side: u32, [r, g, b]: V3) -> RgbaImage {
     let camera = Camera::new(yaw, pitch);
     let mut blocks = match thing {
-        Thing::Crate => crate_blocks(look, &camera),
-        Thing::Stool => stool_blocks(look, &camera),
+        Thing::Crate => crate_blocks(look, Some(&camera)),
+        Thing::Stool => stool_blocks(look, camera.back),
     };
     blocks.sort_by(|a, b| a.order.total_cmp(&b.order));
 
@@ -306,16 +411,9 @@ pub fn draw(thing: Thing, look: Look, yaw: f32, pitch: f32, side: u32, [r, g, b]
         side,
         pixels: vec![[r, g, b, 1.0]; side * side],
     };
-    let middle = [
-        0.0,
-        0.0,
-        if thing == Thing::Crate {
-            look.height
-        } else {
-            look.height * 0.95
-        },
-    ];
-    let zoom = side as f32 * 0.255;
+    let (low, high) = bounds(&all_blocks(thing, look));
+    let middle = [0, 1, 2].map(|i| f32::midpoint(low[i], high[i]));
+    let zoom = side as f32 / viewer::Camera::framed(size(thing, look), &PITCHES);
     let place = |p: V3| {
         let p = along(p, middle, -1.0);
         [
@@ -327,18 +425,13 @@ pub fn draw(thing: Thing, look: Look, yaw: f32, pitch: f32, side: u32, [r, g, b]
     let light =
         [0, 1, 2].map(|i| camera.back[i] * 0.5 + camera.up[i] * 0.72 - camera.right[i] * 0.48);
     for block in &blocks {
-        for (i, axis) in block.axes.iter().enumerate() {
+        for i in 0..3 {
             for sign in [-1.0, 1.0] {
-                let normal = axis.map(|c| c * sign);
+                let (normal, corners) = face(block, i, sign);
                 if dot(normal, camera.back) <= 0.0 {
                     continue;
                 }
-                let (a, b) = ((i + 1) % 3, (i + 2) % 3);
-                let face = along(block.middle, normal, block.half[i]);
-                let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(u, v)| {
-                    let edge = along(face, block.axes[a], u * block.half[a]);
-                    place(along(edge, block.axes[b], v * block.half[b]))
-                });
+                let corners = corners.map(place);
                 let lit = 0.36 + 0.72 * dot(normal, light).max(0.0);
                 canvas.fill(&corners, block.colour.map(|c| (c * lit).min(1.0)), 1.0);
             }

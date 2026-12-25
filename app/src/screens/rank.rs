@@ -1,70 +1,66 @@
-//! The user's own ranking and notes. Each result goes by its letter; who made it shows only when nothing is blind any
-//! more, or when the user asks for the names of a benchmark that never was.
+//! The user's own ranking and notes: a grade from 1 to 10 for each result. Each goes by its letter; who made it shows
+//! only when nothing is blind any more, or when the user asks for the names of a benchmark that never was.
 
 mod keep;
 mod merge;
 mod order;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
-use bench::figures::{Counts, HumanRank, human_ranking};
-use bench::{Experiment, Judgement, Run, State as RunState, View, letter};
+use bench::figures::{Counts, human_ranking};
+use bench::{Experiment, Judgement, Run, State as RunState, letter};
 use slint::{ComponentHandle as _, ModelRc, SharedString, VecModel};
 
-use super::turn::{Camera, FRAMES, Held};
-use super::{shot, update, update_by};
+use super::turn::Held;
+use super::{update, update_by};
 use crate::App;
 use crate::app::Ask;
 use crate::pictures::Want;
 use crate::reviews;
 use crate::ui::{
-    Benchmark, Choice, Keep, MenuRow, Note, NoteText, OrderLetter, Rank, RankPicture, RankTile,
-    RankView, Screen, VersionNotes,
+    Benchmark, Keep, Note, NoteText, Rank, RankPicture, RankTile, RankView, ReferencePlace, Screen,
+    VersionNotes,
 };
+use crate::viewport;
 use crate::words;
 use keep::{Page, Said};
 use merge::{Field, Side};
-use order::Order;
 
-/// So much of the turn is loaded ahead: the memory for pictures holds more than that.
-const AHEAD: usize = 110 << 20;
-
-type Move = fn(&mut Order, &str);
-/// A picture on the screen: the kind of its place, the name of that place, and what is there.
-type Placed = (RankPicture, String, std::path::PathBuf);
+/// Of the width of a tile to its height, for the choice of how many stand side by side: a wide one shows no more of
+/// the model.
+const WIDE: f32 = 1.25;
 
 #[derive(Default)]
 pub struct State {
     tiles: Rc<VecModel<RankTile>>,
+    strip: Rc<VecModel<RankTile>>,
     large: Rc<VecModel<RankTile>>,
-    letters: Rc<VecModel<OrderLetter>>,
-    angles: Rc<VecModel<Choice>>,
     versions: Rc<VecModel<VersionNotes>>,
     /// Of each version, in the same order.
     builds: RefCell<Vec<Rc<VecModel<RankTile>>>>,
     now: RefCell<Now>,
     /// The run another screen asked for, until its letter is known.
     wanted: RefCell<Option<String>>,
+    /// The flat pictures that were asked for last.
+    asked: RefCell<Vec<Want>>,
+    /// The view whose viewports are on the screen.
+    arranged: Cell<Option<RankView>>,
     keep: keep::State,
 }
 
 #[derive(Default)]
 struct Now {
     view: RankView,
-    /// The two large ones, by their letters, and which of them was chosen last.
+    /// The two large ones, by their letters, and which of them is meant.
     shown: [usize; 2],
-    last: usize,
-    camera: Camera,
+    side: usize,
     /// By `RankPicture`.
-    sizes: [(u32, u32); 4],
+    sizes: [(u32, u32); 3],
     held: Held,
     /// The user asked for the names of one that is not blind.
     names: bool,
-    /// The orders before the changes made here.
-    undo: Vec<Order>,
-    /// What the rows of the open menu do, and to which run.
-    moves: (String, Vec<Move>),
     trouble: String,
 }
 
@@ -73,9 +69,8 @@ pub fn connect(app: &App) {
     let rank = window.global::<Rank>();
     let state = app.rank();
     rank.set_tiles(ModelRc::from(state.tiles.clone()));
+    rank.set_strip(ModelRc::from(state.strip.clone()));
     rank.set_large(ModelRc::from(state.large.clone()));
-    rank.set_letters(ModelRc::from(state.letters.clone()));
-    rank.set_angles(ModelRc::from(state.angles.clone()));
     rank.set_versions(ModelRc::from(state.versions.clone()));
     let this = app.clone();
     rank.on_sized(move |kind, width, height| {
@@ -87,50 +82,38 @@ pub fn connect(app: &App) {
         }
     });
     let this = app.clone();
-    rank.on_turned(move |frame| turn(&this, Camera::turned(frame)));
-    let this = app.clone();
-    rank.on_angle_picked(move |i| {
-        let at = this.data(|d| Camera::at_angle(&d.opened()?.case.views, i as usize));
-        if let Some(camera) = at {
-            turn(&this, camera);
-        }
-    });
-    let this = app.clone();
     rank.on_view_picked(move |view| show_view(&this, view));
     let this = app.clone();
     rank.on_opened(move |i| show_result(&this, i as usize));
     let this = app.clone();
-    rank.on_key(move |text| key(&this, &text));
+    rank.on_stepped(move |by| step(&this, by as isize));
     let this = app.clone();
-    rank.on_placed(move |i| {
-        change_order(&this, i as usize, |order, run| {
-            order::put(order, run, usize::MAX);
-        });
-    });
-    let this = app.clone();
-    rank.on_tied(move |i| change_order(&this, i as usize, order::share_above));
-    let this = app.clone();
-    rank.on_moves_asked(move |i| ask_for_moves(&this, i as usize));
-    let this = app.clone();
-    rank.on_move_picked(move |i| {
-        let (run, picked) = {
-            let now = this.rank().now.borrow();
-            (now.moves.0.clone(), now.moves.1.get(i as usize).copied())
-        };
-        if let Some(picked) = picked {
-            change_order_of(&this, &run, picked);
-        }
-    });
-    let this = app.clone();
-    rank.on_undone(move || {
-        let before = this.rank().now.borrow_mut().undo.pop();
-        if let Some(before) = before {
-            keep::change(&this, |page| page.mine.order = before);
+    rank.on_side_picked(move |side| {
+        let old = std::mem::replace(&mut this.rank().now.borrow_mut().side, side as usize);
+        if old != side as usize {
+            keep::rest(&this);
             draw(&this);
         }
     });
     let this = app.clone();
-    rank.on_order_settled(move |choice| settle(&this, &Field::Order, choice));
+    rank.on_graded(move |i, grade| {
+        grade_result(
+            &this,
+            i as usize,
+            u8::try_from(grade).ok().filter(|g| *g > 0),
+        );
+    });
+    let this = app.clone();
+    rank.on_grade_settled(move |i, choice| {
+        if let Some(run) = run_at(&this, i as usize) {
+            settle(&this, &Field::Grade(run), choice);
+        }
+    });
+    let this = app.clone();
+    rank.on_key(move |text, shift, control| key(&this, &text, shift, control));
+    rank.on_across(|count, width, height, least| {
+        across(count.max(0) as usize, (width, height), least) as i32
+    });
     let this = app.clone();
     rank.on_typed(move |note, i, text| {
         if let Some(field) = field(&this, note, i as usize) {
@@ -154,7 +137,7 @@ pub fn connect(app: &App) {
             let mut now = this.rank().now.borrow_mut();
             now.names = on;
             if !on && now.view == RankView::Versions {
-                now.view = RankView::All;
+                now.view = RankView::One;
             }
         }
         draw(&this);
@@ -167,7 +150,7 @@ pub fn connect(app: &App) {
     rank.on_skipped(move || {
         let ask = Ask {
             title: "Show the names without ranking?",
-            text: "You see who made each result. You can still rank them afterwards, but that ranking is not blind.",
+            text: "You see who made each result. You can still grade them afterwards, but that ranking is not blind.",
             main: "Show the names",
             cancel: "Stay blind",
             ..Ask::default()
@@ -182,36 +165,41 @@ pub fn is_ready(experiment: &Experiment) -> bool {
     counts.is_finished() && counts.done > 0
 }
 
-/// Another benchmark is open now: all its results, from the first angle of the case.
+/// Another benchmark is open now.
 pub fn opened(app: &App) {
     keep::leave(app);
-    let camera = app.data(|d| d.opened().map(|e| Camera::first(&e.case.views)));
-    let mut now = app.rank().now.borrow_mut();
-    *now = Now {
-        camera: camera.unwrap_or_default(),
-        shown: [0, 1],
-        sizes: now.sizes,
-        ..Now::default()
-    };
-    drop(now);
+    let state = app.rank();
+    {
+        let mut now = state.now.borrow_mut();
+        *now = Now {
+            shown: [0, 1],
+            sizes: now.sizes,
+            ..Now::default()
+        };
+    }
+    state.asked.take();
+    state.arranged.take();
     let window = app.window();
     let rank = window.global::<Rank>();
     rank.set_at(0.0);
     rank.set_versions_at(0.0);
     rank.set_loaded(false);
+    rank.set_reference_place(ReferencePlace::Corner);
     // Names of the one before must not stay behind a blind one.
     rank.set_named(false);
     rank.set_overall(NoteText::default());
-    let state = app.rank();
     state.tiles.set_vec(Vec::new());
+    state.strip.set_vec(Vec::new());
     state.large.set_vec(Vec::new());
-    state.letters.set_vec(Vec::new());
     state.versions.set_vec(Vec::new());
 }
 
 /// Another screen shows. What was written is saved.
 pub fn left(app: &App) {
     keep::leave(app);
+    app.rank().asked.take();
+    app.rank().arranged.take();
+    viewport::left(app);
 }
 
 /// Before the process ends.
@@ -224,7 +212,7 @@ pub fn has_lost(app: &App) -> bool {
     app.rank().keep.has_lost()
 }
 
-/// Somebody deleted the open benchmark. True: it had texts that are not saved, and they are kept.
+/// Somebody deleted the open benchmark. True: it had grades or texts that are not saved, and they are kept.
 pub fn gone(app: &App) -> bool {
     keep::gone(app)
 }
@@ -234,18 +222,10 @@ pub fn forget(app: &App, id: &str) {
     app.rank().keep.forget(id);
 }
 
-/// One step back: from the large results to all of them. False: the screen itself is left.
-pub fn back(app: &App) -> bool {
-    let is_deep = app.rank().now.borrow().view != RankView::All;
-    if is_deep {
-        show_view(app, RankView::All);
-    }
-    is_deep
-}
-
 /// This result, large, with its notes.
 pub fn open_run(app: &App, run: String) {
     app.rank().wanted.replace(Some(run));
+    app.window().global::<Rank>().set_notes(1);
     app.go(Screen::Rank);
 }
 
@@ -291,71 +271,119 @@ fn show_view(app: &App, view: RankView) {
     draw(app);
 }
 
-/// Large: alone, or in place of the one of the two that was chosen before the other.
+/// Large: alone, or on the side that is meant.
 fn show_result(app: &App, index: usize) {
     keep::rest(app);
     {
         let mut now = app.rank().now.borrow_mut();
-        let last = now.last;
+        let side = now.side;
         if now.view != RankView::Two {
             now.view = RankView::One;
-            if now.shown[1 - last] == index {
-                now.shown[1 - last] = now.shown[last];
+        }
+        if now.shown[1 - side] == index {
+            if now.view == RankView::Two {
+                // It is there already.
+                now.side = 1 - side;
+            } else {
+                now.shown[1 - side] = now.shown[side];
+                now.shown[side] = index;
             }
-            now.shown[last] = index;
-        } else if let Some(at) = now.shown.iter().position(|s| *s == index) {
-            now.last = at;
         } else {
-            now.shown[1 - last] = index;
-            now.last = 1 - last;
+            now.shown[side] = index;
         }
     }
     draw(app);
 }
 
-/// The next letter in place of the one chosen last.
+/// The next letter in place of the one that is meant.
 fn step(app: &App, by: isize) {
     let count = read(app, |_, page| page.mine.labels.len()).unwrap_or(0) as isize;
     if count == 0 {
         return;
     }
-    keep::rest(app);
-    {
-        let mut now = app.rank().now.borrow_mut();
-        let last = now.last;
-        let mut next = (now.shown[last] as isize + by).rem_euclid(count);
-        let beside = now.shown[1 - last] as isize;
-        if now.view == RankView::Two && next == beside {
+    let next = {
+        let now = app.rank().now.borrow();
+        let mut next = (now.shown[now.side] as isize + by).rem_euclid(count);
+        if now.view == RankView::Two && next == now.shown[1 - now.side] as isize {
             next = (next + by).rem_euclid(count);
-        } else if next == beside {
-            now.shown[1 - last] = now.shown[last];
         }
-        now.shown[last] = next as usize;
-    }
-    draw(app);
+        next as usize
+    };
+    show_result(app, next);
 }
 
-fn key(app: &App, text: &str) -> bool {
+/// `None` takes the grade back. The first grade of a result leads on to the next one without.
+fn grade_result(app: &App, index: usize, grade: Option<u8>) {
+    let Some(Some((run, old))) = read(app, |_, page| {
+        let run = page.mine.labels.get(index)?.clone();
+        let old = page.mine.grade(&run);
+        page.stored.ranked.is_none().then_some((run, old))
+    }) else {
+        return;
+    };
+    if grade == old {
+        return;
+    }
+    let field = Field::Grade(run.clone());
+    keep::change(app, |page| {
+        page.settle(&field, Keep::Mine);
+        merge::set_grade(&mut page.mine, &run, grade);
+    });
+    let is_one = app.rank().now.borrow().view == RankView::One;
+    let next = read(app, |_, page| ungraded_after(&page.grades(), index)).flatten();
+    match next {
+        Some(next) if is_one && old.is_none() => show_result(app, next),
+        _ => draw(app),
+    }
+}
+
+/// The next result without a grade, on from this one and then from the first.
+fn ungraded_after(grades: &[Option<u8>], index: usize) -> Option<usize> {
+    let count = grades.len();
+    (1..count)
+        .map(|by| (index + by) % count)
+        .find(|i| grades[*i].is_none())
+}
+
+fn key(app: &App, text: &str, shift: bool, control: bool) -> bool {
     use slint::platform::Key;
     let is = |key: Key| text == SharedString::from(key).as_str();
-    let is_large = matches!(app.rank().now.borrow().view, RankView::One | RankView::Two);
+    let view = app.rank().now.borrow().view;
+    if view == RankView::Versions {
+        return false;
+    }
+    if viewport::key(app, text, shift, control) {
+        return true;
+    }
+    if control {
+        return false;
+    }
+    let is_large = view != RankView::Overview;
+    let meant = {
+        let now = app.rank().now.borrow();
+        now.shown[now.side]
+    };
     if is_large && (is(Key::LeftArrow) || is(Key::RightArrow)) {
         step(app, if is(Key::LeftArrow) { -1 } else { 1 });
+        return true;
+    }
+    if is_large && (is(Key::Backspace) || is(Key::Delete)) {
+        grade_result(app, meant, None);
         return true;
     }
     let mut letters = text.chars();
     let (Some(first), None) = (letters.next(), letters.next()) else {
         return false;
     };
-    if let Some(number) = first.to_digit(10).filter(|n| *n > 0) {
-        let now = app.rank().now.borrow();
-        let shown = (now.view == RankView::One).then(|| now.shown[now.last]);
-        drop(now);
-        if let Some(run) = shown.and_then(|i| run_at(app, i)) {
-            change(app, |order| order::put(order, &run, number as usize));
-            return true;
+    if let Some(number) = first.to_digit(10) {
+        if is_large {
+            grade_result(
+                app,
+                meant,
+                Some(if number == 0 { 10 } else { number as u8 }),
+            );
         }
-        return false;
+        return is_large;
     }
     let count = read(app, |_, page| page.mine.labels.len()).unwrap_or(0);
     let asked = first.to_uppercase().to_string();
@@ -368,100 +396,35 @@ fn key(app: &App, text: &str) -> bool {
     }
 }
 
-fn change_order(app: &App, index: usize, change: impl FnOnce(&mut Order, &str)) {
-    if let Some(run) = run_at(app, index) {
-        change_order_of(app, &run, change);
-    }
-}
-
-fn change_order_of(app: &App, run: &str, how: impl FnOnce(&mut Order, &str)) {
-    change(app, |order| how(order, run));
-}
-
-fn change(app: &App, change: impl FnOnce(&mut Order)) {
-    let Some((mut order, true)) = read(app, |_, page| {
-        (page.mine.order.clone(), page.stored.ranked.is_none())
-    }) else {
-        return;
-    };
-    let before = order.clone();
-    change(&mut order);
-    if order != before {
-        app.rank().now.borrow_mut().undo.push(before);
-        keep::change(app, |page| page.mine.order = order);
-        draw(app);
-    }
-}
-
-/// Only what would change something is offered.
-fn ask_for_moves(app: &App, index: usize) {
-    let Some(run) = run_at(app, index) else {
-        return;
-    };
-    let moves = read(app, |_, page| {
-        let order = &page.mine.order;
-        let above = order::above(order, &run).map(|at| letters_of(page, &order[at]));
-        let all: [(String, bool, Move); 5] = [
-            ("Make it the favourite".into(), false, |order, run| {
-                order::put(order, run, 1);
-            }),
-            ("One place up".into(), false, order::up),
-            ("One place down".into(), false, order::down),
-            (
-                format!("Same place as {}", above.unwrap_or_default()),
-                false,
-                order::share_above,
-            ),
-            ("Take it out of the order".into(), true, order::take_out),
-        ];
-        let does = |change: Move| {
-            let mut after = order.clone();
-            change(&mut after, &run);
-            after != *order
-        };
-        let row = |(text, gap, change): (String, bool, Move)| {
-            let row = MenuRow {
-                text: text.into(),
-                gap,
-                ..MenuRow::default()
-            };
-            (row, change)
-        };
-        let moves = all.into_iter().filter(|(_, _, change)| does(*change));
-        moves.map(row).unzip::<_, _, Vec<_>, Vec<_>>()
-    });
-    if let Some((rows, moves)) = moves {
-        app.window()
-            .global::<Rank>()
-            .set_moves(ModelRc::from(rows.as_slice()));
-        app.rank().now.borrow_mut().moves = (run, moves);
-    }
-}
-
 fn settle(app: &App, field: &Field, choice: Keep) {
     keep::change(app, |page| page.settle(field, choice));
-    if *field == Field::Order {
-        app.rank().now.borrow_mut().undo.clear();
-    }
     draw(app);
 }
 
-/// The first note that waits for a choice.
+/// The first grade or note that waits for a choice.
 fn show_dispute(app: &App) {
     let first = read(app, |_, page| {
-        let mut disputed = page.disputed.iter();
-        let field = disputed.find(|f| **f != Field::Order)?;
-        Some(match field {
-            Field::Run(run, _) => page.mine.labels.iter().position(|l| l == run),
+        let field = page.disputed.first()?;
+        let at = match field {
+            Field::Grade(run) | Field::Run(run, _) => {
+                page.mine.labels.iter().position(|l| l == run)
+            }
             _ => None,
-        })
+        };
+        Some((at, matches!(field, Field::Run(..))))
     });
     match first.flatten() {
-        Some(Some(index)) => {
-            app.rank().now.borrow_mut().view = RankView::One;
+        Some((Some(index), is_note)) => {
+            if is_note {
+                app.window().global::<Rank>().set_notes(1);
+                app.rank().now.borrow_mut().view = RankView::One;
+            }
+            if app.rank().now.borrow().view != RankView::Two {
+                app.rank().now.borrow_mut().view = RankView::One;
+            }
             show_result(app, index);
         }
-        Some(None) => {
+        Some((None, _)) => {
             app.rank().now.borrow_mut().names = true;
             show_view(app, RankView::Versions);
         }
@@ -470,43 +433,37 @@ fn show_dispute(app: &App) {
 }
 
 fn ask_to_submit(app: &App) {
-    // Not while there are two orders: the stored one would be submitted.
-    let Some((seen, left)) = read(app, |_, page| {
-        let order = &page.mine.order;
-        let left = page.mine.labels.len() - order.iter().map(Vec::len).sum::<usize>();
-        (!page.disputed.contains(&Field::Order)).then(|| (order.clone(), left))
-    })
-    .flatten() else {
+    // Not while a result has two grades: the stored one would be fixed.
+    let seen = read(app, |_, page| {
+        missing(page).is_empty().then(|| page.grades())
+    });
+    let Some(seen) = seen.flatten() else {
         return;
     };
-    let text = words::submit(left);
     let ask = Ask {
-        title: "Submit the ranking?",
-        text: &text,
-        main: "Submit the ranking",
+        title: "Finish the ranking?",
+        text: words::FINISH,
+        main: "Finish",
         cancel: "Not yet",
         ..Ask::default()
     };
     app.ask(&ask, |app, _| {
-        keep::submit(app, seen, |app| {
-            {
-                let mut now = app.rank().now.borrow_mut();
-                now.undo.clear();
-                // Each letter gets its name.
-                now.view = RankView::All;
-            }
-            draw(app);
-        });
+        keep::submit(app, seen, |app| show_view(app, RankView::Versions));
     });
 }
 
-fn turn(app: &App, camera: Camera) {
-    if std::mem::replace(&mut app.rank().now.borrow_mut().camera, camera) == camera {
-        return;
+/// Why it cannot be finished; "" when it can.
+fn missing(page: &Page) -> String {
+    let disputed = |f: &&Field| matches!(f, Field::Grade(_));
+    let disputed = page.disputed.iter().filter(disputed).count();
+    let left = page.grades().iter().filter(|g| g.is_none()).count();
+    if left > 0 {
+        words::ungraded(left)
+    } else if disputed > 0 {
+        "Choose between two grades first".into()
+    } else {
+        String::new()
     }
-    draw_camera(app);
-    load(app);
-    draw_tiles(app);
 }
 
 // ---- What shows ----
@@ -522,6 +479,7 @@ pub fn redraw(app: &App) {
     if let Some(id) = id.filter(|id| ready && !app.rank().keep.has(id)) {
         app.rank().now.borrow_mut().trouble.clear();
         keep::open(app, id, |app| {
+            begin(app);
             find_wanted(app);
             draw(app);
         });
@@ -529,6 +487,25 @@ pub fn redraw(app: &App) {
         find_wanted(app);
     }
     draw(app);
+}
+
+/// It opens where the user goes on: at the first result without a grade, or with what the finished ranking came to.
+fn begin(app: &App) {
+    let first = read(app, |_, page| {
+        let first = page.grades().iter().position(Option::is_none);
+        (first, page.stored.ranked.is_some())
+    });
+    let Some((first, is_ranked)) = first else {
+        return;
+    };
+    let mut now = app.rank().now.borrow_mut();
+    now.side = 0;
+    now.view = if is_ranked {
+        RankView::Versions
+    } else {
+        now.shown = [first.unwrap_or(0), usize::MAX];
+        RankView::One
+    };
 }
 
 /// The run another screen asked for, now that its letter is known.
@@ -550,59 +527,36 @@ fn find_wanted(app: &App) {
 pub fn draw(app: &App) {
     let window = app.window();
     let rank = window.global::<Rank>();
-    let is_read = read(app, |experiment, page| {
+    let shown = read(app, |experiment, page| {
         let named = is_named(app, experiment, page);
         let editable = page.stored.ranked.is_none();
-        let order = &page.mine.order;
         let mut now = app.rank().now.borrow_mut();
         if !named && now.view == RankView::Versions {
-            now.view = RankView::All;
+            now.view = RankView::One;
         }
         let count = page.mine.labels.len();
-        if now.shown[0] == now.shown[1] || now.shown.iter().any(|s| *s >= count) {
-            let kept = now.shown[now.last].min(count.saturating_sub(1));
-            let last = now.last;
-            now.shown[last] = kept;
-            now.shown[1 - last] = if count > 1 { (kept + 1) % count } else { kept };
+        let side = now.side;
+        now.shown[side] = now.shown[side].min(count.saturating_sub(1));
+        if now.shown[1 - side] >= count || now.shown[0] == now.shown[1] {
+            now.shown[1 - side] = (now.shown[side] + 1) % count.max(1);
         }
-        rank.set_view(now.view);
         rank.set_named(named);
         let decided = !editable || page.stored.skipped.is_some();
         rank.set_open(!experiment.human_first && !decided);
         rank.set_editable(editable);
-        rank.set_has_order(!order.is_empty());
-        rank.set_can_undo(editable && !now.undo.is_empty());
-        let next = order::number(order, order.len());
-        rank.set_next(if next == 1 {
-            "Favourite".into()
-        } else {
-            format!("Place {}", words::place(next)).into()
-        });
-        let tie = order.last().map(|last| match last.as_slice() {
-            [only] => format!("Tie with {}", letter_of(page, only)),
-            _ => format!(
-                "Tie at {}",
-                words::place(order::number(order, order.len() - 1))
-            ),
-        });
-        rank.set_tie(tie.unwrap_or_default().into());
-        let theirs = page.disputed.contains(&Field::Order);
-        rank.set_their_order(
-            if theirs {
-                order_in_words(page)
-            } else {
-                String::new()
-            }
-            .into(),
-        );
-        let angles = experiment.case.views.iter().map(|v| Choice {
-            text: words::angle(v).into(),
-            ..Choice::default()
-        });
-        update(&app.rank().angles, angles.collect());
-        update(&app.rank().letters, letters(page, &now));
-    })
-    .is_some();
+        rank.set_missing(missing(page).into());
+        rank.set_side(side as i32);
+        (now.view, models(experiment, page, &now))
+    });
+    let is_read = shown.is_some();
+    // A screen that is not there has no viewports: this is also called when its benchmark changes.
+    if let Some((view, (runs, ahead))) = shown.filter(|_| app.screen() == Screen::Rank) {
+        if app.rank().arranged.replace(Some(view)) != Some(view) {
+            viewport::rearranged(app);
+        }
+        rank.set_view(view);
+        viewport::show(app, runs, ahead);
+    }
     rank.set_loaded(is_read);
     let trouble = app.rank().now.borrow().trouble.clone();
     let (title, text) = app.data(|d| match d.opened() {
@@ -613,123 +567,78 @@ pub fn draw(app: &App) {
     rank.set_trouble(title.into());
     rank.set_trouble_text(text.into());
     draw_status(app);
-    draw_camera(app);
     load(app);
     draw_tiles(app);
 }
 
-fn draw_camera(app: &App) {
-    let window = app.window();
-    let rank = window.global::<Rank>();
-    let camera = app.rank().now.borrow().camera;
-    rank.set_frame(camera.frame);
-    rank.set_angle(camera.view.map_or(-1, |v| v as i32));
-    let degrees = app.data(|d| d.opened().map(|e| camera.degrees(&e.case.views)));
-    rank.set_degrees(degrees.unwrap_or_default().into());
+/// The runs in the viewports of this view, and those that may come next.
+fn models(experiment: &Experiment, page: &Page, now: &Now) -> (Vec<Run>, Vec<Run>) {
+    let runs = by_letter(experiment, page);
+    let of = |all: Vec<usize>| -> Vec<Run> {
+        let run = |i: usize| runs.get(i).copied().flatten().cloned();
+        all.into_iter().filter_map(run).collect()
+    };
+    match now.view {
+        RankView::Versions => Default::default(),
+        RankView::Overview => (of((0..runs.len()).collect()), Vec::new()),
+        _ => {
+            let shown = large(now);
+            let (at, count) = (now.shown[now.side], runs.len().max(1));
+            let mut ahead = Vec::new();
+            let next = ungraded_after(&page.grades(), at);
+            for next in next.into_iter().chain([at + 1, at + count - 1]) {
+                let next = next % count;
+                if !shown.contains(&next) && !ahead.contains(&next) {
+                    ahead.push(next);
+                }
+            }
+            (of(shown), of(ahead))
+        }
+    }
 }
 
-/// The line under the title: what this ranking is worth, and whether all is saved.
+/// The line at the top: how far it is, and whether all is saved.
 fn draw_status(app: &App) {
     let window = app.window();
     let rank = window.global::<Rank>();
     let said = app.rank().keep.said();
     let line = read(app, |experiment, page| {
-        let disputed = page.disputed.iter().filter(|f| **f != Field::Order).count();
-        if disputed > 0 {
+        if let Some(first) = page.disputed.first() {
             let now = app.rank().now.borrow();
-            let on_screen = |f: &Field| match f {
-                Field::Run(run, _) => {
+            let on_screen = match first {
+                Field::Grade(run) | Field::Run(run, _) => {
                     let index = page.mine.labels.iter().position(|l| l == run);
+                    let is_note = matches!(first, Field::Run(..));
                     index.is_some_and(|i| large(&now).contains(&i))
+                        && (!is_note || (now.view == RankView::One && rank.get_notes() == 1))
                 }
                 _ => now.view == RankView::Versions,
             };
-            let first = page.disputed.iter().find(|f| **f != Field::Order);
-            let action = if first.is_some_and(on_screen) {
-                ""
-            } else {
-                "Look at it"
-            };
-            return (words::disputed(disputed), true, action);
+            let action = if on_screen { "" } else { "Look at it" };
+            return (words::disputed(page.disputed.len()), true, action);
         }
-        let is_blind = if page.stored.ranked.is_some() {
-            page.stored.blind
+        let grades = page.grades();
+        let mut line = if page.stored.ranked.is_some() {
+            words::own_kind(page.stored.blind).into()
         } else {
-            experiment.human_first && page.stored.skipped.is_none()
+            words::graded(grades.iter().flatten().count(), grades.len())
         };
-        let kind = words::own_kind(is_blind, page.stored.ranked.is_some());
+        // Said once it is decided; before that the user only looks.
+        if page.stored.ranked.is_none() && page.stored.skipped.is_some() {
+            line += ", not blind";
+        } else if page.stored.ranked.is_none() && !experiment.human_first {
+            line += ", counts as not blind";
+        }
         match said {
-            Said::Nothing => (kind.into(), false, ""),
-            Said::Saved => (format!("{kind}. Saved"), false, ""),
-            Said::Failed => (format!("Not saved yet. {kind}"), true, ""),
+            Said::Nothing => (line, false, ""),
+            Said::Saved => (format!("{line}. Saved"), false, ""),
+            Said::Failed => (format!("Not saved yet. {line}"), true, ""),
         }
     });
     let (sub, alert, action) = line.unwrap_or_default();
     rank.set_sub(sub.into());
     rank.set_alert(alert);
     rank.set_action(action.into());
-}
-
-fn letter_of(page: &Page, run: &str) -> String {
-    let at = page.mine.labels.iter().position(|l| l == run);
-    at.map(letter).unwrap_or_default()
-}
-
-fn letters_of(page: &Page, runs: &[String]) -> String {
-    let mut letters: Vec<_> = runs.iter().map(|run| letter_of(page, run)).collect();
-    letters.sort();
-    words::list(letters.iter().map(String::as_str))
-}
-
-/// Of the other window: "1st B, 2nd A and C".
-fn order_in_words(page: &Page) -> String {
-    let order = &page.stored.order;
-    let place = |(at, tie): (usize, &Vec<String>)| {
-        let place = words::place(order::number(order, at));
-        format!("{place} {}", letters_of(page, tie))
-    };
-    let places: Vec<_> = order.iter().enumerate().map(place).collect();
-    if places.is_empty() {
-        "no order".into()
-    } else {
-        places.join(", ")
-    }
-}
-
-fn letters(page: &Page, now: &Now) -> Vec<OrderLetter> {
-    let shown = match now.view {
-        RankView::One => &now.shown[now.last..=now.last],
-        RankView::Two => &now.shown[..],
-        _ => &[],
-    };
-    let order = &page.mine.order;
-    let index = |run: &String| page.mine.labels.iter().position(|l| l == run);
-    let one = |index: usize| OrderLetter {
-        index: index as i32,
-        letter: letter(index).into(),
-        shown: shown.contains(&index),
-        ..OrderLetter::default()
-    };
-    let mut all = Vec::new();
-    for (at, tie) in order.iter().enumerate() {
-        let mut tie: Vec<_> = tie.iter().filter_map(index).collect();
-        tie.sort_unstable();
-        all.extend(tie.into_iter().enumerate().map(|(i, index)| OrderLetter {
-            starts: i == 0,
-            number: order::number(order, at).to_string().into(),
-            placed: true,
-            ..one(index)
-        }));
-    }
-    let placed = all.len();
-    let left = (0..page.mine.labels.len())
-        .filter(|i| order::at(order, &page.mine.labels[*i]).is_none())
-        .map(one);
-    all.extend(left);
-    if let Some(first) = all.get_mut(placed) {
-        first.starts = true;
-    }
-    all
 }
 
 fn note(page: &Page, field: &Field) -> NoteText {
@@ -752,110 +661,97 @@ fn by_letter<'a>(experiment: &'a Experiment, page: &Page) -> Vec<Option<&'a Run>
     page.mine.labels.iter().map(run).collect()
 }
 
-/// All that has a picture on the screen now, the letters it needs first.
-fn placed(experiment: &Experiment, page: &Page, now: &Now) -> Vec<Placed> {
-    let runs = by_letter(experiment, page);
-    let views = &experiment.case.views;
-    let mut all = Vec::new();
-    let result = |kind: RankPicture, index: usize| {
-        let run = runs.get(index).copied().flatten()?;
-        let place = format!("{kind:?} {index}");
-        Some((kind, place, now.camera.picture(views, run)))
-    };
-    let kind = match now.view {
-        RankView::All => RankPicture::Reference,
-        _ => RankPicture::Large,
-    };
-    let reference = now.camera.reference(experiment);
-    if now.view != RankView::Versions
-        && let Some(reference) = reference
-    {
-        all.push((kind, format!("{kind:?}"), reference.path));
-    }
-    let every = 0..runs.len();
-    match now.view {
-        RankView::All => all.extend(every.filter_map(|i| result(RankPicture::Tile, i))),
-        RankView::Versions => all.extend(every.filter_map(|i| result(RankPicture::Build, i))),
-        _ => all.extend(
-            large(now)
-                .into_iter()
-                .filter_map(|i| result(RankPicture::Large, i)),
-        ),
-    }
-    all
-}
-
 /// The letters that are shown large.
 fn large(now: &Now) -> Vec<usize> {
     match now.view {
-        RankView::One => vec![now.shown[now.last]],
+        RankView::One => vec![now.shown[now.side]],
         RankView::Two if now.shown[0] == now.shown[1] => vec![now.shown[0]],
         RankView::Two => now.shown.to_vec(),
         _ => Vec::new(),
     }
 }
 
-fn want_of(now: &Now, kind: RankPicture, path: std::path::PathBuf) -> Want {
-    let (width, height) = now.sizes[kind as usize];
-    Want {
-        path,
-        width,
-        height,
-        padded: false,
-    }
+/// All letters by their grades, the best first, or by their places; then those without, from here on.
+fn by_grade(page: &Page) -> (Vec<usize>, usize) {
+    let standing = |i: &usize| {
+        let run = &page.mine.labels[*i];
+        if page.has_places() {
+            order::at(&page.mine.order, run)
+        } else {
+            page.mine.grade(run).map(|grade| 10 - grade as usize)
+        }
+    };
+    let every = 0..page.mine.labels.len();
+    let (mut all, left): (Vec<_>, Vec<_>) = every.partition(|i| standing(i).is_some());
+    all.sort_by_key(standing);
+    let graded = all.len();
+    all.extend(left);
+    (all, graded)
 }
 
-/// Asks for what is shown now, then for what the next step or turn shows, as far as there is memory for it.
-fn load(app: &App) {
+/// The name of the place that keeps this picture until the next one is there.
+fn place(kind: RankPicture, index: usize) -> String {
+    format!("{kind:?} {index}")
+}
+
+/// The small flat pictures on the screen now: where each stands, and what is there.
+fn placed(app: &App, experiment: &Experiment, page: &Page, now: &Now) -> Vec<(String, Want)> {
+    let want = |kind: RankPicture, path: PathBuf| {
+        let (width, height) = now.sizes[kind as usize];
+        Want {
+            path,
+            width,
+            height,
+            padded: false,
+        }
+    };
+    let mut all = Vec::new();
+    if matches!(now.view, RankView::One | RankView::Two)
+        && let Some(reference) = viewport::angle(app).reference(experiment)
+    {
+        let kind = RankPicture::Reference;
+        all.push((place(kind, 0), want(kind, reference.path)));
+    }
+    let kind = match now.view {
+        RankView::Overview => return all,
+        RankView::Versions => RankPicture::Build,
+        _ => RankPicture::Tile,
+    };
+    let views = &experiment.case.views;
+    // They do not turn with the models: that would be a lot to look at.
+    let camera = viewport::first_angle(app);
+    let runs = by_letter(experiment, page).into_iter().enumerate();
+    all.extend(runs.filter_map(|(i, run)| {
+        let path = camera.picture(views, run?);
+        Some((place(kind, i), want(kind, path)))
+    }));
+    all
+}
+
+/// Asks for the flat pictures. True: they are others than those asked for last.
+fn load(app: &App) -> bool {
     let wants = read(app, |experiment, page| {
         let now = app.rank().now.borrow();
-        let views: &[View] = &experiment.case.views;
-        let shown = placed(experiment, page, &now);
-        let runs = by_letter(experiment, page);
-        let mut wants: Vec<_> = shown
-            .into_iter()
-            .map(|(kind, _, path)| want_of(&now, kind, path))
-            .collect();
-        let (kind, turning): (_, Vec<&Run>) = match now.view {
-            RankView::All => (RankPicture::Tile, runs.iter().flatten().copied().collect()),
-            RankView::Versions => (RankPicture::Build, runs.iter().flatten().copied().collect()),
-            _ => {
-                let shown = large(&now);
-                (
-                    RankPicture::Large,
-                    shown.iter().filter_map(|i| runs[*i]).collect(),
-                )
-            }
-        };
-        if kind == RankPicture::Large && !runs.is_empty() {
-            let at = now.shown[now.last];
-            for beside in [at + 1, at + runs.len() - 1] {
-                if let Some(run) = runs[beside % runs.len()] {
-                    wants.push(want_of(&now, kind, now.camera.picture(views, run)));
-                }
-            }
-        }
-        let (width, height) = now.sizes[kind as usize];
-        let round = width as usize * height as usize * 4 * turning.len().max(1) * 2;
-        let steps = (AHEAD / round.max(1)).min(FRAMES as usize / 2) as i32;
-        let ahead = now.camera.around(&turning, steps).into_iter();
-        let angles = views
-            .iter()
-            .flat_map(|v| turning.iter().map(|run| shot(run, &v.name)));
-        let more: Vec<_> = angles
-            .take(if steps > 2 { usize::MAX } else { 0 })
-            .chain(ahead)
-            .map(|path| want_of(&now, kind, path))
-            .collect();
-        wants.extend(more);
+        let small = placed(app, experiment, page, &now);
+        let mut wants = viewport::wants(app);
+        wants.extend(small.into_iter().map(|(_, want)| want));
         let mut known = std::collections::HashSet::new();
         wants.retain(|w| w.width > 0 && known.insert(w.clone()));
         wants
     });
-    app.want(wants.unwrap_or_default());
+    let wants = wants.unwrap_or_default();
+    app.want(wants.clone());
+    app.rank().asked.replace(wants.clone()) != wants
 }
 
-/// The pictures and texts of the view.
+/// The models turned: the reference and the flat pictures go with them.
+pub fn camera_moved(app: &App) {
+    if load(app) {
+        draw_tiles(app);
+    }
+}
+
+/// The small pictures and the texts of the view.
 pub fn draw_tiles(app: &App) {
     let window = app.window();
     let rank = window.global::<Rank>();
@@ -865,22 +761,29 @@ pub fn draw_tiles(app: &App) {
         let mut now = state.now.borrow_mut();
         let now = &mut *now;
         let mut pictures = std::collections::HashMap::new();
-        for (kind, place, path) in placed(experiment, page, now) {
-            let want = want_of(now, kind, path);
+        for (place, want) in placed(app, experiment, page, now) {
             pictures.insert(place.clone(), now.held.show(app, &place, &want));
         }
         now.held.keep(|place| pictures.contains_key(place));
 
-        let order = &page.mine.order;
         let runs = by_letter(experiment, page);
+        let is_large = large(now);
         let tile = |kind: RankPicture, index: usize| {
             let run = runs[index];
             let id = &page.mine.labels[index];
             let version = run.and_then(|r| experiment.versions.iter().find(|v| v.id == r.version));
             let version = version.filter(|_| named);
-            let place = order::at(order, id).map(|at| words::place(order::number(order, at)));
-            let shown = pictures.get(&format!("{kind:?} {index}"));
-            let shown = shown.cloned().unwrap_or_default();
+            let shown = pictures.get(&place(kind, index)).cloned();
+            let shown = shown.unwrap_or_default();
+            let grade = page.mine.grade(id);
+            let (mark, said) = standing(page, id);
+            let theirs = page.stored.grade(id);
+            let disputed = page.disputed.contains(&Field::Grade(id.clone()));
+            let [dispute, keep, take] = if disputed {
+                words::two_grades(grade, theirs)
+            } else {
+                Default::default()
+            };
             let better = note(page, &Field::Run(id.clone(), Side::Better));
             let worse = note(page, &Field::Run(id.clone(), Side::Worse));
             RankTile {
@@ -892,31 +795,45 @@ pub fn draw_tiles(app: &App) {
                     _ => String::new(),
                 }
                 .into(),
-                place: place.unwrap_or_default().into(),
+                grade: grade.unwrap_or(0).into(),
+                mark: mark.into(),
+                said: said.into(),
+                dispute: dispute.into(),
+                keep: keep.into(),
+                take: take.into(),
                 noted: !better.text.is_empty() || !worse.text.is_empty(),
                 better,
                 worse,
+                shown: is_large.contains(&index),
+                starts: false,
                 picture: shown.image,
                 ground: shown.ground,
             }
         };
-        let tiles = (0..runs.len())
-            .map(|i| tile(RankPicture::Tile, i))
-            .collect();
+        // The pictures of the overview are its viewports.
+        let is_there = |i: &usize| runs[*i].is_some();
+        let tiles = if now.view == RankView::Overview {
+            let every = (0..runs.len()).filter(is_there);
+            every.map(|i| tile(RankPicture::Tile, i)).collect()
+        } else {
+            Vec::new()
+        };
         update(&state.tiles, tiles);
-        let shown = large(now).into_iter().filter(|i| *i < runs.len());
-        let shown = shown.map(|i| tile(RankPicture::Large, i)).collect();
+        let (all, graded) = by_grade(page);
+        let strip = all.into_iter().enumerate().map(|(at, i)| RankTile {
+            starts: at == graded,
+            ..tile(RankPicture::Tile, i)
+        });
+        update(&state.strip, strip.collect());
+        let shown = is_large.iter().copied().filter(|i| *i < runs.len());
+        let shown = shown.map(|i| tile(RankPicture::Tile, i)).collect();
         // By the letter: the fields of one result never become those of another.
         update_by(&state.large, shown, |t: &RankTile| t.index);
 
-        let reference = now.camera.reference(experiment);
+        let reference = viewport::angle(app).reference(experiment);
         rank.set_has_reference(reference.is_some());
         rank.set_reference_line(reference.map(|r| r.line).unwrap_or_default().into());
-        let kind = match now.view {
-            RankView::All => RankPicture::Reference,
-            _ => RankPicture::Large,
-        };
-        let shown = pictures.get(&format!("{kind:?}")).cloned();
+        let shown = pictures.get(&place(RankPicture::Reference, 0)).cloned();
         let shown = shown.unwrap_or_default();
         rank.set_reference(shown.image);
         rank.set_reference_ground(shown.ground);
@@ -931,6 +848,23 @@ pub fn draw_tiles(app: &App) {
     });
 }
 
+/// What this result has, short and for assistive technology.
+fn standing(page: &Page, run: &str) -> (String, String) {
+    if page.has_places() {
+        let order = &page.mine.order;
+        let place = order::at(order, run).map(|at| words::place(order::number(order, at)));
+        return match place {
+            Some(place) => (place.clone(), place),
+            None => (String::new(), "without a place".into()),
+        };
+    }
+    match page.mine.grade(run) {
+        Some(grade) => (grade.to_string(), format!("grade {grade}")),
+        None => (String::new(), "no grade yet".into()),
+    }
+}
+
+/// The best first, as far as there is a best.
 fn versions(
     app: &App,
     experiment: &Experiment,
@@ -938,50 +872,71 @@ fn versions(
     tile: impl Fn(usize) -> RankTile,
 ) -> Vec<VersionNotes> {
     let ranks = human_ranking(experiment, &page.mine);
+    let rank_of = |version: &str| ranks.iter().position(|r| r.version == version);
+    let mut sorted: Vec<_> = experiment.versions.iter().enumerate().collect();
+    sorted.sort_by_key(|(_, v)| rank_of(&v.id).unwrap_or(usize::MAX));
     let mut builds = app.rank().builds.borrow_mut();
     builds.resize_with(experiment.versions.len(), Rc::default);
-    let one = |(version, model): (&bench::Version, &Rc<VecModel<RankTile>>)| {
-        let of_version = |id: &String| {
-            let mut runs = experiment.runs.iter();
-            runs.any(|r| r.id == *id && r.version == version.id)
+    let one = |((index, version), model): ((usize, &bench::Version), &Rc<VecModel<RankTile>>)| {
+        let of_version = || {
+            let runs = experiment.runs.iter();
+            runs.filter(|r| r.version == version.id)
         };
         let labels = page.mine.labels.iter().enumerate();
-        let tiles = labels.filter(|(_, id)| of_version(id));
+        let tiles = labels.filter(|(_, id)| of_version().any(|r| r.id == **id));
         update(model, tiles.map(|(i, _)| tile(i)).collect());
+        let rank = rank_of(&version.id).map(|at| &ranks[at]);
+        let is_out = reviews::is_out(experiment, &version.id);
+        let failed = of_version().filter(|r| r.outcome.state == RunState::Failed);
+        let failed = failed.count();
         VersionNotes {
+            index: index as i32,
             title: version.title.as_str().into(),
             line: words::version_then(version).into(),
-            standing: if reviews::is_out(experiment, &version.id) {
+            standing: if is_out {
                 "Left out".into()
             } else {
-                standing(&ranks, &version.id).into()
+                rank.map(words::own_standing).unwrap_or_default().into()
             },
+            failed: rank
+                .filter(|r| !is_out && r.mean_grade.is_some())
+                .map(|_| words::failed_as_nothing(failed))
+                .unwrap_or_default()
+                .into(),
             better: note(page, &Field::Version(version.id.clone(), Side::Better)),
             worse: note(page, &Field::Version(version.id.clone(), Side::Worse)),
             builds: ModelRc::from(model.clone()),
         }
     };
-    experiment
-        .versions
-        .iter()
-        .zip(builds.iter())
-        .map(one)
-        .collect()
+    sorted.into_iter().zip(builds.iter()).map(one).collect()
 }
 
-fn standing(ranks: &[HumanRank], version: &str) -> String {
-    let rank = ranks.iter().find(|r| r.version == version);
-    rank.map(|r| words::own_standing(r.place, r.wins))
-        .unwrap_or_default()
+/// How many tiles stand side by side so that they are as large as they can be. When they get smaller than `least`, so
+/// many that they are about that large, and the rest is scrolled to.
+fn across(count: usize, (width, height): (f32, f32), least: f32) -> usize {
+    const GAP: f32 = 12.0;
+    let size = |across: usize| {
+        let down = count.div_ceil(across);
+        let wide = (width - (across - 1) as f32 * GAP) / across as f32;
+        let high = (height - (down - 1) as f32 * GAP) / down as f32;
+        // Of equal ones those that fill more of the window.
+        (wide / WIDE).min(high) + (wide * high).max(0.0).sqrt() / 1000.0
+    };
+    let best = (1..=count).max_by(|a, b| size(*a).total_cmp(&size(*b)));
+    let fits = ((width + GAP) / (least * WIDE + GAP)).floor().max(1.0) as usize;
+    match best {
+        Some(best) if size(best) >= least => best,
+        _ => fits.min(count.max(1)),
+    }
 }
 
 /// The way there from the other screens of the benchmark; "" when there is nothing to rank.
 pub fn way(experiment: &Experiment) -> &'static str {
     let judgement = experiment.judgement.as_ref();
-    let is_begun = |j: &Judgement| !j.order.is_empty() || j.has_notes();
+    let is_begun = |j: &Judgement| !j.grades.is_empty() || j.has_notes();
     match judgement {
         _ if !is_ready(experiment) => "",
-        Some(j) if j.ranked.is_some() => "Your notes",
+        Some(j) if j.ranked.is_some() => "Your ranking",
         Some(j) if is_begun(j) => "Go on ranking",
         _ => "Rank yourself",
     }
@@ -1009,8 +964,10 @@ pub fn of_run(experiment: &Experiment, run: &Run) -> OfRun {
         return none;
     };
     let submitted = judgement.ranked.is_some();
-    let place = order::at(&judgement.order, &run.id).filter(|_| submitted);
+    let place = order::at(&judgement.order, &run.id);
     let place = place.map(|at| order::number(&judgement.order, at));
+    let place = place.map(|place| words::own_place(place, judgement.labels.len()));
+    let grade = judgement.grade(&run.id).map(words::own_grade);
     let note = judgement.runs.iter().find(|n| n.run == run.id);
     OfRun {
         action: if note.is_some() {
@@ -1018,9 +975,7 @@ pub fn of_run(experiment: &Experiment, run: &Run) -> OfRun {
         } else {
             none.action
         },
-        line: place
-            .map(|place| words::own_place(place, judgement.labels.len()))
-            .unwrap_or_default(),
+        line: grade.or(place).filter(|_| submitted).unwrap_or_default(),
         better: note.map(|n| n.better.trim().to_owned()).unwrap_or_default(),
         worse: note.map(|n| n.worse.trim().to_owned()).unwrap_or_default(),
     }
@@ -1041,5 +996,30 @@ pub fn draw_hidden(app: &App, experiment: &Experiment) {
         let (title, text) = words::hidden(experiment);
         benchmark.set_hidden_title(title.into());
         benchmark.set_hidden_text(text.into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_first_grade_leads_to_the_next_result_without_one() {
+        let grades = [Some(4), None, Some(7), None];
+        assert_eq!(ungraded_after(&grades, 1), Some(3));
+        assert_eq!(ungraded_after(&grades, 3), Some(1));
+        assert_eq!(ungraded_after(&[Some(4), None], 1), None);
+        assert_eq!(ungraded_after(&[None], 0), None);
+    }
+
+    #[test]
+    fn the_tiles_of_the_overview_are_as_large_as_fits() {
+        let at = |count, width, height| across(count, (width, height), 230.0);
+        assert_eq!(at(1, 1200.0, 670.0), 1);
+        assert_eq!(at(4, 1200.0, 670.0), 2);
+        assert_eq!(at(6, 1200.0, 670.0), 3);
+        // More than fit: as many as are still large enough.
+        assert_eq!(at(18, 1200.0, 670.0), 4);
+        assert_eq!(at(0, 1200.0, 670.0), 1);
     }
 }

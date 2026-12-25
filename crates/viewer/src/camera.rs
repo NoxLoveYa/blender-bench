@@ -2,9 +2,13 @@
 
 use glam::Vec3;
 
+use crate::outline::Outline;
+
 /// The pitch of the turntable pictures. Always counted in the framing.
 pub const TURN_PITCH: f32 = 10.0;
 const MARGIN: f32 = 1.08;
+/// The same for a viewport that is filled.
+const FILLED: f32 = 1.07;
 const ZOOM: (f32, f32) = (0.5, 32.0);
 /// How far the camera may look past the middle of the model, in widths of the picture.
 const FARTHEST: f32 = 0.6;
@@ -72,6 +76,44 @@ impl Camera {
         *self = self.sane();
     }
 
+    /// From this angle, with the model (as `View::pitches` frame it) in the middle of the viewport and so large that it
+    /// just fits, also when it is turned around at this pitch.
+    pub fn filling(
+        model: &Outline,
+        pitches: &[f32],
+        (yaw, pitch): (f32, f32),
+        viewport: (u32, u32),
+    ) -> Self {
+        let (across, above, below) = model.extent(pitch);
+        let (width, height) = (viewport.0.max(1) as f32, viewport.1.max(1) as f32);
+        let pixels = (width / across).min(height / (above + below)) / FILLED;
+        let frame = framing(model.size, pitches);
+        let zoom = pixels * frame / width.min(height);
+        let camera = Self::at(yaw, pitch);
+        if !zoom.is_finite() {
+            return camera;
+        }
+        let (_, up, _) = camera.axes();
+        Self {
+            zoom,
+            target: (up * ((above - below) / 2.0 / frame)).into(),
+            ..camera
+        }
+        .sane()
+    }
+
+    /// The width that the flat pictures show of a model of this size.
+    pub fn framed(size: [f32; 3], pitches: &[f32]) -> f32 {
+        framing(Vec3::from(size), pitches)
+    }
+
+    /// Where the middle of the model is, in pixels right of and below the middle of the viewport.
+    pub fn middle(&self, viewport: (u32, u32)) -> (f32, f32) {
+        let (right, up, _) = self.axes();
+        let target = Vec3::from(self.target) * self.pixels(viewport);
+        (-right.dot(target), up.dot(target))
+    }
+
     /// Within its limits, whatever was put into it.
     pub(crate) fn sane(self) -> Self {
         let or = |value: f32, other: f32| if value.is_finite() { value } else { other };
@@ -96,7 +138,7 @@ impl Camera {
     }
 
     /// How many pixels one width of the picture takes. It fits into the shorter side of the viewport.
-    pub(crate) fn pixels(&self, viewport: (u32, u32)) -> f32 {
+    pub fn pixels(&self, viewport: (u32, u32)) -> f32 {
         viewport.0.min(viewport.1).max(1) as f32 * self.zoom
     }
 }
@@ -144,5 +186,27 @@ mod tests {
         assert!(away.abs_diff_eq(Vec3::NEG_Y, 1e-6));
         let (right, up, _) = Camera::at(90.0, 90.0).axes();
         assert!(right.abs_diff_eq(Vec3::Y, 1e-6) && up.abs_diff_eq(Vec3::NEG_X, 1e-6));
+    }
+
+    #[test]
+    fn a_filled_viewport_holds_the_whole_model_and_the_middle_moves_with_a_pan() {
+        let close = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{a} is not {b}");
+        // A flat, wide thing in a wide viewport: as wide as that, less the margin.
+        let (size, viewport) = ([4.0, 3.0, 0.1], (900, 300));
+        let flat = Outline::of_box(size);
+        let camera = Camera::filling(&flat, &[0.0], (0.0, 0.0), viewport);
+        let across = camera.pixels(viewport) * 5.0 / framing(Vec3::from(size), &[0.0]);
+        close(across, 900.0 / FILLED);
+        // From above the height is what counts.
+        assert!(Camera::filling(&flat, &[0.0, 90.0], (0.0, 90.0), viewport).zoom < camera.zoom);
+        let nothing = Outline::of_box([0.0; 3]);
+        assert!(Camera::filling(&nothing, &[], (0.0, 0.0), viewport) == Camera::at(0.0, 0.0));
+
+        let mut moved = camera;
+        close(moved.middle(viewport).0, 0.0);
+        moved.pan(30.0, -12.0, viewport);
+        let (x, y) = moved.middle(viewport);
+        close(x, 30.0);
+        close(y, -12.0);
     }
 }

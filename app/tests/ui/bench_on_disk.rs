@@ -260,6 +260,9 @@ impl Source for Bench {
     fn picture(&self, path: &Path, side: u32) -> Result<RgbaImage> {
         self.disk.picture(path, side)
     }
+    fn model(&self, run: &Path) -> Option<PathBuf> {
+        self.disk.model(run)
+    }
     fn open_folder(&self, folder: &Path) -> Result<()> {
         self.disk.open_folder(folder)
     }

@@ -9,7 +9,6 @@ use bench::Judgement;
 use slint::{Timer, TimerMode};
 
 use super::merge::{Field, is_same, merge};
-use super::order::Order;
 use crate::App;
 use crate::source::Source;
 use crate::ui::Keep as Choice;
@@ -21,8 +20,8 @@ const PAUSE: Duration = Duration::from_millis(800);
 const AGAIN: Duration = Duration::from_secs(5);
 /// Another window saves at most this often in between.
 const TRIES: usize = 5;
-/// The order the owner said yes to is not the one that would be submitted.
-const CHANGED: &str = "Another window changed this ranking. Look at it and submit it again.";
+/// The grades the owner said yes to are not those that would be fixed.
+const CHANGED: &str = "Another window changed a grade. Look at it and finish again.";
 
 /// The judgement of one benchmark, as it is stored and as it stands in this window.
 #[derive(Clone, Debug)]
@@ -47,10 +46,21 @@ impl Page {
         }
     }
 
-    /// What can be written now: a disputed text stays as it is stored.
+    /// The grade of each result, by its letter.
+    pub fn grades(&self) -> Vec<Option<u8>> {
+        let labels = self.mine.labels.iter();
+        labels.map(|run| self.mine.grade(run)).collect()
+    }
+
+    /// Ranked before there were grades: it has places.
+    pub fn has_places(&self) -> bool {
+        self.stored.ranked.is_some() && self.stored.grades.is_empty()
+    }
+
+    /// What can be written now: a disputed grade or text stays as it is stored. The store makes the order.
     fn to_send(&self) -> Judgement {
         let mut next = Judgement {
-            order: self.mine.order.clone(),
+            grades: self.mine.grades.clone(),
             runs: self.mine.runs.clone(),
             versions: self.mine.versions.clone(),
             overall: self.mine.overall.clone(),
@@ -91,6 +101,7 @@ impl Page {
 
     /// This window saved, and more may have been typed since.
     fn saved(&mut self, stored: Judgement) {
+        self.mine.order.clone_from(&stored.order);
         self.mine.changed = stored.changed;
         self.mine.ranked = stored.ranked;
         self.mine.blind = stored.blind;
@@ -104,6 +115,8 @@ impl Page {
         match choice {
             Choice::Mine => {}
             Choice::Theirs => field.copy(&self.stored, &mut self.mine),
+            // Of two grades one counts.
+            Choice::Both if matches!(field, Field::Grade(_)) => {}
             Choice::Both => {
                 let mine = field.text(&self.mine);
                 let both = if mine.contains(theirs) {
@@ -394,14 +407,15 @@ fn answered(app: &App, act: Act, answer: Answer, then: impl FnOnce(&App) + Send 
     super::draw(app);
 }
 
-/// Fixes the order, if it is still the one the owner said yes to: `seen`. `then` when the names may show.
-pub fn submit(app: &App, seen: Order, then: impl FnOnce(&App) + Send + 'static) {
+/// Fixes the grades, if they are still those the owner said yes to: `seen`. `then` when the names may show.
+pub fn submit(app: &App, seen: Vec<Option<u8>>, then: impl FnOnce(&App) + Send + 'static) {
     let state = &app.rank().keep;
-    // What a save at work brings may change the order.
+    // What a save at work brings may change the grades.
     if state.is_busy() {
         return wait(app, move |app| submit(app, seen, then));
     }
-    match state.page(|p| !p.disputed.contains(&Field::Order) && p.mine.order == seen) {
+    let is_disputed = |p: &Page| p.disputed.iter().any(|f| matches!(f, Field::Grade(_)));
+    match state.page(|p| !is_disputed(p) && p.grades() == seen) {
         Some(true) => send(app, Act::Submit, then),
         Some(false) => app.kit().toast(CHANGED),
         None => {}

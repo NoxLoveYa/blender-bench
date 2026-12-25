@@ -365,6 +365,8 @@ Any other failure leaves the run `Built`, and the next start tries again.
 - **Framing**: that of `photograph.py`, orthographic and with the `pitches` of the case, so a viewport at yaw 35 and
   pitch 25 shows what the flat picture shows. `camera.rs` repeats its `framing`: change both together. A `Camera` holds
   no size of a model, so one state shows all models equally large.
+  `Camera::filling` gives the camera that shows a model as large as its viewport allows: `Outline` holds how far its
+  points reach at each tilt, as the bounding box of a round thing is mostly empty.
 - **Light**: a studio made in the shader (`studio` of `shader.wgsl`), nothing in a file. Its key, fill and rim stand
   where the suns of `photograph.py` do and turn with the camera, but they are softboxes, as metal needs something to
   mirror. Key and rim cast shadows; crevices and the ground under the model are darker. Colours as in `Standard` up to
@@ -386,6 +388,35 @@ Any other failure leaves the run `Built`, and the next start tries again.
 
 `cargo run --release -p viewer --example measure -- <folder> <a.glb> ...` writes pictures and prints times, without a
 window.
+
+### Viewports in the window
+
+`app/src/viewport.rs` puts these models on a screen. Its `.slint` side is `Viewport { slot }` (`app/ui/viewport.slint`),
+with `ModelAngles` and `ModelButton` for what lies on it. To use it on a screen:
+
+1. `viewport::opened` when another benchmark opens there: the camera goes back to the start.
+2. Place `Viewport`s with the slots 0, 1, 2… Each tells its own size; with `seen: false` it is not drawn. In something
+   that scrolls set `scrolls`, so that the wheel zooms only with Ctrl; if a click does something, set `acts`.
+3. `viewport::show(app, runs, ahead)` says which run stands in which slot, and which may come next: their models are
+   loaded already. Call it again at each change; what stays is not drawn anew. Before another arrangement of the
+   viewports call `rearranged`.
+4. Give `viewport::wants` to `App::want` with the other pictures of the screen, and call `viewport::draw` when pictures
+   came.
+5. `viewport::look_again` when builds may have a model that had none, and `viewport::left` when the screen is left.
+6. Extend `App::camera_moved` if something else on the screen follows the camera, as the reference does here.
+   `viewport::key` handles the keys.
+
+- **One camera**: `Look` counts zoom and place from where the model fills its own viewport, so all viewports, large and
+  small, show the same part of their model.
+- **Flat pictures**: until a model is drawn, the picture of the nearest angle stands at the same place in the same
+  size. It stays when the model cannot be shown, and for all when the viewer is `Lost`. Neither says why on the screen.
+- **Threads**: `App::draw_models_with` says how to start the viewer; it starts with the first `show`. Its pictures come
+  on its own thread, are copied there and wake the window once for all that came. `Outline::read` and `forget` run off
+  the UI thread. Before a benchmark is removed its models are forgotten, as an open file would stop the removal.
+- **Tests** have no graphics card: without `draw_models_with` pictures show, and `Stand` (`app/tests/ui/support.rs`)
+  stands in for the viewer. Two ignored tests in `app/tests/ui/rank_pictures.rs` use the real one: pictures of the
+  whole screen, and the time from a drag to the finished frame. `BENCH_REAL=<id>` with `BLENDER_BENCH_ROOT` takes a
+  real benchmark (a copy: they write to it).
 
 ## Reviews
 
@@ -462,10 +493,18 @@ only reads (`notes`).
 - The screen is `app/src/screens/rank.rs` (`--screen rank`). While names are hidden, every screen that would tell
   them reads `Data::revealed`, which is empty then. In its place stands `LiveScreen` while the benchmark runs, which
   shows the agents without names ("Windows"), else `HiddenScreen`.
-- Notes save themselves 0.8 s after the last key and when the screen is left (`rank/keep.rs`). When another window
-  saved first, `rank/merge.rs` joins both; a text that both changed waits for the owner's choice, and nothing is
-  written over before. While the order waits for that choice, or is not the one the owner said yes to, it cannot be
-  submitted. Texts that could not be saved are kept for each benchmark until its ranking is opened again.
+- It has four views: One (a large model and its grade), Side by side (two), Overview (all) and, once names show,
+  Versions (the mean grades and the notes on each version). It opens at the first result without a grade; a first grade
+  goes on to the next one without, a changed grade stays. The strip below holds all results, the best first
+  (`rank/order.rs`). Finish needs a grade for each. A ranking made before there were grades shows its places and cannot
+  be changed.
+- While names are hidden nothing on the screen may tell whose a result is: only letters, no size, time or number of
+  triangles, and no error text of a model.
+- Grades and notes save themselves 0.8 s after the last change and when the screen is left (`rank/keep.rs`). When
+  another window saved first, `rank/merge.rs` joins both, each grade and each text for itself; one that both changed
+  waits for the owner's choice, and nothing is written over before. While a grade waits for that choice, or the grades
+  are not those the owner said yes to, they cannot be submitted. What could not be saved is kept for each benchmark
+  until its ranking is opened again.
 - `figures::human_ranking` orders the versions by their mean grade and then by the wins of their results over those of
   the others; without grades by the wins alone. The rules are in `docs/AGENT-GUIDE.md`, "notes". It is never mixed with
   `figures::ranking`.

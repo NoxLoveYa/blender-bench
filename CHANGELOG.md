@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-- `crates/viewer` draws a result's `.glb` live from any side, for many viewports at once. The window does not use it yet.
-- The owner's ranking can hold a grade from 1 to 10 for each result: the order and the ranking of the versions follow
-  from the grades, and `bbench notes` shows them. Rankings made before stay as they are.
+- You rank results by giving each one a grade from 1 to 10, one large model after the other, instead of sorting them in
+  a dock. Side by side compares two, Overview shows all. The order and the ranking of the versions follow from the
+  grades, and `bbench notes` shows them. Rankings made before stay as they are.
+- There every result is a live 3D model: drag to turn, drag with the right button to move, wheel to zoom, and all
+  models turn together. Where 3D does not work, the pictures show as before. Compare still shows pictures.
 
 ## 0.1.1 - 2026-12-25
 

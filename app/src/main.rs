@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use blender_bench::source::{Demo, Disk, Source};
 use blender_bench::ui::{MainWindow, Preferences};
+use blender_bench::viewport::Viewer;
 use blender_bench::{App, Args, HIDDEN, preferences};
 use nuk_desktop::{
     autostart::Autostart,
@@ -67,6 +68,7 @@ fn open(
         Arc::new(Disk::open())
     };
     let app = App::new(window, source, now);
+    app.draw_models_with(|tell| Arc::new(Viewer::start(tell)));
     window.set_name(NAME.into());
     preferences::connect(&app, window, Some(shared_folder(args.demo)));
     connect_autostart(&app, window, args)?;

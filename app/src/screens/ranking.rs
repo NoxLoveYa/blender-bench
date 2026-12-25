@@ -130,12 +130,11 @@ fn own(
     own: &[HumanRank],
     review: Option<(&Review, &[Rank])>,
 ) -> OwnRanking {
-    let (Some(judgement), Some(first)) = (&experiment.judgement, own.first()) else {
+    let Some(judgement) = experiment.judgement.as_ref().filter(|_| !own.is_empty()) else {
         return OwnRanking::default();
     };
     let title = |id: &str| title_of(experiment, id);
-    let best = own.iter().filter(|r| r.place == 1).count();
-    let mut text = words::own_result(judgement.blind, best, first.wins);
+    let mut text = words::own_result(judgement.blind, own);
     if let Some((review, ranks)) = review.filter(|(_, ranks)| ranks.len() > 1) {
         let best: Vec<_> = ranks[..reviews::leaders(ranks)].iter().collect();
         let mine: Vec<_> = own.iter().filter(|r| r.place == 1).collect();
@@ -149,6 +148,7 @@ fn own(
     }
     OwnRanking {
         there: true,
+        graded: own.iter().any(|r| r.mean_grade.is_some()),
         title: words::own_verdict(own, title).into(),
         text: text.into(),
         overall: judgement.overall.trim().into(),
@@ -284,9 +284,10 @@ pub fn draw(app: &App) {
                 own: place
                     .map_or(NONE.into(), |p| words::place(p as usize))
                     .into(),
-                wins: of_mine
-                    .map_or(String::new(), |at| {
-                        format!("{} %", words::whole(mine[at].wins))
+                own_value: of_mine
+                    .map_or(String::new(), |at| match mine[at].mean_grade {
+                        Some(mean) => words::mean_grade(mean),
+                        None => format!("{} %", words::whole(mine[at].wins)),
                     })
                     .into(),
                 ..averages_row(experiment, version)

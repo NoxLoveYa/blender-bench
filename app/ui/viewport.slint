@@ -1,0 +1,182 @@
+import { Control, Curve, FocusMode, Icon, Tokens, Words } from "@nuk/nuk.slint";
+import { ModelView, Viewports } from "state.slint";
+
+// What stands in a corner of a viewport: always dark, as the grey behind the models is the same in light and dark.
+export global OnModel {
+    out property <color> ground: #171614c7;
+    out property <color> ground-2: #171614;
+    out property <color> ink: #f6f3ee;
+    out property <color> chosen: #f6f3ee;
+    out property <color> on-chosen: #171614;
+}
+
+// A model in 3D: `src/viewport.rs` says what stands in its slot. Drag turns and tilts it, a drag with the right or the
+// middle button or with Shift moves it, the wheel zooms at the pointer, a double click goes back to the start.
+export component Viewport inherits Rectangle {
+    in property <int> slot;
+    in property <string> name;
+    // False: scrolled out of sight, so that it is not drawn.
+    in property <bool> seen: true;
+    // The wheel scrolls what it lies in, and zooms with Ctrl.
+    in property <bool> scrolls;
+    // A click does something: it is a button then, and a double click is no way back.
+    in property <bool> acts;
+    // What it lies on.
+    in property <color> corners: Tokens.page;
+    // A button went down on it: it is the one that is meant now.
+    callback grabbed();
+    callback tapped();
+
+    property <ModelView> view: Viewports.all[root.slot];
+    property <bool> there: root.view.picture.width > 0;
+    property <length> reach: ceil(root.border-radius / 1px * 0.42) * 1px;
+    property <int> px-width: root.seen ? floor(root.width / 1phx + 0.5) : 0;
+    property <int> px-height: root.seen ? floor(root.height / 1phx + 0.5) : 0;
+    function tell() { Viewports.sized(root.slot, max(0, root.px-width), max(0, root.px-height)); }
+    init => { root.tell(); }
+    changed px-width => { root.tell(); }
+    changed px-height => { root.tell(); }
+    changed slot => { root.tell(); }
+    property <int> round: Viewports.round;
+    changed round => { root.tell(); }
+
+    border-radius: Tokens.radius-card;
+    background: root.there && root.view.ground.to-hsv().alpha > 0 ? root.view.ground : Tokens.sheet;
+
+    // When it acts, the button around it has the name.
+    if !root.acts: Rectangle {
+        accessible-role: image;
+        accessible-label: root.name;
+    }
+
+    if root.there: Rectangle {
+        clip: true;
+
+        Image {
+            width: root.view.width * 1phx;
+            height: root.view.height * 1phx;
+            x: (parent.width - self.width) / 2 + root.view.x * 1phx;
+            y: (parent.height - self.height) / 2 + root.view.y * 1phx;
+            source: root.view.picture;
+            image-fit: contain;
+        }
+    }
+
+    // A frame in the colour around it covers the corners, as in `Shot`.
+    if root.there: Rectangle {
+        x: -root.reach;
+        y: -root.reach;
+        width: root.width + 2 * root.reach;
+        height: root.height + 2 * root.reach;
+        border-width: root.reach;
+        border-color: root.corners;
+        border-radius: root.border-radius + root.reach;
+    }
+
+    TouchArea {
+        property <length> last-x;
+        property <length> last-y;
+        property <length> way;
+        property <bool> moves;
+
+        mouse-cursor: root.acts && !self.pressed ? MouseCursor.pointer : self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                FocusMode.keyboard = false;
+                self.last-x = self.mouse-x;
+                self.last-y = self.mouse-y;
+                self.way = 0px;
+                self.moves = event.button != PointerEventButton.left || event.modifiers.shift;
+                root.grabbed();
+            }
+        }
+        moved => {
+            let dx = self.mouse-x - self.last-x;
+            let dy = self.mouse-y - self.last-y;
+            self.way += abs(dx) + abs(dy);
+            // A hand is never quite still: so little is a click.
+            if (self.way > 4px) {
+                self.last-x = self.mouse-x;
+                self.last-y = self.mouse-y;
+                if (self.moves) {
+                    Viewports.dragged(root.slot, dx / 1phx, dy / 1phx, true);
+                } else {
+                    Viewports.dragged(root.slot, dx / 1px, dy / 1px, false);
+                }
+            }
+        }
+        clicked => {
+            if (self.way <= 4px) { root.tapped(); }
+        }
+        double-clicked => {
+            if (self.way <= 4px && !root.acts) { Viewports.reset(); }
+        }
+        scroll-event(event) => {
+            if (event.delta-y == 0px || (root.scrolls && !event.modifiers.control)) { return reject; }
+            Viewports.zoomed(root.slot, pow(1.15, event.delta-y / 60px), self.mouse-x / 1phx, self.mouse-y / 1phx);
+            return accept;
+        }
+    }
+
+    // This one is a picture for good, or all are: then the first one says so. Below what stands in the upper corner; a
+    // small one that acts has its lower corner free.
+    if root.view.stuck || (Viewports.flat && root.slot == 0): Rectangle {
+        x: root.acts ? 10px : 12px;
+        y: root.acts ? parent.height - self.height - 10px : 54px;
+        width: line.preferred-width + 20px;
+        height: 28px;
+        border-radius: Tokens.radius-control;
+        background: OnModel.ground;
+
+        line := Words {
+            text: Viewports.flat ? "No 3D here, only pictures" : "Only as a picture";
+            font-size: Tokens.text-label;
+            color: OnModel.ink;
+        }
+    }
+}
+
+// A small quiet button that lies on a viewport. With an icon alone it is square; give it a `tip` then.
+export component ModelButton inherits Control {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> chosen;
+
+    accessible-role: button;
+    accessible-checkable: root.chosen;
+    accessible-checked: root.chosen;
+    name: root.text != "" ? root.text : root.tip;
+    width: root.text != "" ? label.preferred-width + 20px : 28px;
+    height: 28px;
+    border-radius: Tokens.radius-control;
+    ring-tint: OnModel.ink;
+    ring-offset: -3px;
+    background: root.chosen ? OnModel.chosen : root.hover ? OnModel.ground-2 : OnModel.ground;
+    animate background { duration: Tokens.dur-fast; easing: Curve.ease-out; }
+
+    label := Words {
+        text: root.text;
+        font-size: Tokens.text-label;
+        font-weight: Tokens.weight-strong;
+        color: root.chosen ? OnModel.on-chosen : OnModel.ink;
+        accessible-role: none;
+    }
+
+    if root.icon != "": Icon {
+        size: 16px;
+        glyph: root.icon;
+        tint: OnModel.ink;
+    }
+}
+
+// The angles one click away.
+export component ModelAngles inherits HorizontalLayout {
+    spacing: 4px;
+    alignment: start;
+
+    for angle[i] in Viewports.angles: ModelButton {
+        text: angle.text;
+        chosen: Viewports.angle == i;
+        clicked => { Viewports.angle-picked(i); }
+    }
+}

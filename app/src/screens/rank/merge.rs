@@ -1,6 +1,6 @@
-//! The texts of a judgement by their place, and what becomes of them when two windows write.
+//! The grades and texts of a judgement by their place, and what becomes of them when two windows write.
 
-use bench::{Judgement, RunNote, VersionNote};
+use bench::{Grade, Judgement, RunNote, VersionNote};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -11,21 +11,21 @@ pub enum Side {
 /// What the owner writes, piece by piece. Ids of runs and versions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Field {
-    Order,
+    Grade(String),
     Run(String, Side),
     Version(String, Side),
     Overall,
 }
 
 impl Field {
-    /// "" for the order, which is no text.
+    /// "" for a grade, which is no text.
     pub fn text<'a>(&self, of: &'a Judgement) -> &'a str {
         let pick = |side: &Side, better: &'a str, worse: &'a str| match side {
             Side::Better => better,
             Side::Worse => worse,
         };
         match self {
-            Self::Order => "",
+            Self::Grade(_) => "",
             Self::Overall => &of.overall,
             Self::Run(id, side) => {
                 let note = of.runs.iter().find(|n| n.run == *id);
@@ -41,7 +41,7 @@ impl Field {
     /// A note without any text goes, so that writing and deleting leaves nothing to save.
     pub fn write(&self, to: &mut Judgement, text: &str) {
         match self {
-            Self::Order => {}
+            Self::Grade(_) => {}
             Self::Overall => to.overall = text.to_owned(),
             Self::Run(id, side) => {
                 let at = to.runs.iter().position(|n| n.run == *id);
@@ -82,30 +82,41 @@ impl Field {
 
     pub fn copy(&self, from: &Judgement, to: &mut Judgement) {
         match self {
-            Self::Order => to.order.clone_from(&from.order),
+            Self::Grade(run) => set_grade(to, run, from.grade(run)),
             _ => self.write(to, self.text(from)),
         }
     }
 
     pub fn is_same(&self, a: &Judgement, b: &Judgement) -> bool {
         match self {
-            Self::Order => a.order == b.order,
+            Self::Grade(run) => a.grade(run) == b.grade(run),
             _ => self.text(a) == self.text(b),
         }
     }
 }
 
+/// `None` takes the grade back.
+pub fn set_grade(of: &mut Judgement, run: &str, grade: Option<u8>) {
+    of.grades.retain(|g| g.run != run);
+    of.grades.extend(grade.map(|grade| Grade {
+        run: run.to_owned(),
+        grade,
+    }));
+}
+
 /// Every field one of them has something in.
 fn fields(all: [&Judgement; 2]) -> Vec<Field> {
-    let mut fields = vec![Field::Order, Field::Overall];
+    let mut fields = vec![Field::Overall];
     let both = [Side::Better, Side::Worse];
     for judgement in all {
+        let grades = judgement.grades.iter();
+        let grades = grades.map(|g| Field::Grade(g.run.clone()));
         let runs = judgement.runs.iter();
         let runs = runs.flat_map(|n| both.map(|side| Field::Run(n.run.clone(), side)));
         let versions = judgement.versions.iter();
         let versions =
             versions.flat_map(|n| both.map(|side| Field::Version(n.version.clone(), side)));
-        for field in runs.chain(versions) {
+        for field in grades.chain(runs).chain(versions) {
             if !fields.contains(&field) {
                 fields.push(field);
             }
@@ -114,7 +125,7 @@ fn fields(all: [&Judgement; 2]) -> Vec<Field> {
     fields
 }
 
-/// Whether `a` holds the same order and texts as `b`.
+/// Whether `a` holds the same grades and texts as `b`.
 pub fn is_same(a: &Judgement, b: &Judgement) -> bool {
     fields([a, b]).iter().all(|f| f.is_same(a, b))
 }
@@ -129,8 +140,8 @@ pub fn merge(base: &Judgement, mine: &Judgement, theirs: &Judgement) -> (Judgeme
         if field.is_same(mine, base) || field.is_same(mine, theirs) {
             continue;
         }
-        // A submitted order is fixed.
-        if field == Field::Order && theirs.ranked.is_some() {
+        // Submitted grades are fixed.
+        if matches!(field, Field::Grade(_)) && theirs.ranked.is_some() {
             continue;
         }
         field.copy(mine, &mut merged);
@@ -179,21 +190,28 @@ mod tests {
     }
 
     #[test]
-    fn an_order_submitted_elsewhere_stays() {
-        let order = |run: &str| Judgement {
-            order: vec![vec![run.into()]],
-            ..Judgement::default()
+    fn each_grade_is_merged_by_itself_and_submitted_ones_stay() {
+        let graded = |grades: &[(&str, u8)]| {
+            let mut judgement = Judgement::default();
+            for (run, grade) in grades {
+                set_grade(&mut judgement, run, Some(*grade));
+            }
+            judgement
         };
-        let (merged, disputed) = merge(&Judgement::default(), &order("a"), &order("b"));
-        assert_eq!(
-            (merged.order, disputed),
-            (order("a").order, vec![Field::Order])
-        );
+        let base = graded(&[("a", 5), ("b", 5), ("c", 5)]);
+        // `a` in both, `b` here, `c` there, and `d` taken back again.
+        let mut mine = graded(&[("a", 8), ("b", 2), ("c", 5), ("d", 1)]);
+        set_grade(&mut mine, "d", None);
+        let theirs = graded(&[("a", 6), ("b", 5), ("c", 9)]);
+        let (merged, disputed) = merge(&base, &mine, &theirs);
+        assert_eq!(disputed, [Field::Grade("a".into())]);
+        assert!(is_same(&merged, &graded(&[("a", 8), ("b", 2), ("c", 9)])));
+
         let submitted = Judgement {
             ranked: Some(1),
-            ..order("b")
+            ..theirs
         };
-        let (merged, disputed) = merge(&Judgement::default(), &order("a"), &submitted);
-        assert_eq!((merged.order, disputed), (submitted.order.clone(), vec![]));
+        let (merged, disputed) = merge(&base, &mine, &submitted);
+        assert_eq!((merged.grades, disputed), (submitted.grades, vec![]));
     }
 }

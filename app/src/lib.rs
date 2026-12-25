@@ -9,6 +9,7 @@ pub mod preferences;
 mod reviews;
 mod screens;
 pub mod source;
+pub mod viewport;
 mod watch;
 mod words;
 
