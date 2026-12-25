@@ -178,17 +178,21 @@ pub fn holds(run: &Path) -> Result<bool> {
     Ok(note.try_exists().map_err(at(&note))? || !traces(run)?.is_empty())
 }
 
-/// The logs of all parts, the oldest first.
-pub fn logs(run: &Path) -> Result<Vec<String>> {
-    parts_aside(run)?
+/// The log files of all parts, the oldest first. The last is the current one, which need not be there.
+pub fn log_files(run: &Path) -> Result<Vec<PathBuf>> {
+    Ok(parts_aside(run)?
         .into_iter()
         .map(|n| {
             let [log, _] = aside(run, n);
             log
         })
         .chain([run.join(LOG)])
-        .map(|log| read(&log))
-        .collect()
+        .collect())
+}
+
+/// The logs of all parts, the oldest first.
+pub fn logs(run: &Path) -> Result<Vec<String>> {
+    log_files(run)?.iter().map(|log| read(log)).collect()
 }
 
 /// Keeps the log of the last part, before the next one writes its own.

@@ -109,7 +109,7 @@ fn strings<'a>(value: &'a Value, key: &str, out: &mut Vec<(String, &'a str)>) {
 }
 
 /// A command without the shell Codex runs it with, whose full path says nothing of what the command does.
-fn without_shell(command: &str) -> &str {
+pub(crate) fn without_shell(command: &str) -> &str {
     let (program, rest) = match command.strip_prefix('"') {
         Some(quoted) => quoted.split_once('"'),
         None => command.split_once(' '),
