@@ -9,6 +9,7 @@ use slint::{ComponentHandle as _, ModelRc, VecModel};
 
 use super::{first_reference, review, update};
 use crate::App;
+use crate::app::Ask;
 use crate::pictures::Want;
 use crate::preferences::Reviewing;
 use crate::ui::{CaseItem, New, Screen, VersionItem};
@@ -87,6 +88,8 @@ pub fn connect(app: &App) {
         }
     });
     let this = app.clone();
+    new.on_version_remove_asked(move |i| ask_to_remove(&this, i as usize));
+    let this = app.clone();
     new.on_repeats_picked(move |n| change(&this, |form| form.repeats = n as u32));
     let this = app.clone();
     new.on_parallel_picked(move |n| change(&this, |form| form.parallel = n as u32));
@@ -119,6 +122,35 @@ pub fn connect(app: &App) {
         {
             draw(&this);
         }
+    });
+}
+
+fn ask_to_remove(app: &App, i: usize) {
+    let Some((id, title)) = app.data(|d| {
+        let version = d.versions.get(i)?;
+        Some((version.id.clone(), version.title.clone()))
+    }) else {
+        return;
+    };
+    let ask = Ask {
+        title: "Remove this version?",
+        text: &format!(
+            "\"{title}\" can't be chosen for new benchmarks any more. The benchmarks made with it stay as they are."
+        ),
+        main: "Remove",
+        cancel: "Cancel",
+        ..Ask::default()
+    };
+    app.ask(&ask, move |app, _| {
+        app.work(
+            move |source| source.remove_version(&id),
+            |app, removed| {
+                if let Err(trouble) = removed {
+                    app.kit().error(&trouble);
+                }
+                app.read_choices(None);
+            },
+        );
     });
 }
 

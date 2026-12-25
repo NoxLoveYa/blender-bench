@@ -21,6 +21,8 @@ pub trait Source: Send + Sync {
     fn versions(&self) -> Result<Vec<Version>>;
     /// Never over a version that has the id.
     fn add_version(&self, version: &Version) -> Result<()>;
+    /// The benchmarks made with it keep their copy.
+    fn remove_version(&self, id: &str) -> Result<()>;
     fn commits(&self) -> Result<Vec<SkillCommit>>;
     /// The folder that holds the skills and the agent prompt.
     fn skills_repo(&self) -> Result<PathBuf>;

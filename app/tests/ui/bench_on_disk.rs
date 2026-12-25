@@ -142,6 +142,9 @@ impl Source for Bench {
     fn add_version(&self, version: &Version) -> Result<()> {
         self.disk.add_version(version)
     }
+    fn remove_version(&self, id: &str) -> Result<()> {
+        self.disk.remove_version(id)
+    }
     fn commits(&self) -> Result<Vec<SkillCommit>> {
         Ok(Vec::new())
     }

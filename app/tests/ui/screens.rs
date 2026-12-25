@@ -1,8 +1,9 @@
 //! What the screens do.
 
-use blender_bench::ui::{Compare, Home, Nav, New, Ranking, Runs, Screen};
+use blender_bench::ui::{Answer, Compare, Home, Nav, New, Question, Ranking, Runs, Screen};
 use slint::{ComponentHandle as _, Model as _};
 
+use crate::pictures::save;
 use crate::support::open;
 
 #[test]
@@ -59,6 +60,34 @@ fn the_slider_turns_every_picture() {
             .all(|(a, b)| a != b),
         "a result did not turn"
     );
+}
+
+#[test]
+fn a_version_is_removed_only_after_the_question() {
+    let opened = open(1280, 800);
+    opened.app.go(Screen::New);
+    opened.settle();
+    let new = opened.window.global::<New>();
+    let question = opened.window.global::<Question>();
+    let titles = || -> Vec<_> { new.get_versions().iter().map(|v| v.title).collect() };
+    let before = titles();
+    new.invoke_version_toggled(1);
+    assert!(new.get_ready());
+
+    new.invoke_version_remove_asked(1);
+    assert!(question.get_open() && question.get_text().contains(before[1].as_str()));
+    save(&opened, "version-remove-dark");
+    nuk::testing::press(slint::platform::Key::Escape);
+    opened.settle();
+    assert!(!question.get_open() && new.get_ready());
+    assert_eq!(titles(), before);
+
+    new.invoke_version_remove_asked(1);
+    question.invoke_answered(Answer::Main);
+    opened.settle();
+    // It was chosen, and nothing else is.
+    assert!(!new.get_ready());
+    assert_eq!(titles(), [&before[..1], &before[2..]].concat());
 }
 
 #[test]

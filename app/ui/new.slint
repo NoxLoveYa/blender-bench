@@ -8,6 +8,7 @@ import { ReviewerRows } from "reviewer.slint";
 // A version to pick, with a check as in the kit's `PickList`.
 component VersionRow inherits Control {
     in property <VersionItem> version;
+    callback remove-asked();
 
     accessible-role: checkbox;
     accessible-checkable: true;
@@ -16,7 +17,7 @@ component VersionRow inherits Control {
     height: 58px;
     border-radius: Tokens.radius-card;
     ring-offset: -2px;
-    background: root.hover ? Tokens.page.mix(Tokens.tone, 0.45) : Tokens.page;
+    background: root.hover || remove.hover ? Tokens.page.mix(Tokens.tone, 0.45) : Tokens.page;
     animate background { duration: Tokens.dur-fast; easing: Curve.ease-out; }
 
     HorizontalLayout {
@@ -58,6 +59,16 @@ component VersionRow inherits Control {
                 overflow: elide;
                 accessible-role: none;
             }
+        }
+
+        remove := Button {
+            cross-axis-self-alignment: center;
+            kind: ButtonKind.quiet;
+            small: true;
+            icon: Icons.trash;
+            tip: "Remove this version";
+            name: "Remove " + root.version.title;
+            clicked => { root.remove-asked(); }
         }
     }
 }
@@ -198,6 +209,7 @@ export component NewScreen inherits PageScreen {
                         width: parent.width + 24px;
                         version: version;
                         clicked => { New.version-toggled(i); }
+                        remove-asked => { New.version-remove-asked(i); }
                     }
                 }
             }

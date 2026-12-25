@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::files::{at, entries, read_json, write_json, write_new_json};
+use crate::files::{at, entries, patiently, read_json, write_json, write_new_json};
 use crate::freeze::{check_case, commit_files, skills_repo};
 use crate::providers::provider_of;
 use crate::{
@@ -258,6 +258,16 @@ pub fn add_version(store: &Store, version: &Version) -> Result<()> {
     let folder = store.root().join("versions");
     fs::create_dir_all(&folder).map_err(at(&folder))?;
     write_new_json(&store.version_file(&version.id), version)
+}
+
+/// None there is no error: another window may have removed it.
+pub fn remove_version(store: &Store, id: &str) -> Result<()> {
+    check_id(id)?;
+    let file = store.version_file(id);
+    match patiently(|| fs::remove_file(&file)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(&file)(e)),
+        _ => Ok(()),
+    }
 }
 
 /// Leaves the sign that the experiment in this folder was made to the end, for when `experiment.json` is lost later.

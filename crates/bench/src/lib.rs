@@ -83,6 +83,11 @@ impl Store {
         store::add_version(self, version)
     }
 
+    /// New benchmarks cannot use it any more. Those that are made keep their own copy of it.
+    pub fn remove_version(&self, id: &str) -> Result<()> {
+        store::remove_version(self, id)
+    }
+
     /// Copies the files of a new case into the store.
     pub fn add_case(&self, new: &NewCase) -> Result<Case> {
         store::add_case(self, new)

@@ -563,6 +563,15 @@ mod tests {
             new.minutes = Some(wrong);
             assert!(store.create(&new).is_err());
         }
+
+        // A benchmark outlives the version it was made with.
+        assert!(store.remove_version("../cases/box/case").is_err());
+        for _ in 0..2 {
+            store.remove_version("bare").unwrap();
+        }
+        assert_eq!(store.versions(), Ok(vec![]));
+        assert_eq!(store.cases().unwrap().len(), 1);
+        assert_eq!(store.experiment(&id).unwrap().versions[0].id, "bare");
         fs::remove_dir_all(&root).unwrap();
     }
 }

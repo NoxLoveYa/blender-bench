@@ -759,6 +759,11 @@ impl Source for Demo {
         Ok(())
     }
 
+    fn remove_version(&self, id: &str) -> Result<()> {
+        self.state().versions.retain(|v| v.id != id);
+        Ok(())
+    }
+
     fn limit(&self) -> u32 {
         bench::DEFAULT_LIMIT
     }

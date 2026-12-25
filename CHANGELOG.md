@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A new benchmark can give its builds other minutes than the case says; the case keeps its own.
+- A version can be removed from the list of a new benchmark. The benchmarks made with it keep their copy.
 - Settings has a "Skills repo" folder; `bbench` uses the same one.
 - In a new version, "Skills" is now called "Skills and agent": the agent prompt was always copied along with the skills.
 

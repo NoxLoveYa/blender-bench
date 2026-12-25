@@ -63,6 +63,10 @@ impl Source for Disk {
         self.store()?.add_version(version)
     }
 
+    fn remove_version(&self, id: &str) -> Result<()> {
+        self.store()?.remove_version(id)
+    }
+
     fn commits(&self) -> Result<Vec<SkillCommit>> {
         bench::skill_commits(&bench::skills_repo()?, COMMITS)
     }
