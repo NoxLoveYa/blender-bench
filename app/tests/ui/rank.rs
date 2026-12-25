@@ -582,6 +582,94 @@ fn of_two_grades_none_is_fixed_before_one_is_chosen() {
 }
 
 #[test]
+fn what_another_window_wrote_while_the_names_were_shown_is_kept() {
+    let bench = Bench::new("rank-skip");
+    bench.add_blind("a");
+    let opened = open_with(bench.clone(), 1280, 800);
+    let rank = opened.window.global::<Rank>();
+    opened.app.open("a");
+    opened.settle();
+    rank.invoke_typed(Note::Worse, 0, "Too thin".into());
+    *bench.with_skip.lock().unwrap() = "Their words";
+    rank.invoke_skipped();
+    opened
+        .window
+        .global::<Question>()
+        .invoke_answered(Answer::Main);
+    opened.settle();
+    testing::advance(1000);
+    opened.settle();
+    let saved = bench.judge("a").unwrap();
+    assert_eq!(saved.overall, "Their words");
+    assert_eq!(saved.runs[0].worse, "Too thin");
+}
+
+#[test]
+fn leaving_the_ranking_chooses_no_grade_for_the_user() {
+    let bench = Bench::new("rank-leave-grade");
+    bench.add_blind("a");
+    let opened = open_with(bench.clone(), 1280, 800);
+    let rank = opened.window.global::<Rank>();
+    let question = opened.window.global::<Question>();
+    opened.app.open("a");
+    opened.settle();
+    let first = || grades(&bench.judge("a").unwrap())[0];
+    rank.invoke_graded(0, 8);
+    let mut theirs = bench.judge("a").unwrap();
+    theirs.grades = vec![Grade {
+        run: theirs.labels[0].clone(),
+        grade: 2,
+    }];
+    bench.save_judgement("a", &theirs).unwrap();
+    // First before the choice was on the screen, then with it there.
+    for _ in 0..2 {
+        opened.app.go(Screen::Home);
+        opened.settle();
+        assert_eq!(first(), Some(2));
+        opened.app.open("a");
+        opened.settle();
+        let tile = result(&rank, 0);
+        assert_eq!(
+            (tile.grade, tile.dispute.as_str()),
+            (8, "Another window gave it 2")
+        );
+    }
+    // Nor does the end of the window: it asks.
+    assert!(!opened.app.may_close());
+    opened.settle();
+    assert!(question.get_open());
+    question.invoke_answered(Answer::Cancel);
+    opened.settle();
+    assert_eq!(first(), Some(2));
+    rank.invoke_grade_settled(0, Keep::Mine);
+    testing::advance(1000);
+    opened.settle();
+    assert_eq!(first(), Some(8));
+}
+
+#[test]
+fn a_grade_taken_back_while_it_is_being_saved_stays_taken_back() {
+    let bench = Bench::new("rank-in-flight");
+    bench.add_blind("a");
+    let opened = open_with(bench.clone(), 1280, 800);
+    let rank = opened.window.global::<Rank>();
+    opened.app.open("a");
+    opened.settle();
+    rank.invoke_graded(0, 8);
+    testing::advance(1000);
+    opened.settle();
+    rank.invoke_graded(0, 9);
+    // The save is sent, and its answer is not looked at before the screen is left.
+    testing::advance(1000);
+    rank.invoke_graded(0, 8);
+    opened.app.go(Screen::Home);
+    opened.settle();
+    assert_eq!(grades(&bench.judge("a").unwrap())[0], Some(8));
+    // Nothing is left to choose: it was no other window.
+    assert!(opened.app.may_close());
+}
+
+#[test]
 fn texts_of_two_benchmarks_that_could_not_be_saved_both_come_back() {
     let bench = Bench::new("rank-lost-two");
     bench.add_blind("a");

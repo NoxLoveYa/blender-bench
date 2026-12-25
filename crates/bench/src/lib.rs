@@ -196,10 +196,16 @@ impl Store {
         judgement::submit(self, id, judgement)
     }
 
-    /// The owner sees the names without ranking, and can still rank later, not blind. It writes nothing but
-    /// `skipped`: save what is typed first.
-    pub fn skip_ranking(&self, id: &str) -> Result<Judgement> {
-        judgement::skip(self, id)
+    /// The owner sees the names without ranking, and can still rank later, not blind. In one write with that, it
+    /// saves `judgement` as `save_judgement` does, and is refused as that is.
+    pub fn skip_ranking(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
+        judgement::skip(self, id, judgement)
+    }
+
+    /// Rewrites what a preview of 0.2.0 stored with grades, so that programs before 0.2.0 cannot drop them: the window
+    /// does it once. What this version writes is safe from them.
+    pub fn protect_grades(&self) -> Result<()> {
+        judgement::protect(self)
     }
 
     /// Asks for a blind review of a finished benchmark and starts the background process if none runs; gives the id

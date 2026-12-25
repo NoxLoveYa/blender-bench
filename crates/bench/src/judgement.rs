@@ -5,6 +5,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde_json::Value;
+
 use crate::figures::Counts;
 use crate::files::{at, read_json, write_json};
 use crate::freeze::now;
@@ -13,6 +15,11 @@ use crate::store::check_id;
 use crate::{Experiment, GRADES, Grade, Judgement, Result, State, Store, worker};
 
 const FILE: &str = "judgement.json";
+/// In a file with grades, what stands at `labels`, and the letters are at `LETTERS`. The programs before 0.2.0 drop
+/// what they do not know when they write, but they look for a list there: such a file they cannot read, and so never
+/// write. They show this text in their error.
+const NEWER: &str = "it has grades, so open it with Blender Bench 0.2.0 or later";
+const LETTERS: &str = "letters";
 const STALE: &str = "The notes of this benchmark were saved elsewhere, such as in another window, since you read \
                      them. Nothing was saved: read them again and repeat your change.";
 
@@ -69,7 +76,50 @@ impl Judgement {
 /// The one of the experiment in this folder, if the owner has one.
 pub fn read(experiment: &Path) -> Result<Option<Judgement>> {
     let file = experiment.join(FILE);
-    file.is_file().then(|| read_json(&file)).transpose()
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let mut value: Value = read_json(&file)?;
+    // Without grades, and as the previews of 0.2.0 wrote them, the letters are at `labels`.
+    if let Some(letters) = value.as_object_mut().and_then(|all| all.remove(LETTERS)) {
+        value["labels"] = letters;
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// The one place that writes the file.
+fn store_file(folder: &Path, judgement: &Judgement) -> Result<()> {
+    let file = folder.join(FILE);
+    let mut value =
+        serde_json::to_value(judgement).map_err(|e| format!("{}: {e}", file.display()))?;
+    if !judgement.grades.is_empty() {
+        value[LETTERS] = value["labels"].take();
+        value["labels"] = NEWER.into();
+    }
+    write_json(&file, &value)
+}
+
+/// Writes anew each file with grades that a preview of 0.2.0 left: as it stands, an older program would drop them.
+pub fn protect(store: &Store) -> Result<()> {
+    for id in store.experiment_ids()? {
+        let file = store.experiment_dir(&id).join(FILE);
+        let is_bare = read_json::<Value>(&file).is_ok_and(|v| {
+            v["labels"].is_array() && v["grades"].as_array().is_some_and(|g| !g.is_empty())
+        });
+        if !is_bare {
+            continue;
+        }
+        let protected = opened(store, &id).and_then(|(_lock, folder, experiment)| {
+            let judgement = experiment.judgement.as_ref();
+            judgement.map_or(Ok(()), |j| store_file(&folder, j))
+        });
+        if let Err(e) = protected {
+            aside!("{e}");
+        }
+    }
+    Ok(())
 }
 
 /// A finished experiment as it is while no other process writes its judgement or removes it; that lasts as long as the
@@ -118,7 +168,7 @@ fn write(folder: &Path, mut judgement: Judgement) -> Result<Judgement> {
         .map_or(0, |d| d.as_millis() as u64);
     // Greater than before also within one millisecond, or with a clock that went back.
     judgement.changed = millis.max(judgement.changed + 1);
-    write_json(&folder.join(FILE), &judgement)?;
+    store_file(folder, &judgement)?;
     Ok(judgement)
 }
 
@@ -251,16 +301,14 @@ pub fn submit(store: &Store, id: &str, given: &Judgement) -> Result<Judgement> {
     write(&folder, next)
 }
 
-pub fn skip(store: &Store, id: &str) -> Result<Judgement> {
+/// `save` and the skip in one write: no save of another window falls between them.
+pub fn skip(store: &Store, id: &str, given: &Judgement) -> Result<Judgement> {
     let (_lock, folder, experiment) = opened(store, id)?;
-    let mut next = draft(&experiment);
+    let mut next = checked(&experiment, given)?;
     if next.ranked.is_some() {
         return Err(format!("\"{id}\" is ranked already"));
     }
-    if next.skipped.is_some() {
-        return Ok(next);
-    }
-    next.skipped = Some(now());
+    next.skipped = next.skipped.or_else(|| Some(now()));
     write(&folder, next)
 }
 
@@ -347,7 +395,7 @@ mod tests {
         assert_eq!(failed.1.judge("e").unwrap().labels, ["b-1"]);
         let at_work = Scratch::new("letters-work", false, ["built", "done"]);
         assert!(at_work.1.judge("e").is_err());
-        assert!(at_work.1.skip_ranking("e").is_err());
+        assert!(at_work.1.skip_ranking("e", &first).is_err());
     }
 
     #[test]
@@ -387,7 +435,7 @@ mod tests {
                 .is_err()
         );
         assert!(scratch.1.submit_ranking("e", &ranked).is_err());
-        assert!(scratch.1.skip_ranking("e").is_err());
+        assert!(scratch.1.skip_ranking("e", &ranked).is_err());
         // What only the store sets stays, whatever the caller gives.
         let noted = Judgement {
             overall: "the lid".into(),
@@ -513,6 +561,42 @@ mod tests {
         );
     }
 
+    /// The part of the file that 0.1.0 and 0.1.1 cannot do without: what they can read, they write anew with only what
+    /// they know.
+    #[derive(Debug, serde::Deserialize)]
+    struct Old {
+        labels: Vec<String>,
+    }
+
+    fn old_read(scratch: &Scratch) -> std::result::Result<Old, String> {
+        read_json(&scratch.0.join("experiments/e").join(FILE))
+    }
+
+    #[test]
+    fn an_older_program_cannot_read_what_has_grades() {
+        let scratch = Scratch::new("guarded", false, ["done", "done"]);
+        let draft = scratch.1.judge("e").unwrap();
+        assert_eq!(old_read(&scratch).unwrap().labels, draft.labels);
+        let grades = graded(&draft, &[("a-1", 7)]);
+        let saved = scratch.1.save_judgement("e", &grades).unwrap();
+        let refused = old_read(&scratch).unwrap_err();
+        assert!(refused.contains("0.2.0"), "{refused}");
+        assert_eq!(scratch.1.judge("e").unwrap(), saved);
+    }
+
+    #[test]
+    fn grades_as_a_preview_stored_them_are_read_and_protected() {
+        let scratch = Scratch::new("preview", false, ["done", "done"]);
+        let file = scratch.0.join("experiments/e").join(FILE);
+        let preview = r#"{"labels":["b-1","a-1"],"order":[["a-1"]],"grades":[{"run":"a-1","grade":9}],"changed":5}"#;
+        fs::write(&file, preview).unwrap();
+        let read = scratch.1.judge("e").unwrap();
+        assert_eq!((read.grade("a-1"), read.changed), (Some(9), 5));
+        scratch.1.protect_grades().unwrap();
+        assert!(old_read(&scratch).is_err());
+        assert_eq!(scratch.1.judge("e").unwrap(), read);
+    }
+
     #[test]
     fn a_save_from_an_older_read_is_refused() {
         let scratch = Scratch::new("stale", false, ["done", "done"]);
@@ -526,6 +610,9 @@ mod tests {
         let saved = scratch.1.save_judgement("e", &text(&one, "one")).unwrap();
         assert!(saved.changed > one.changed);
         let refused = scratch.1.save_judgement("e", &text(&other, "other"));
+        assert_eq!(refused, Err(STALE.into()));
+        // Nor does a skip write over it.
+        let refused = scratch.1.skip_ranking("e", &text(&other, "other"));
         assert_eq!(refused, Err(STALE.into()));
         assert!(
             scratch
@@ -544,15 +631,17 @@ mod tests {
         // A draft reveals nothing.
         let draft = scratch.1.judge("e").unwrap();
         assert!(scratch.hides());
-        let skipped = scratch.1.skip_ranking("e").unwrap();
+        let skipped = scratch.1.skip_ranking("e", &draft).unwrap();
         assert!(skipped.skipped.is_some() && !scratch.hides());
-        assert_eq!(scratch.1.skip_ranking("e").unwrap(), skipped);
+        // Again, it keeps the moment of the first.
+        let again = scratch.1.skip_ranking("e", &skipped).unwrap();
+        assert_eq!(again.skipped, skipped.skipped);
         // The window that did not see the skip reads again; a ranking after it was not blind.
         let ranking = favourite(&draft, "a-1");
         assert!(scratch.1.submit_ranking("e", &ranking).is_err());
         let ranked = scratch
             .1
-            .submit_ranking("e", &favourite(&skipped, "a-1"))
+            .submit_ranking("e", &favourite(&again, "a-1"))
             .unwrap();
         assert!(ranked.ranked.is_some() && !ranked.blind);
 

@@ -1,8 +1,9 @@
 //! What the owner writes saves itself: shortly after the last key, and when the screen is left. Another window that
-//! saved first never costs a word: both texts are there until the owner chose.
+//! saved first never costs a word or a grade: both are there until the owner chose.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bench::Judgement;
@@ -99,14 +100,26 @@ impl Page {
         self.disputed.retain(|f| !f.is_same(mine, stored));
     }
 
-    /// This window saved, and more may have been typed since.
-    fn saved(&mut self, stored: Judgement) {
-        self.mine.order.clone_from(&stored.order);
-        self.mine.changed = stored.changed;
-        self.mine.ranked = stored.ranked;
-        self.mine.blind = stored.blind;
-        self.mine.skipped = stored.skipped;
-        self.stored = stored;
+    /// This window saved `sent`, and `stored` came of it. More may have been typed since.
+    fn saved(&mut self, sent: &Judgement, stored: Judgement) {
+        self.stored = sent.clone();
+        self.take(stored);
+    }
+
+    /// A save that was on its way when the screen was left is not another window's.
+    fn catch_up(&mut self, last: &Last) {
+        let last = last.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(last) = &*last
+            && last.id == self.id
+            && last.stored.changed > self.stored.changed
+        {
+            self.saved(&last.sent, last.stored.clone());
+        }
+    }
+
+    /// Something is not saved, or waits for the owner's choice.
+    fn is_open(&self) -> bool {
+        self.is_dirty() || !self.disputed.is_empty()
     }
 
     pub fn settle(&mut self, field: &Field, choice: Choice) {
@@ -131,13 +144,26 @@ impl Page {
         }
     }
 
-    /// Nobody is there to choose.
+    /// Nobody is there to choose: of two texts both are kept. Of two grades only the owner can choose one, and until
+    /// then the stored one stays.
     fn settle_all(&mut self) {
         for field in self.disputed.clone() {
-            self.settle(&field, Choice::Both);
+            if !matches!(field, Field::Grade(_)) {
+                self.settle(&field, Choice::Both);
+            }
         }
     }
 }
+
+/// The last save of this window that was stored.
+struct Written {
+    id: String,
+    sent: Judgement,
+    stored: Judgement,
+}
+
+/// Set on the thread that saves, so that the save after it knows of it, also when the screen was left in between.
+type Last = Arc<Mutex<Option<Written>>>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Said {
@@ -164,8 +190,10 @@ enum Answer {
 #[derive(Default)]
 pub struct State {
     page: RefCell<Option<Page>>,
-    /// Those that could not be saved when their screens were left, by the id of the benchmark.
+    /// Those that could not be saved when their screens were left, or have a grade to choose, by the id of the
+    /// benchmark.
     lost: RefCell<HashMap<String, Page>>,
+    last: Last,
     /// The id of the one that is being read.
     opening: RefCell<Option<String>>,
     timer: Timer,
@@ -208,10 +236,7 @@ fn answer(source: &dyn Source, id: &str, sent: &Judgement, act: Act) -> Answer {
     let written = match act {
         Act::Save => source.save_judgement(id, sent),
         Act::Submit => source.submit_ranking(id, sent),
-        // It writes no text: that goes first.
-        Act::Skip => source
-            .save_judgement(id, sent)
-            .and_then(|_| source.skip_ranking(id)),
+        Act::Skip => source.skip_ranking(id, sent),
     };
     match written {
         Ok(stored) => Answer::Stored(stored),
@@ -250,7 +275,8 @@ fn read(app: &App, id: String, then: impl FnOnce(&App) + Send + 'static) {
                 Ok(stored) => {
                     let mut page = Page::new(id, stored);
                     let kept = state.lost.borrow_mut().remove(&page.id);
-                    if let Some(kept) = kept {
+                    if let Some(mut kept) = kept {
+                        kept.catch_up(&state.last);
                         let theirs = std::mem::replace(&mut page, kept).stored;
                         page.take(theirs);
                     }
@@ -292,9 +318,9 @@ pub fn rest(app: &App) {
 }
 
 /// The folder of the benchmark is gone. There is nowhere to save to, but it may come back: what is not saved is kept.
-/// True: there is such a text.
+/// True: there is such a text or grade.
 pub fn gone(app: &App) -> bool {
-    let page = take(app).filter(Page::is_dirty);
+    let page = take(app).filter(Page::is_open);
     let has_text = page.is_some();
     let kept = page.map(|page| (page.id.clone(), page));
     app.rank().keep.lost.borrow_mut().extend(kept);
@@ -308,6 +334,7 @@ fn take(app: &App) -> Option<Page> {
     state.waiting.stop();
     state.opening.take();
     let mut page = state.page.take()?;
+    page.writing = None;
     page.settle_all();
     Some(page)
 }
@@ -351,20 +378,36 @@ fn send(app: &App, act: Act, then: impl FnOnce(&App) + Send + 'static) {
     state.timer.stop();
     state.open.set(state.open.get() + 1);
     let of = id.clone();
+    let last = state.last.clone();
     app.look_after(
-        move |source| answer(source, &id, &sent, act),
-        move |app, answer| {
+        move |source| {
+            let answer = answer(source, &id, &sent, act);
+            if let Answer::Stored(stored) = &answer {
+                let stored = stored.clone();
+                let sent = sent.clone();
+                *last.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(Written { id, sent, stored });
+            }
+            (answer, sent)
+        },
+        move |app, (answer, sent)| {
             let state = &app.rank().keep;
             state.open.set(state.open.get() - 1);
             // The screen was left meanwhile, and what was on it is saved by that.
             if state.page(|p| p.id == of) == Some(true) {
-                answered(app, act, answer, then);
+                answered(app, act, &sent, answer, then);
             }
         },
     );
 }
 
-fn answered(app: &App, act: Act, answer: Answer, then: impl FnOnce(&App) + Send + 'static) {
+fn answered(
+    app: &App,
+    act: Act,
+    sent: &Judgement,
+    answer: Answer,
+    then: impl FnOnce(&App) + Send + 'static,
+) {
     let state = &app.rank().keep;
     let with_page = |change: &dyn Fn(&mut Page)| {
         if let Some(page) = state.page.borrow_mut().as_mut() {
@@ -373,7 +416,7 @@ fn answered(app: &App, act: Act, answer: Answer, then: impl FnOnce(&App) + Send 
     };
     match answer {
         Answer::Stored(stored) => {
-            with_page(&|page| page.saved(stored.clone()));
+            with_page(&|page| page.saved(sent, stored.clone()));
             state.said.set(Said::Saved);
             if state.page(Page::is_dirty) == Some(true) {
                 state.said.set(Said::Nothing);
@@ -384,8 +427,9 @@ fn answered(app: &App, act: Act, answer: Answer, then: impl FnOnce(&App) + Send 
         Answer::Newer(theirs) => {
             with_page(&|page| page.take(theirs.clone()));
             match act {
-                Act::Save => save_in(app, Duration::ZERO),
-                Act::Skip => send(app, act, then),
+                Act::Skip if theirs.ranked.is_none() => send(app, act, then),
+                // Also a skip after another window submitted: the names show by that.
+                Act::Save | Act::Skip => save_in(app, Duration::ZERO),
                 // What is fixed now must be what the owner saw.
                 Act::Submit => app.kit().toast(if theirs.ranked.is_some() {
                     "Another window submitted the ranking first."
@@ -441,37 +485,55 @@ pub fn refreshed(app: &App, theirs: Option<&Judgement>) {
     }
 }
 
-/// The screen is left, or the window goes: what is not saved is saved now, and of two texts both are kept.
+/// The screen is left, or the window goes: what is not saved is saved now, of two texts both are kept, and a grade
+/// that waits for the owner's choice is kept until the ranking is opened again.
 pub fn leave(app: &App) {
-    let Some(page) = take(app).filter(Page::is_dirty) else {
+    let state = &app.rank().keep;
+    // Behind a save that is still on its way, the page may not look as it will be then: taking a grade back to what
+    // is stored is a change after it.
+    let is_behind = state.is_busy();
+    let Some(page) = take(app).filter(|p| is_behind || p.is_open()) else {
         return;
     };
-    let state = &app.rank().keep;
+    let last = state.last.clone();
     state.open.set(state.open.get() + 1);
     app.look_after(
-        move |source| save_all(source, page),
-        |app, failed| {
+        move |source| save_all(source, page, &last),
+        |app, saved| {
             let state = &app.rank().keep;
             state.open.set(state.open.get() - 1);
-            if let Err(failed) = failed {
-                let (page, trouble) = *failed;
-                let trouble = app.told(&page.id, trouble, words::NOT_WRITTEN);
-                state.lost.borrow_mut().insert(page.id.clone(), page);
-                app.kit().error(&format!(
-                    "Your notes were not saved: {trouble} Open the ranking again to save them."
-                ));
+            let keep = |page: Page| state.lost.borrow_mut().insert(page.id.clone(), page);
+            match saved {
+                Ok(undecided) => {
+                    undecided.map(keep);
+                }
+                Err(failed) => {
+                    let (page, trouble) = *failed;
+                    let trouble = app.told(&page.id, trouble, words::NOT_WRITTEN);
+                    keep(page);
+                    app.kit().error(&format!(
+                        "Your notes were not saved: {trouble} Open the ranking again to save them."
+                    ));
+                }
             }
         },
     );
 }
 
-fn save_all(source: &dyn Source, mut page: Page) -> Result<(), Box<(Page, String)>> {
+/// Gives the page back when the owner has a grade to choose on it.
+fn save_all(
+    source: &dyn Source,
+    mut page: Page,
+    last: &Last,
+) -> Result<Option<Page>, Box<(Page, String)>> {
+    page.catch_up(last);
     for _ in 0..TRIES {
         if !page.is_dirty() {
-            return Ok(());
+            break;
         }
-        match answer(source, &page.id, &page.to_send(), Act::Save) {
-            Answer::Stored(_) => return Ok(()),
+        let sent = page.to_send();
+        match answer(source, &page.id, &sent, Act::Save) {
+            Answer::Stored(stored) => page.saved(&sent, stored),
             Answer::Newer(theirs) => {
                 page.take(theirs);
                 page.settle_all();
@@ -479,5 +541,8 @@ fn save_all(source: &dyn Source, mut page: Page) -> Result<(), Box<(Page, String
             Answer::Failed(trouble) => return Err(Box::new((page, trouble))),
         }
     }
-    Err(Box::new((page, "Another window keeps saving.".into())))
+    if page.is_dirty() {
+        return Err(Box::new((page, "Another window keeps saving.".into())));
+    }
+    Ok((!page.disputed.is_empty()).then_some(page))
 }

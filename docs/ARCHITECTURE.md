@@ -554,6 +554,10 @@ only reads (`notes`).
   the same ones. It needs every run ended.
 - Every write takes `judgement.lock` and gives a greater `changed` (Unix milliseconds). A save that was read before
   the last write is refused, so that one window cannot drop the text of another.
+- `labels` is the list of the letters. In a file with grades it is at `letters`, and `labels` is a text that says to
+  open it with 0.2.0: 0.1.0 and 0.1.1 drop what they do not know when they write, but cannot read a text there, so they
+  show the benchmark as damaged and write nothing. A file with grades and a list at `labels` is read too (a preview of
+  0.2.0 wrote it); the window writes such files anew when it first looks at the store (`Store::protect_grades`).
 - `grades` holds the owner's grade of each graded result: `run` and `grade`, a whole number from 1 to 10 (`GRADES`), in
   the order of the letters. A save refuses another number, a run without a letter and a run named twice. A grade can
   be changed or taken back until the ranking is submitted.
@@ -564,7 +568,8 @@ only reads (`notes`).
 - A judgement without grades, such as one made before (the field is then missing), keeps its `order`: it is saved,
   submitted and ranked as before, and takes no grades once submitted.
 - `save_judgement` keeps `ranked`, `blind` and `skipped` as stored. After `submit_ranking` the grades, the order and the
-  letters are fixed; notes stay editable. `skip_ranking` shows the names without a ranking.
+  letters are fixed; notes stay editable. `skip_ranking` shows the names without a ranking, and saves the grades and
+  notes given to it in the same write.
 - `NewExperiment.human_first` (in `experiment.json`): `Experiment::hides_names` is true from the start, as the first
   pictures come early, until the owner ranked or skipped; both need all pictures. The window and `bbench` then hide who
   is who, and the review's scores. No process waits for the owner: it is only this state. When every build failed,
@@ -585,8 +590,9 @@ only reads (`notes`).
 - Grades and notes save themselves 0.8 s after the last change and when the screen is left (`rank/keep.rs`). When
   another window saved first, `rank/merge.rs` joins both, each grade and each text for itself; one that both changed
   waits for the owner's choice, and nothing is written over before. While a grade waits for that choice, or the grades
-  are not those the owner said yes to, they cannot be submitted. What could not be saved is kept for each benchmark
-  until its ranking is opened again.
+  are not those the owner said yes to, they cannot be submitted. When the screen is left while a choice is open, both
+  texts are kept, but of two grades the stored one stays. What could not be saved, and each grade that waits, is kept
+  in the window for each benchmark until its ranking is opened again; before the window closes on it, it asks.
 - `figures::human_ranking` orders the versions by their mean grade and then by the wins of their results over those of
   the others; without grades by the wins alone. The rules are in `docs/AGENT-GUIDE.md`, "notes". It is never mixed with
   `figures::ranking`.

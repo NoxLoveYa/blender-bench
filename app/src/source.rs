@@ -57,8 +57,8 @@ pub trait Source: Send + Sync {
     fn save_judgement(&self, id: &str, judgement: &Judgement) -> Result<Judgement>;
     /// Fixes the order, and saves the notes with it.
     fn submit_ranking(&self, id: &str, judgement: &Judgement) -> Result<Judgement>;
-    /// The names may show without a ranking.
-    fn skip_ranking(&self, id: &str) -> Result<Judgement>;
+    /// The names may show without a ranking. Saves the notes with it, in the same write.
+    fn skip_ranking(&self, id: &str, judgement: &Judgement) -> Result<Judgement>;
     /// Whoever started it.
     fn stop(&self, id: &str) -> Result<()>;
     /// Quick.

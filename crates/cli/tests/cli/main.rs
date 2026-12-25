@@ -1481,10 +1481,8 @@ fn a_blind_wait_names_no_run_and_gives_no_time() {
     tells_nothing(&said);
 
     // Once the names show, it is as ever.
-    bench::Store::open(&bench.root)
-        .unwrap()
-        .skip_ranking(&id)
-        .unwrap();
+    let store = bench::Store::open(&bench.root).unwrap();
+    store.skip_ranking(&id, &store.judge(&id).unwrap()).unwrap();
     let said = bench.ok(&["wait", &id]);
     assert_eq!(
         (&said["runs"][0]["id"], &said["runs"][1]["id"]),

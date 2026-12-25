@@ -999,11 +999,11 @@ impl Source for Demo {
         })
     }
 
-    fn skip_ranking(&self, id: &str) -> Result<Judgement> {
+    fn skip_ranking(&self, id: &str, given: &Judgement) -> Result<Judgement> {
         self.judged(id, |_, stored, now| {
             Ok(Judgement {
                 skipped: Some(now),
-                ..stored
+                ..judgements::saved(stored, given)?
             })
         })
     }

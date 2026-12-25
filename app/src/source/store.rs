@@ -108,8 +108,10 @@ impl Source for Disk {
         let store = self.store()?;
         // With the first look, off the UI thread.
         self.swept.call_once(|| {
-            if let Err(e) = store.finish_removals() {
-                eprintln!("{e}");
+            for tidied in [store.finish_removals(), store.protect_grades()] {
+                if let Err(e) = tidied {
+                    eprintln!("{e}");
+                }
             }
             Snapshots::sweep(&copies());
         });
@@ -190,8 +192,8 @@ impl Source for Disk {
         self.store()?.submit_ranking(id, judgement)
     }
 
-    fn skip_ranking(&self, id: &str) -> Result<Judgement> {
-        self.store()?.skip_ranking(id)
+    fn skip_ranking(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
+        self.store()?.skip_ranking(id, judgement)
     }
 
     fn stop(&self, id: &str) -> Result<()> {

@@ -21,6 +21,8 @@ Changed:
 
 - A model with a texture that cannot be used shows without that texture.
 - In narrow windows the angles of a model are in one menu, so that they no longer cover it.
+- Once a benchmark has grades, Blender Bench 0.1.0 and 0.1.1 show it as damaged, so that they cannot drop the grades.
+  Close them and use 0.2.0.
 
 Known limits:
 

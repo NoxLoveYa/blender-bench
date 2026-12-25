@@ -45,6 +45,8 @@ pub struct Bench {
     copies: Snapshots,
     /// Why nothing can be saved, started, stopped or given up now; "" when it can.
     pub refuses: Mutex<&'static str>,
+    /// What another window writes about all of it just as the names are shown: the answer to the skip holds it.
+    pub with_skip: Mutex<&'static str>,
     /// While a test holds it, a removal does not end.
     pub removal: Mutex<()>,
 }
@@ -76,6 +78,7 @@ impl Bench {
             renders: Mutex::default(),
             models: Mutex::default(),
             refuses: Mutex::default(),
+            with_skip: Mutex::default(),
             removal: Mutex::default(),
         }
     }
@@ -260,8 +263,19 @@ impl Source for Bench {
     fn submit_ranking(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
         self.disk.submit_ranking(id, judgement)
     }
-    fn skip_ranking(&self, id: &str) -> Result<Judgement> {
-        self.disk.skip_ranking(id)
+    fn skip_ranking(&self, id: &str, judgement: &Judgement) -> Result<Judgement> {
+        self.allowed()?;
+        let stored = self.disk.skip_ranking(id, judgement)?;
+        match std::mem::take(&mut *self.with_skip.lock().unwrap()) {
+            "" => Ok(stored),
+            overall => self.disk.save_judgement(
+                id,
+                &Judgement {
+                    overall: overall.into(),
+                    ..stored
+                },
+            ),
+        }
     }
     fn stop(&self, id: &str) -> Result<()> {
         self.allowed()?;
