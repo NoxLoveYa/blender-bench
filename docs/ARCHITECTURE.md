@@ -353,6 +353,39 @@ drawn as wire or box is left out too.
 `photograph.py` exits 3 when the model's files are at fault (the run is `Failed`, with the reason in `shots/broken.txt`).
 Any other failure leaves the run `Built`, and the next start tries again.
 
+## The live viewer
+
+`crates/viewer` draws `.glb` files into RGBA pixels, for 1 to 18 viewports at once. It knows neither the window nor
+`bench`; the window will only show its pixels. No other crate uses it yet.
+
+- **What it draws**: glTF's metal and roughness materials with all their textures, vertex colours, cutouts, see-through
+  surfaces and clearcoat, a rigged or animated model at rest. Not shown: animation, points and lines, the lights and
+  cameras of the file, and extensions that it does not know. A file that requires one, such as Draco or KTX2, is an
+  error.
+- **Framing**: that of `photograph.py`, orthographic and with the `pitches` of the case, so a viewport at yaw 35 and
+  pitch 25 shows what the flat picture shows. `camera.rs` repeats its `framing`: change both together. A `Camera` holds
+  no size of a model, so one state shows all models equally large.
+- **Light**: a studio made in the shader (`studio` of `shader.wgsl`), nothing in a file. Its key, fill and rim stand
+  where the suns of `photograph.py` do and turn with the camera, but they are softboxes, as metal needs something to
+  mirror. Key and rim cast shadows; crevices and the ground under the model are darker. Colours as in `Standard` up to
+  0.8, then a soft end instead of clipping.
+- **Threads**: `show` says what all viewports want and returns at once. It replaces the last ask, so a drag never queues
+  pictures. One thread draws and gives every event; three of the lowest priority read, unpack and upload, first what
+  shows nothing yet. A load that nobody wants any more ends at its next step.
+- **Memory**: the models take 2 GB on the card at most, for a moment more while one is loaded again in another size.
+  Those shown share it equally, and those not shown stay until the room is needed, the longest unseen going first. A
+  texture is at most about 3 times as wide as the shorter side of its viewport, times the zoom, and smaller if the share
+  is too small. A model comes in the size for a small viewport and is loaded again when a large one or a zoom needs
+  more.
+- **Files**: read whole and closed before anything in them is looked at, so a benchmark can be removed while its models
+  are shown. `forget` also waits for one that is being read. Nothing in a file is trusted (`glb.rs`): each offset is
+  checked, there are limits for the numbers, triangles and pixels in it, and a file that names another file is refused.
+- **Errors**: `Failed` is one model, and the others go on. `Lost` is the graphics card (none, only a software one, or
+  lost while drawing) and the end of this viewer: the window shows the flat pictures. The text of an error tells
+  nothing of the file and may stand in a blind ranking; `detail()` may name what is in it and must not.
+
+`cargo run --release -p viewer --example measure -- <folder> <a.glb> ...` writes pictures and prints times, without a
+window.
 ## Reviews
 
 A review is asked for by `NewExperiment.review` (written as `review-1` when the experiment is made) or `Store::review`

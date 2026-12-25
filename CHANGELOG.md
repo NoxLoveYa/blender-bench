@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `crates/viewer` draws a result's `.glb` live from any side, for many viewports at once. The window does not use it yet.
+
 ## 0.1.1 - 2026-12-25
 
 - A benchmark that is not running can be removed from the list: its results, pictures, ranking and notes, its work
