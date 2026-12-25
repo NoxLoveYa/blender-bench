@@ -412,12 +412,22 @@ pub fn summary(experiment: &Experiment, status: &Status) -> Value {
     })
 }
 
+/// Round by round, the versions in their order: the order they are built in can be mixed for a blind ranker, and
+/// is not told.
+fn listed(experiment: &Experiment) -> Vec<&Run> {
+    let mut runs: Vec<&Run> = experiment.runs.iter().collect();
+    runs.sort_by_key(|r| {
+        let version = experiment.versions.iter().position(|v| v.id == r.version);
+        (r.number, version)
+    });
+    runs
+}
+
 /// With the state of each run, as `wait` gives it.
 pub fn brief(experiment: &Experiment, status: &Status) -> Value {
     let mut value = summary(experiment, status);
-    value["runs"] = experiment
-        .runs
-        .iter()
+    value["runs"] = listed(experiment)
+        .into_iter()
         .map(|r| Value::Object(short_run(r, status.running)))
         .collect();
     value["reviews"] = experiment
@@ -461,9 +471,8 @@ pub fn whole(experiment: &Experiment, status: &Status) -> Value {
     }
     value["case"] = case(&experiment.case, &experiment.case_dir);
     value["versions"] = json!(versions);
-    value["runs"] = experiment
-        .runs
-        .iter()
+    value["runs"] = listed(experiment)
+        .into_iter()
         .map(|r| run(r, &experiment.case, status.running))
         .collect();
     value["reviews"] = experiment

@@ -388,7 +388,7 @@ fn attempt(
             fs::create_dir_all(folder).map_err(at(folder))?;
             note_work(&run.dir, folder)?;
             let agent_prompt = fill(work, version, provider, folder)?;
-            let text = prompt::build(&experiment.case, &experiment.case_dir, &agent::blender())?;
+            let text = prompt::build(experiment, &agent::blender())?;
             (run.dir.join("prompt.md"), text, agent_prompt)
         }
         Some(_) => (
@@ -592,6 +592,30 @@ mod tests {
             .output()
             .unwrap();
         assert!(made.status.success(), "{made:?}");
+    }
+
+    #[test]
+    fn renders_held_open_do_not_stop_the_end_of_a_build() {
+        let base = env::temp_dir().join(format!("bench-held-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, run) = (base.join("work"), base.join("run"));
+        let folder = root.join(A).join(B);
+        fs::create_dir_all(folder.join("out")).unwrap();
+        fs::create_dir_all(folder.join("views")).unwrap();
+        fs::create_dir_all(&run).unwrap();
+        fs::write(folder.join("out/a.png"), "a").unwrap();
+        fs::write(folder.join("views/b.png"), "b").unwrap();
+        // What `Renders` holds for a moment, here all the way through.
+        let _files = ["out/a.png", "views/b.png"].map(|f| File::open(folder.join(f)).unwrap());
+        let mut listing = fs::read_dir(folder.join("views")).unwrap();
+        assert!(listing.next().is_some());
+        keep(&folder, &run).unwrap();
+        remove_under(&root, &folder);
+        assert!(run.join("out/a.png").is_file() && run.join("work/views/b.png").is_file());
+        assert!(!root.join(A).exists());
+        drop(listing);
+        drop(_files);
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

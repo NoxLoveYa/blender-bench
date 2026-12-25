@@ -7,13 +7,14 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::files::{at, copy_dir, entries, is_link, patiently, write_json, write_text};
+use crate::letters::shuffled;
 use crate::places::state_dir;
 use crate::store::{self, ExperimentFile, check_id};
 use crate::{
     Case, Experiment, MOST_MINUTES, NewExperiment, Outcome, Result, ReviewState, SkillCommit,
     Skills, Store, Version,
 };
-use crate::{process, reviews};
+use crate::{process, prompt, reviews};
 
 const SKILLS_REPO: &str = r"D:\Project\blender-dev-agents";
 
@@ -256,10 +257,14 @@ pub fn check_links(folder: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The first of every version, then the second of every version.
-fn run_order(versions: &[String], repeats: u32) -> Vec<String> {
+/// The first of every version, then the second of every version. `mixed` draws the order of the versions anew in each
+/// round, so that the first builds a blind ranker sees are not those of the first versions.
+fn run_order(versions: &[String], repeats: u32, mixed: bool) -> Vec<String> {
     (1..=repeats)
-        .flat_map(|n| versions.iter().map(move |v| format!("{v}-{n}")))
+        .flat_map(|n| {
+            let round = versions.iter().map(|v| format!("{v}-{n}")).collect();
+            if mixed { shuffled(round) } else { round }
+        })
         .collect()
 }
 
@@ -281,6 +286,7 @@ fn fill(
             extract_frames(&file)?;
         }
     }
+    prompt::freeze(folder)?;
     let repo = skills_repo()?;
     for version in versions {
         let target = folder.join("versions").join(&version.id);
@@ -292,7 +298,7 @@ fn fill(
         }
         write_json(&target.join("version.json"), version)?;
     }
-    let runs = run_order(&new.versions, new.repeats);
+    let runs = run_order(&new.versions, new.repeats, new.human_first);
     for run in &runs {
         let dir = folder.join("runs").join(run);
         fs::create_dir_all(&dir).map_err(at(&dir))?;
@@ -436,9 +442,24 @@ mod tests {
     fn every_version_gets_its_first_build_before_any_second() {
         let versions = ["a".to_string(), "b-1".to_string()];
         assert_eq!(
-            run_order(&versions, 3),
+            run_order(&versions, 3, false),
             ["a-1", "b-1-1", "a-2", "b-1-2", "a-3", "b-1-3"]
         );
+    }
+
+    #[test]
+    fn a_mixed_order_still_builds_every_version_once_in_each_round() {
+        let versions: Vec<String> = (0..8).map(|v| format!("v{v}")).collect();
+        let order = run_order(&versions, 3, true);
+        // The same in all three rounds by chance: once in 10^13.
+        assert_ne!(order, run_order(&versions, 3, false));
+        assert_eq!(order.len(), 24);
+        for (n, round) in (1..).zip(order.chunks(8)) {
+            let mut round = round.to_vec();
+            round.sort();
+            let all: Vec<String> = versions.iter().map(|v| format!("{v}-{n}")).collect();
+            assert_eq!(round, all);
+        }
     }
 
     #[test]
@@ -543,6 +564,16 @@ mod tests {
             fs::read_to_string(experiment.case_dir.join("prompt.md")).unwrap(),
             "A box."
         );
+        // Every build is told how to run Blender; a benchmark from before there was such a text goes on without.
+        let text = || prompt::build(&experiment, Path::new("blender.exe")).unwrap();
+        assert!(text().contains("always on the GPU"));
+        fs::remove_file(
+            root.join("experiments")
+                .join(&id)
+                .join("running-blender.md"),
+        )
+        .unwrap();
+        assert!(!text().contains("always on the GPU"));
         assert_eq!(experiment.title, "Box");
         assert_eq!(experiment.versions, [version]);
         let runs: Vec<_> = experiment

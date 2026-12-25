@@ -91,8 +91,13 @@ pub fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 
 /// Whether it is a junction, a symlink or another reparse point: what is behind it is somewhere else.
 pub fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| is_reparse(&m))
+}
+
+/// `is_link` of what was looked up already, as by a listing.
+pub fn is_reparse(found: &fs::Metadata) -> bool {
     const REPARSE_POINT: u32 = 0x400;
-    fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & REPARSE_POINT != 0)
+    found.file_attributes() & REPARSE_POINT != 0
 }
 
 /// The files and folders that `ours` picks by name, in `folder` and at most `depth` folders below it, but not below a
