@@ -40,6 +40,13 @@ pub fn is_lost(outcome: &Outcome) -> bool {
     outcome.state == State::Waiting && outcome.lost
 }
 
+/// Whether any build was ever begun, however far it came.
+pub fn is_begun(experiment: &Experiment) -> bool {
+    let mut outcomes = experiment.runs.iter().map(|r| &r.outcome);
+    // One that was cut off waits again, with the time it began.
+    outcomes.any(|o| o.state != State::Waiting || o.started.is_some() || o.lost)
+}
+
 /// How many builds are lost.
 pub fn lost(experiment: &Experiment) -> usize {
     let outcomes = experiment.runs.iter().map(|r| &r.outcome);

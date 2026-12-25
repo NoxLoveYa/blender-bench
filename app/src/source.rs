@@ -34,6 +34,8 @@ pub trait Source: Send + Sync {
     fn experiment(&self, id: &str) -> Result<Experiment>;
     /// Where its files are, also when they do not read.
     fn folder(&self, id: &str) -> PathBuf;
+    /// The benchmark and all that is its own, for good: `bench::Store::remove_experiment`.
+    fn remove_experiment(&self, id: &str) -> Result<()>;
     fn create(&self, new: &NewExperiment) -> Result<String>;
     /// Does every run that is left, in the background, also after this window is gone. `asked` is the moment of the
     /// click, here and below: a stop that came later wins.

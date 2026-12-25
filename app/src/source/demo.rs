@@ -827,6 +827,17 @@ impl Source for Demo {
         Path::new("demo").join(id)
     }
 
+    fn remove_experiment(&self, id: &str) -> Result<()> {
+        let mut state = self.state();
+        if state.running.iter().any(|r| r == id) {
+            return Err(format!("\"{id}\" is running."));
+        }
+        state.changes += 1;
+        state.experiments.retain(|e| e.id != id);
+        state.damaged.retain(|d| d != id);
+        Ok(())
+    }
+
     fn create(&self, new: &NewExperiment) -> Result<String> {
         let mut state = self.state();
         let case = state

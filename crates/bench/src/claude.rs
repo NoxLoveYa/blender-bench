@@ -10,7 +10,7 @@ use std::process::Command;
 use serde_json::Value;
 
 use crate::agent::{self, Ending, Part, Session};
-use crate::files::{at, find_named, remove_named};
+use crate::files::{at, entries, find_named, is_link, remove_named};
 use crate::places::{home, state_dir, testing};
 use crate::result::{self, ResultLine};
 use crate::{Result, Reviewer, Version};
@@ -227,10 +227,11 @@ pub fn folder_of(transcript: &Path) -> io::Result<Option<String>> {
     Ok(None)
 }
 
-/// Removes these transcripts of the session `id`, and in the project folder of each what else has its name and the
-/// folder `<id>`. Nothing in any other project.
+/// Removes these transcripts of the session `id`, in the project folder of each what else has its name and the folder
+/// `<id>`, and that project folder once nothing is left in it. Nothing in any other project.
 pub fn forget(id: &str, records: &[PathBuf]) -> Result<()> {
     let prefix = format!("{id}.");
+    let projects = config_dir().join("projects");
     for project in records.iter().filter_map(|record| record.parent()) {
         remove_named(project, 0, &|name, is_dir| {
             if is_dir {
@@ -239,8 +240,31 @@ pub fn forget(id: &str, records: &[PathBuf]) -> Result<()> {
                 name.starts_with(&prefix)
             }
         })?;
+        if project != projects {
+            // Fails on a folder with anything in it.
+            let _ = fs::remove_dir(project);
+        }
     }
     Ok(())
+}
+
+/// Removes the project folder of work in `work` once it is empty, also when its transcript went long ago. Its name is
+/// the folder's path with `-` for what is not a letter or digit, so it ends in the two random names of `work`. One of a
+/// path so long that Claude Code cuts the name is not found, and stays.
+pub fn forget_empty(work: &Path) {
+    let (Some(parent), Some(folder)) = (work.parent().and_then(Path::file_name), work.file_name())
+    else {
+        return;
+    };
+    let end = format!("-{}-{}", parent.to_string_lossy(), folder.to_string_lossy());
+    for project in entries(&config_dir().join("projects")).unwrap_or_default() {
+        let ours = project
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with(&end));
+        if ours && !is_link(&project) {
+            let _ = fs::remove_dir(&project);
+        }
+    }
 }
 
 pub fn ending(log: &str, stderr: &str) -> Ending {

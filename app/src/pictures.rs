@@ -1,7 +1,7 @@
 //! Pictures from disk, scaled to the size they are shown at, and the ones kept in memory.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use image::RgbaImage;
 use image::imageops::{self, FilterType};
@@ -130,6 +130,17 @@ impl Cache {
             };
             self.bytes -= self.kept.remove(&oldest).map_or(0, |k| k.bytes);
         }
+    }
+
+    /// Those of a benchmark that was removed.
+    pub fn forget_under(&mut self, folder: &Path) {
+        self.kept.retain(|want, kept| {
+            let stays = !want.path.starts_with(folder);
+            if !stays {
+                self.bytes -= kept.bytes;
+            }
+            stays
+        });
     }
 
     /// What could not be read may be there now.

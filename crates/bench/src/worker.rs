@@ -25,10 +25,10 @@ const FOR_AGAIN: &str = "--bench-again";
 /// Held by a runner while it works.
 pub const LOCK: &str = "lock";
 /// Held by a worker that works, until its process is gone.
-const ALIVE: &str = "alive";
+pub const ALIVE: &str = "alive";
 /// Held by one request at a time, from before it looks at the stop until its worker has answered: `stop` sees a start
 /// under way, and no other request comes in between.
-const STARTING: &str = "starting";
+pub const STARTING: &str = "starting";
 /// There: the runner stops. It says when that was asked for, in nanoseconds since 1970, with `IDLE` behind when
 /// nothing was at work. A start asked for later removes it.
 pub const STOP: &str = "stop";
@@ -38,7 +38,7 @@ const IDLE: &str = "idle";
 const STOPPED_AT: &str = "stopped-at";
 /// Held for a moment to write `STOP`, or to read it and then remove it, so that no newer one is lost in between; also
 /// while a session is started, and while the note of a start is claimed or taken back.
-const STOP_LOCK: &str = "stop.lock";
+pub const STOP_LOCK: &str = "stop.lock";
 /// A stop this far ahead of the clock is from before the clock was set back: no start gives way to it.
 const AHEAD: Duration = Duration::from_secs(60);
 /// Why a start gives way to a stop.

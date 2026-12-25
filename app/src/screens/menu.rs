@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use slint::{ComponentHandle as _, ModelRc};
+use slint::{ComponentHandle as _, Model as _, ModelRc};
 
 use crate::App;
 use crate::reviews;
@@ -24,6 +24,7 @@ enum Act {
     /// The other way out of such a run.
     LeaveOut(String),
     Stop(String),
+    Remove(String),
     Folder(PathBuf),
     Details(usize),
     Compare(String),
@@ -53,7 +54,12 @@ pub fn connect(app: &App) {
         }
         let window = this.window();
         let card = window.global::<CardMenu>();
-        card.set_rows(rows(&this, &group, index));
+        let rows = rows(&this, &group, index);
+        // None of one that is being removed.
+        if rows.row_count() == 0 {
+            return false;
+        }
+        card.set_rows(rows);
         card.set_name("More".into());
         true
     });
@@ -82,8 +88,20 @@ fn row(text: &str, icon: slint::SharedString) -> MenuRow {
     }
 }
 
+fn removes(icons: &Icons, id: &str) -> (MenuRow, Act) {
+    let remove = MenuRow {
+        gap: true,
+        ..row("Remove", icons.get_trash())
+    };
+    (remove, Act::Remove(id.to_owned()))
+}
+
 fn of_listed(app: &App, icons: &Icons, id: &str) -> Vec<(MenuRow, Act)> {
     app.data(|data| {
+        if data.is_removing(id) {
+            return Vec::new();
+        }
+        let removable = !data.is_running(id) && !data.is_changing(id);
         if let Some(damaged) = data.damaged(id) {
             let folder = (
                 row("Open its folder", icons.get_link_out()),
@@ -91,7 +109,8 @@ fn of_listed(app: &App, icons: &Icons, id: &str) -> Vec<(MenuRow, Act)> {
             );
             let stop = (row("Stop", icons.get_pause()), Act::Stop(id.to_owned()));
             let stop = data.is_running(id).then_some(stop);
-            return stop.into_iter().chain([folder]).collect();
+            let remove = removable.then(|| removes(icons, id));
+            return stop.into_iter().chain([folder]).chain(remove).collect();
         }
         let Some(experiment) = data.experiment(id) else {
             return Vec::new();
@@ -154,6 +173,9 @@ fn of_listed(app: &App, icons: &Icons, id: &str) -> Vec<(MenuRow, Act)> {
             };
             rows.push((open, Act::Folder(folder.to_path_buf())));
         }
+        if removable {
+            rows.push(removes(icons, &experiment.id));
+        }
         rows
     })
 }
@@ -172,6 +194,13 @@ fn of_opened(app: &App, icons: &Icons) -> Vec<(MenuRow, Act)> {
             row("Open its folder", icons.get_link_out()),
             Act::Folder(folder),
         ));
+    }
+    let removable = app.data(|d| {
+        let id = &d.opened()?.id;
+        (!d.is_running(id) && !d.is_changing(id)).then(|| id.clone())
+    });
+    if let Some(id) = removable {
+        rows.push(removes(icons, &id));
     }
     rows
 }
@@ -212,6 +241,7 @@ fn pick(app: &App, index: i32) {
         Some(Act::BuildAgain(run)) => app.ask_to_build_again(run),
         Some(Act::LeaveOut(run)) => app.ask_to_leave_out(run),
         Some(Act::Stop(id)) => app.ask_to_stop(id),
+        Some(Act::Remove(id)) => app.ask_to_remove(id),
         Some(Act::Folder(folder)) => app.open_folder(folder),
         Some(Act::Details(index)) => runs::show_details(app, index),
         Some(Act::Compare(run)) => {

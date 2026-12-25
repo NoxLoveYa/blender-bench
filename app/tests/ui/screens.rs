@@ -136,3 +136,39 @@ fn a_new_benchmark_starts_and_shows_its_runs() {
         .count();
     assert_eq!(live, 2);
 }
+
+#[test]
+fn a_benchmark_is_removed_only_after_the_question() {
+    let opened = open(1280, 800);
+    let home = opened.window.global::<Home>();
+    let question = opened.window.global::<Question>();
+    let ids = || -> Vec<_> { home.get_rows().iter().map(|r| r.id).collect() };
+    let before = ids();
+    let i = home.get_rows().iter().position(|r| r.removable).unwrap();
+    let title = home.get_rows().row_data(i).unwrap().title;
+
+    home.invoke_remove_asked(i as i32);
+    opened.settle();
+    assert!(question.get_open() && question.get_title().contains(title.as_str()));
+    // Enter is the button that keeps it.
+    nuk::testing::press(slint::platform::Key::Return);
+    opened.settle();
+    assert!(!question.get_open());
+    assert_eq!(ids(), before);
+
+    home.invoke_remove_asked(i as i32);
+    question.invoke_answered(Answer::Far);
+    opened.settle();
+    assert_eq!(ids(), [&before[..i], &before[i + 1..]].concat());
+
+    // From inside one, as by its menu: the window goes back to the list, without it.
+    let id = home.get_rows().iter().find(|r| r.removable).unwrap().id;
+    opened.app.open(&id);
+    opened.settle();
+    assert_ne!(opened.app.screen(), Screen::Home);
+    opened.app.ask_to_remove(id.to_string());
+    question.invoke_answered(Answer::Far);
+    opened.settle();
+    assert_eq!(opened.app.screen(), Screen::Home);
+    assert!(!ids().contains(&id));
+}

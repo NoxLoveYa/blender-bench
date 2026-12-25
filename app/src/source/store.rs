@@ -4,6 +4,7 @@ use std::fs::{self, Metadata};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Once;
 use std::time::SystemTime;
 
 use bench::{
@@ -19,18 +20,22 @@ const COMMITS: usize = 40;
 pub struct Disk {
     /// Why there is none, else.
     store: Result<Store>,
+    /// What a crash left of a removal is finished once.
+    swept: Once,
 }
 
 impl Disk {
     pub fn open() -> Self {
         Self {
             store: Store::find(),
+            swept: Once::new(),
         }
     }
 
     pub fn at(root: &Path) -> Self {
         Self {
             store: Store::open(root),
+            swept: Once::new(),
         }
     }
 
@@ -80,7 +85,14 @@ impl Source for Disk {
     }
 
     fn ids(&self) -> Result<Vec<String>> {
-        self.store()?.experiment_ids()
+        let store = self.store()?;
+        // With the first look, off the UI thread.
+        self.swept.call_once(|| {
+            if let Err(e) = store.finish_removals() {
+                eprintln!("{e}");
+            }
+        });
+        store.experiment_ids()
     }
 
     /// Each outcome, review and judgement is written as a new file, so its time and size tell. A refused review also
@@ -115,6 +127,10 @@ impl Source for Disk {
 
     fn folder(&self, id: &str) -> PathBuf {
         self.experiments_dir().unwrap_or_default().join(id)
+    }
+
+    fn remove_experiment(&self, id: &str) -> Result<()> {
+        self.store()?.remove_experiment(id)
     }
 
     fn create(&self, new: &NewExperiment) -> Result<String> {

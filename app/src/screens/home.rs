@@ -34,6 +34,9 @@ pub fn connect(app: &App) {
         let Some(id) = id_at(&this, i) else {
             return;
         };
+        if this.data(|d| d.is_removing(&id)) {
+            return;
+        }
         // Its folder is all there is to look at in a damaged one.
         match this.data(|d| d.damaged(&id).map(|d| d.folder.clone())) {
             Some(folder) => this.open_folder(folder),
@@ -52,6 +55,12 @@ pub fn connect(app: &App) {
         }
     });
     let this = app.clone();
+    home.on_remove_asked(move |i| {
+        if let Some(id) = id_at(&this, i) {
+            this.ask_to_remove(id);
+        }
+    });
+    let this = app.clone();
     home.on_retried(move || this.refresh());
     let this = app.clone();
     home.on_sized(move |width, height| {
@@ -66,6 +75,24 @@ pub fn connect(app: &App) {
 pub fn id_at(app: &App, row: i32) -> Option<String> {
     let row = usize::try_from(row).ok()?;
     Some(app.home().rows.row_data(row)?.id.into())
+}
+
+/// The number of the row of this benchmark.
+pub fn row_of(app: &App, id: &str) -> Option<usize> {
+    app.home().rows.iter().position(|row| row.id == id)
+}
+
+/// The keys go back to the list: to the row in place of the one that went, if the chosen one did.
+pub fn focus(app: &App, row: Option<usize>) {
+    let window = app.window();
+    let home = window.global::<Home>();
+    let last = app.home().rows.row_count().checked_sub(1);
+    if home.get_current() < 0
+        && let Some((row, last)) = row.zip(last)
+    {
+        home.set_current(row.min(last) as i32);
+    }
+    home.set_refocus(home.get_refocus() + 1);
 }
 
 /// One finished result of each of the first versions; `None` for a version without one.
@@ -105,6 +132,8 @@ pub fn redraw(app: &App) {
         app.want(app.data(|d| {
             d.experiments
                 .iter()
+                // None of its files is opened while it is removed.
+                .filter(|e| !d.is_removing(&e.id))
                 .flat_map(|e| wants(app, e))
                 .flatten()
                 .collect()
@@ -126,6 +155,7 @@ pub fn draw(app: &App) {
         let rows = damaged(true)
             .chain(data.experiments.iter().map(|e| row(app, data, &icons, e)))
             .chain(damaged(false))
+            .map(|row| removal(data, &icons, row))
             .collect::<Vec<_>>();
         let line = words::benchmarks(rows.len(), data.running.len(), data.damaged.len());
         (rows, line)
@@ -150,6 +180,18 @@ pub fn draw(app: &App) {
     if let Some(index) = of_menu {
         menu.set_index(index);
     }
+}
+
+/// Whether the row has its bin, or says that it is being removed and offers nothing else.
+fn removal(data: &Data, icons: &Icons, mut row: HomeRow) -> HomeRow {
+    row.removable = !data.is_running(&row.id) && !data.is_changing(&row.id);
+    row.removing = data.is_removing(&row.id);
+    if row.removing {
+        row.state = "Removing".into();
+        row.icon = icons.get_trash();
+        row.action = "".into();
+    }
+    row
 }
 
 fn damaged_row(data: &Data, icons: &Icons, damaged: &Damaged) -> HomeRow {
@@ -188,7 +230,7 @@ fn row(app: &App, data: &Data, icons: &Icons, experiment: &Experiment) -> HomeRo
         ("Running", icons.get_play())
     } else if counts.is_finished() {
         ("Finished", icons.get_check_circle())
-    } else if reviews::ended(counts) + reviews::lost(experiment) == 0 {
+    } else if !reviews::is_begun(experiment) {
         ("Not started", icons.get_clock())
     } else {
         ("Stopped", icons.get_pause())

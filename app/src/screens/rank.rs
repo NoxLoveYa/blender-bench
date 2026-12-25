@@ -229,6 +229,11 @@ pub fn gone(app: &App) -> bool {
     keep::gone(app)
 }
 
+/// The user removed this benchmark: texts of it that could not be saved go with it.
+pub fn forget(app: &App, id: &str) {
+    app.rank().keep.forget(id);
+}
+
 /// One step back: from the large results to all of them. False: the screen itself is left.
 pub fn back(app: &App) -> bool {
     let is_deep = app.rank().now.borrow().view != RankView::All;

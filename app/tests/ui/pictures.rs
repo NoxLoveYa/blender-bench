@@ -1,6 +1,7 @@
 //! The pictures a person judges the window by. They go to `BENCH_PICTURES`, else to the target folder.
 
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use blender_bench::ui::{
 use nuk::testing::{self, resize};
 use slint::{ComponentHandle as _, Model as _};
 
+use crate::bench_on_disk::Bench;
 use crate::support::{NOW, Opened, open, open_with};
 
 pub fn save(opened: &Opened, name: &str) {
@@ -480,4 +482,51 @@ fn a_build_that_was_cut() {
             answer_no();
         }
     }
+}
+
+/// The bins of the list, the question, a row that is being removed, and one that was stopped after a few builds.
+#[test]
+fn removal() {
+    let bench = Bench::new("pictures-removal");
+    bench.add("running", "Do the skills help?", "", 100, true);
+    bench.add("stopped", "Stopped after a few builds", "", 200, false);
+    bench.write_outcome(
+        "stopped",
+        "opus-1",
+        r#"{"state":"built","started":1,"seconds":600}"#,
+    );
+    bench.write_outcome(
+        "stopped",
+        "opus-2",
+        r#"{"state":"waiting","started":1,"reason":"Stopped"}"#,
+    );
+    bench.add("fresh", "Never begun", "blender-agent", 300, false);
+    bench.add("damaged", "Damaged", "", 400, false);
+    fs::write(bench.root.join("experiments/damaged/experiment.json"), "{").unwrap();
+
+    let opened = open_with(bench.clone(), 900, 600);
+    save(&opened, "remove-list-900-dark");
+    opened.app.kit().set_theme(nuk::Theme::Light);
+    save(&opened, "remove-list-900-light");
+    opened.app.kit().set_theme(nuk::Theme::Dark);
+    opened.settle();
+
+    let home = opened.window.global::<Home>();
+    let row = |id: &str| home.get_rows().iter().position(|r| r.id == id).unwrap();
+    assert!(!home.get_rows().row_data(row("running")).unwrap().removable);
+    home.invoke_remove_asked(row("stopped") as i32);
+    save(&opened, "remove-question-900-dark");
+    let held = bench.removal.lock().unwrap();
+    opened
+        .window
+        .global::<Question>()
+        .invoke_answered(Answer::Far);
+    // Not `settle`, which waits for the removal.
+    testing::settle();
+    save_now("remove-row-900-dark");
+    assert!(home.get_rows().row_data(row("stopped")).unwrap().removing);
+    drop(held);
+    opened.settle();
+    assert!(home.get_rows().iter().all(|r| r.id != "stopped"));
+    save(&opened, "remove-after-900-dark");
 }

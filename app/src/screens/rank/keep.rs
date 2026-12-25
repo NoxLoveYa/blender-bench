@@ -177,6 +177,10 @@ impl State {
         self.open.get() > 0
     }
 
+    pub fn forget(&self, id: &str) {
+        self.lost.borrow_mut().remove(id);
+    }
+
     /// Texts of a screen that was left are not saved.
     pub fn has_lost(&self) -> bool {
         !self.lost.borrow().is_empty()

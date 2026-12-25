@@ -155,21 +155,48 @@ component Row inherits HorizontalLayout {
         }
     }
 
-    MenuButton {
+    HorizontalLayout {
         cross-axis-self-alignment: center;
-        icon: Icons.dots;
-        tip: "More for " + root.item.title;
-        small: true;
-        align-right: true;
-        tab-stop: root.index == max(0, Home.current);
-        rows: RowMenu.rows;
-        opening => { RowMenu.opening("home", root.index); }
-        picked(i) => { RowMenu.picked(i); }
+        // As wide as its two buttons: it takes none of the room of the texts.
+        horizontal-stretch: 0;
+        spacing: 4px;
+
+        // Its place is kept while there is no bin, so that nothing moves.
+        Rectangle {
+            width: more.preferred-width;
+
+            if root.item.removable: Button {
+                kind: ButtonKind.quiet;
+                small: true;
+                icon: Icons.trash;
+                tip: "Remove this benchmark";
+                name: "Remove " + root.item.title;
+                tab-stop: root.index == max(0, Home.current);
+                clicked => { Home.remove-asked(root.index); }
+            }
+        }
+
+        more := MenuButton {
+            icon: Icons.dots;
+            tip: "More for " + root.item.title;
+            small: true;
+            align-right: true;
+            enabled: !root.item.removing;
+            tab-stop: root.index == max(0, Home.current);
+            rows: RowMenu.rows;
+            opening => { RowMenu.opening("home", root.index); }
+            picked(i) => { RowMenu.picked(i); }
+        }
     }
 }
 
 export component HomeScreen inherits PageScreen {
     property <bool> nothing: Home.loaded && Home.rows.length == 0;
+    property <int> refocus: Home.refocus;
+
+    changed refocus => {
+        if (!root.nothing) { list.focus(); }
+    }
 
     entered => {
         if (!root.nothing) { list.focus(); }

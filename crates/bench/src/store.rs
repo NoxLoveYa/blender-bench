@@ -11,7 +11,7 @@ use crate::freeze::{check_case, commit_files, skills_repo};
 use crate::providers::provider_of;
 use crate::{
     Case, Damaged, Experiment, NewCase, Outcome, Result, Run, Skills, Store, Version, View,
-    judgement, reviews, worker,
+    judgement, remove, reviews, worker,
 };
 
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -280,7 +280,7 @@ pub fn mark_published(folder: &Path) {
 
 /// Whether it was made to the end, and so is listed, damaged or not: `experiment.json` is written last, and only an
 /// experiment that had it gets the lock of its runners.
-fn published(folder: &Path) -> bool {
+pub fn published(folder: &Path) -> bool {
     folder.join("experiment.json").is_file() || folder.join(worker::LOCK).is_file()
 }
 
@@ -288,7 +288,7 @@ fn published(folder: &Path) -> bool {
 pub fn ids(store: &Store) -> Result<Vec<String>> {
     let folders = entries(&store.root().join("experiments"))?.into_iter();
     Ok(folders
-        .filter(|folder| published(folder))
+        .filter(|folder| published(folder) && !remove::being_removed(folder))
         .map(|folder| {
             folder
                 .file_name()
@@ -305,7 +305,11 @@ pub fn scan(store: &Store) -> Result<(Vec<Experiment>, Vec<Damaged>)> {
     for id in ids(store)? {
         match experiment(store, &id) {
             Ok(found) => all.push(found),
-            Err(error) => damaged.push(Damaged { id, error }),
+            // One that was removed since it was listed is not damaged.
+            Err(error) if published(&store.experiment_dir(&id)) => {
+                damaged.push(Damaged { id, error });
+            }
+            Err(_) => {}
         }
     }
     all.sort_by(|a, b| (b.created, &b.id).cmp(&(a.created, &a.id)));

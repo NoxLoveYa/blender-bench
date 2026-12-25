@@ -5,7 +5,7 @@ state of the Blender skills), builds each 1 to 5 times, renders every result wit
 costs and pictures. One such run is a **benchmark**. A **review** by a model that does not know who made what
 scores the results, and a **ranking** orders the versions by quality and time. The owner can also rank the results
 themselves and write notes ("The owner's ranking"). `bbench` does all that the window does, without a window, except
-writing that ranking and those notes.
+writing that ranking and those notes. Only the owner removes a benchmark, in the window.
 
 ```powershell
 $bb = 'E:\tools\blender-bench\bbench.exe'     # PowerShell: & $bb list

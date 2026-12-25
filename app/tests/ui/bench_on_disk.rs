@@ -28,6 +28,8 @@ pub struct Bench {
     pub read: Mutex<Vec<String>>,
     /// Why nothing can be saved, started, stopped or given up now; "" when it can.
     pub refuses: Mutex<&'static str>,
+    /// While a test holds it, a removal does not end.
+    pub removal: Mutex<()>,
 }
 
 impl Bench {
@@ -44,6 +46,7 @@ impl Bench {
             left_out: Mutex::default(),
             read: Mutex::default(),
             refuses: Mutex::default(),
+            removal: Mutex::default(),
         })
     }
 
@@ -171,6 +174,12 @@ impl Source for Bench {
     }
     fn folder(&self, id: &str) -> PathBuf {
         self.disk.folder(id)
+    }
+    /// No benchmark here notes a work folder, so nothing outside the store is looked at.
+    fn remove_experiment(&self, id: &str) -> Result<()> {
+        let _wait = self.removal.lock().unwrap_or_else(|e| e.into_inner());
+        self.allowed()?;
+        self.disk.remove_experiment(id)
     }
     fn create(&self, new: &NewExperiment) -> Result<String> {
         self.disk.create(new)
