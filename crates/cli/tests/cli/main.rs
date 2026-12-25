@@ -3,6 +3,7 @@
 //!
 //! The stand-in's build waits while `<stub>/hold` is there, so that no test depends on timing.
 
+mod blind;
 mod control;
 mod recovery;
 mod removal;
@@ -84,6 +85,7 @@ fn run_tests(filter: Option<&String>) {
     ];
     let chosen: Vec<_> = here
         .into_iter()
+        .chain(blind::TESTS.iter().copied())
         .chain(control::TESTS.iter().copied())
         .chain(recovery::TESTS.iter().copied())
         .chain(removal::TESTS.iter().copied())
@@ -1486,36 +1488,6 @@ fn a_blind_wait_names_no_run_and_gives_no_time() {
         "{said}"
     );
     assert!(said["runs"][0].get("elapsed_seconds").is_some(), "{said}");
-
-    // Why it stands still can name the file that failed, and so its run.
-    let new = bench::NewExperiment {
-        title: String::new(),
-        case: "box".into(),
-        versions: vec!["a".into()],
-        repeats: 1,
-        parallel: 1,
-        minutes: None,
-        by: "test".into(),
-        review: None,
-        human_first: true,
-    };
-    let id = bench::Store::open(&bench.root)
-        .unwrap()
-        .create(&new)
-        .unwrap();
-    let run = bench.root.join("experiments").join(&id).join("runs/a-1");
-    let reason = format!("{}: Access is denied.", run.join("log.jsonl").display());
-    let outcome = serde_json::json!({ "state": "waiting", "reason": reason });
-    fs::write(run.join("outcome.json"), outcome.to_string()).unwrap();
-    let (code, said) = bench.run(&["wait", &id]);
-    assert_eq!(
-        (code, &said["result"]),
-        (3, &"stands-still".into()),
-        "{said}"
-    );
-    assert_ne!(said["reason"], "", "{said}");
-    tells_nothing(&said);
-    tells_nothing(&bench.ok(&["list"]));
 }
 
 /// The test writes the ranking and notes through the store, as the owner's window does.

@@ -2,6 +2,7 @@
 //! `{"error": "..."}` on stderr with exit code 1. `docs/AGENT-GUIDE.md` says how to use it.
 
 mod args;
+mod blind;
 mod commands;
 mod report;
 

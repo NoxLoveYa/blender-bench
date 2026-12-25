@@ -6,6 +6,7 @@ use serde_json::json;
 use super::experiment;
 use crate::Output;
 use crate::args::Args;
+use crate::blind;
 use crate::report;
 
 pub fn open(args: Args) -> Result<Output> {
@@ -19,7 +20,7 @@ pub fn open(args: Args) -> Result<Output> {
     let store = Store::find()?;
     let mut arguments = vec!["--window"];
     if let Some(id) = id {
-        experiment(&store, id)?;
+        experiment(&store, id).map_err(|e| blind::error(&store, id, e))?;
         arguments.extend(["--benchmark", id]);
     }
     if let Some(screen) = screen {

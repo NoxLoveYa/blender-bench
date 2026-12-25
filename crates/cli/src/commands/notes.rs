@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::experiment;
 use crate::Output;
 use crate::args::Args;
+use crate::blind;
 use crate::report;
 
 fn written(better: &str, worse: &str) -> bool {
@@ -94,7 +95,8 @@ fn of(experiment: &Experiment) -> Value {
 
 pub fn notes(args: Args) -> Result<Output> {
     let id = args.word("the id of the benchmark")?;
-    let experiment = experiment(&Store::find()?, id)?;
+    let store = Store::find()?;
+    let experiment = experiment(&store, id).map_err(|e| blind::error(&store, id, e))?;
     if experiment.hides_names() {
         return Err(format!(
             "\"{id}\" waits for the owner's blind ranking: the notes can be read once they have ranked or skipped"

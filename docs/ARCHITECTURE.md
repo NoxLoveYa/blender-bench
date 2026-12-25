@@ -133,9 +133,18 @@ read, the window tells its own words instead (`App::told`), and `stderr` has the
 build a damaged file is either.
 
 `bbench wait` names no run while names are hidden: it gives the counts by state, and neither the state nor a time of any
-one run, as an agent that passed them on would tell the owner which "Agent 2" is which. There, and in the summary of
-`list`, `stop`, `continue`, `again` and `leave-out`, and in an error of `continue`, the id of a run is blanked out of a
-reason (`report::told`). `show` and `compare` give everything, for the agent's own work.
+one run, as an agent that passed them on would tell the owner which "Agent 2" is which. `show` and `compare` give
+everything, for the agent's own work.
+
+Nor do the commands of the normal way pass on any text of the engine then, as a reason or an error names versions,
+models, programs and the files of runs. `cli`'s `blind` gives one of a few fixed texts in their place, from what the
+engine knows as a state (`lost`, a spent review, the status) and from the start of the reasons and errors it knows; all
+others are "something else". Of several troubles it tells the most pressing kind, never the first in the order of the
+runs. The summaries name no version ids, and `again` names no account where the versions do not all build on one.
+`Store::hides_names` answers also for a damaged benchmark: blind, unless what still reads says that it is not.
+
+What `plan` and `start` say of the versions they were given stays, as the caller chose them: it is the set, not which
+result is whose. So does the reviewer's model and its warning in `review` and `wait`.
 
 A run that is left out stays in the lists as "Left out" and counts nowhere. A version without any other run has no place:
 it stands last in the ranking, and says so in Compare beside one result of each other version.
