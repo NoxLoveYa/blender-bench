@@ -25,6 +25,43 @@ unsafe extern "system" {
     fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
 }
 
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQueryInformationFile(
+        file: *mut c_void,
+        status: *mut [usize; 2],
+        information: *mut c_void,
+        size: u32,
+        class: i32,
+    ) -> i32;
+}
+
+/// Whether a process has the file open or mapped, as one that runs it has, asked without a change to it: for one that
+/// refuses every open for writing. False where the drive cannot say.
+pub fn is_used(path: &Path) -> bool {
+    const READ_ATTRIBUTES: u32 = 0x80;
+    const PROCESS_IDS_USING_FILE: i32 = 47;
+    /// The list is longer than the room for it.
+    const TOO_MANY: [u32; 2] = [0x8000_0005, 0xC000_0004];
+    let Ok(file) = File::options().access_mode(READ_ATTRIBUTES).open(path) else {
+        return false;
+    };
+    // Their number, then their ids.
+    let (mut status, mut list) = ([0usize; 2], [0usize; 65]);
+    let size = size_of_val(&list) as u32;
+    // SAFETY: an open handle, and room of the size that is said.
+    let done = unsafe {
+        NtQueryInformationFile(
+            file.as_raw_handle(),
+            &mut status,
+            list.as_mut_ptr().cast(),
+            size,
+            PROCESS_IDS_USING_FILE,
+        )
+    } as u32;
+    done == 0 && list[0] as u32 > 0 || TOO_MANY.contains(&done)
+}
+
 /// Flags of `MoveFileExW`.
 const REPLACE: u32 = 1;
 const WRITE_THROUGH: u32 = 8;

@@ -95,15 +95,18 @@ fn hold_file(store: &Store, id: &str) -> Result<(File, PathBuf)> {
 /// Held by every start, stop, review request and save of a benchmark, shared among them, so that no removal comes in
 /// between. It waits for a removal that is under way, and so says when the benchmark is gone.
 pub fn hold(store: &Store, id: &str) -> Result<File> {
-    // What a crash in a removal left set aside is put back before anything here looks for it. Its errors are said by
-    // the window and the next removal: on stderr they would garble what an agent reads of this request.
-    let _ = crate::remove::finish_all(store);
     let (file, path) = hold_file(store, id)?;
+    // What a crash in a removal of this one left set aside is put back before anything here looks for it. What other
+    // removals left is for the window and the next removal: a stop must not wait for a deletion.
+    let undone = crate::remove::undo(store, id);
     file.lock_shared().map_err(at(&path))?;
     if !store.experiment_dir(id).is_dir() {
         return Err(format!("there is no benchmark \"{id}\""));
     }
-    crate::remove::check_undone(store, id).map_err(|e| format!("\"{id}\": {e}"))?;
+    crate::remove::check_undone(store, id).map_err(|e| match undone {
+        Err(why) => format!("\"{id}\": {e} ({why})"),
+        Ok(()) => format!("\"{id}\": {e}"),
+    })?;
     Ok(file)
 }
 

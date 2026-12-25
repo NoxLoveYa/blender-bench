@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::Run;
 use crate::files::{is_link, is_reparse};
-use crate::runner::noted_work;
+use crate::runner::{check_links, noted_work};
 
 /// Copies of frozen files: nothing in them is a render of the build.
 const FROZEN: [&str; 3] = ["refs", ".claude", ".agents"];
@@ -48,10 +48,9 @@ impl Renders {
 
     /// The bytes of the latest one (a PNG), only when it is another than at the last look.
     pub fn look(&mut self) -> Option<Vec<u8>> {
+        // Only the run's own folder, and through no link on the way to it.
         let folder = noted_work(&self.run).ok()??;
-        if folder.parent().is_some_and(is_link) {
-            return None;
-        }
+        check_links(&folder).ok()?;
         self.latest(&folder)
     }
 

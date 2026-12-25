@@ -36,11 +36,14 @@ fn main() {
         Some("--linger") => linger(Path::new(&args[1])),
         Some("--window") => stand_in_window(&args),
         Some("--remove") => removal::stand_in_removal(&args[1]),
-        _ => run_tests(args.iter().find(|a| !a.starts_with('-'))),
+        Some("--renders") => resume::stand_in_renders(&args[1]),
+        _ => run_tests(&args),
     }
 }
 
-fn run_tests(filter: Option<&String>) {
+/// The tests whose name has one of the words in `args` in it, all of them without a word.
+fn run_tests(args: &[String]) {
+    let words: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
     let here: [(&str, fn()); 10] = [
         (
             "a_mixed_benchmark_runs_each_model_in_its_own_program",
@@ -92,7 +95,7 @@ fn run_tests(filter: Option<&String>) {
         .chain(resume::TESTS.iter().copied())
         .chain(reviews::TESTS.iter().copied())
         .chain(stagger::TESTS.iter().copied())
-        .filter(|(name, _)| filter.is_none_or(|f| name.contains(f.as_str())))
+        .filter(|(name, _)| words.is_empty() || words.iter().any(|w| name.contains(w.as_str())))
         .collect();
     println!("running {} tests", chosen.len());
     let running: Vec<_> = chosen

@@ -187,16 +187,37 @@ pub fn is_session_id(id: &str) -> bool {
         })
 }
 
+/// Each id that a line of the logs says, once, whatever it is.
+fn said(model: &str, logs: &[String]) -> Vec<String> {
+    let said_in = match provider_of(model) {
+        Ok(Provider::Claude) => claude::id_said,
+        Ok(Provider::OpenAi) => codex::id_said,
+        Err(_) => return Vec::new(),
+    };
+    let mut ids: Vec<String> = Vec::new();
+    for line in logs.iter().flat_map(|log| lines(log).0) {
+        if let Some(id) = said_in(&line)
+            && !ids.iter().any(|known| known == id)
+        {
+            ids.push(id.into());
+        }
+    }
+    ids
+}
+
 /// The session's id as the logs of its parts say it; none unless every line that says one says the same.
 pub fn session_in(model: &str, logs: &[String]) -> Option<String> {
-    let said_in = match provider_of(model).ok()? {
-        Provider::Claude => claude::id_said,
-        Provider::OpenAi => codex::id_said,
-    };
-    let lines: Vec<Value> = logs.iter().flat_map(|log| lines(log).0).collect();
-    let mut said = lines.iter().filter_map(said_in);
-    let id = said.next()?;
-    (is_session_id(id) && said.all(|other| other == id)).then(|| id.into())
+    match &*said(model, logs) {
+        [id] if is_session_id(id) => Some(id.clone()),
+        _ => None,
+    }
+}
+
+/// Every session id that the logs name.
+pub fn ids_in(model: &str, logs: &[String]) -> Vec<String> {
+    let mut ids = said(model, logs);
+    ids.retain(|id| is_session_id(id));
+    ids
 }
 
 /// The lines of a log that can be read, and whether that is all of them.
@@ -333,6 +354,43 @@ pub fn records(model: &str, id: &str, folder: &Path) -> Result<Records> {
         }
     }
     unread.map_or(Ok(Records::Ours(found)), Err)
+}
+
+/// The session of the program's only record of work in `folder`, for one whose id was never saved; none when there is
+/// no such record or there are several. Claude Code is given its id, which is on disk before its launch. An error is a
+/// record that cannot be read now and could be a second one.
+pub fn session_of_folder(model: &str, folder: &Path) -> Result<Option<String>> {
+    if provider_of(model)? != Provider::OpenAi {
+        return Ok(None);
+    }
+    check_links(folder)?;
+    let (mut found, mut unread) = (Vec::new(), None);
+    for rollout in codex::rollouts()? {
+        match patiently(|| codex::meta(&rollout)) {
+            Ok(meta) => {
+                let of_it = meta["cwd"]
+                    .as_str()
+                    .is_some_and(|said| same_work(said, folder));
+                if let Some(id) = meta["id"].as_str().filter(|id| of_it && is_session_id(id))
+                    && !found.iter().any(|known| known == id)
+                {
+                    found.push(id.to_string());
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {}
+            Err(e) => {
+                unread = Some(format!(
+                    "The program's record of its session cannot be read now, continue to try again: {}: {e}",
+                    rollout.display()
+                ));
+            }
+        }
+    }
+    match (&*found, unread) {
+        ([_] | [], Some(error)) => Err(error),
+        ([id], None) => Ok(Some(id.clone())),
+        _ => Ok(None),
+    }
 }
 
 /// Whether a record's folder is that one, however the way to it is written: with `\\?\`, other slashes, in another

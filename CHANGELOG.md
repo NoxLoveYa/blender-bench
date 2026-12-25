@@ -4,10 +4,14 @@
 
 - A benchmark that is not running can be removed from the list: its results, pictures, ranking and notes, its work
   folders and what Claude Code and Codex kept of its sessions. Cases and versions stay. It is refused, with nothing
-  removed, while something uses the benchmark or one of these files, or a program runs from one of its folders. The
+  removed, while something uses the benchmark or one of these files, a program runs from one of its folders, or Windows
+  would not let one be deleted. The
   work folders of builds that 0.1.0 left unfinished stay, and the message names them. A copy of a benchmark, or one
   restored from a backup or moved to another drive, takes over no work folder or session of the original: its builds
   that were cut short are lost, and are paid again only when you ask.
+- A damaged or copied file no longer leads a build to the work of another one. A build whose work is not surely its own
+  is lost, its folder stays and is named, and it is paid again only when you ask.
+- A Codex build that a power cut stopped early can still go on in its session.
 - A benchmark that was stopped after some builds says "Stopped", not "Not started", and counts what is built before
   the pictures are there.
 - Claude Code's project folders that a finished build left empty are removed.

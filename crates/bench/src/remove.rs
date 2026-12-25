@@ -7,13 +7,14 @@ use std::fs::{self, File};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{self, Kept};
 use crate::files::{
-    FileId, at, entries, file_id, is_link, patiently, read_json, real_path, remove_empty,
+    FileId, at, entries, file_id, is_link, is_used, patiently, read_json, real_path, remove_empty,
     remove_whole, rename_new, write_durable_json,
 };
 use crate::places::state_dir;
@@ -33,9 +34,13 @@ const LOCKS: [&str; 5] = [
 ];
 /// Windows: the file is open in another program, or a part of it is locked.
 const HELD: [i32; 2] = [32, 33];
-/// Windows: the right to delete, and what it takes to open a folder.
+/// Windows: no right for this.
+const DENIED: i32 = 5;
+/// Windows: the rights to delete and to change attributes, and what it takes to open a folder or a link itself.
 const DELETE: u32 = 0x0001_0000;
+const WRITE_ATTRIBUTES: u32 = 0x0100;
 const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 /// Windows: others may read, write and delete.
 const SHARED: u32 = 7;
 
@@ -173,11 +178,24 @@ pub fn remove(store: &Store, id: &str) -> Result<()> {
 /// Finishes the removals that a crash or an error cut short: those that have a journal, and nothing else.
 pub fn finish_all(store: &Store) -> Result<()> {
     let ours = real_path(store.root());
+    // Another store's is for that one to work off, as only there is it held against its requests. One that was renamed
+    // since still has the benchmark folder.
+    work_off(store, |journal| {
+        journal.store == ours || find(store, journal.folder).is_ok_and(|at| at.is_some())
+    })
+}
+
+/// Puts back what an undecided removal of the benchmark `id` left set aside, and nothing else: a request, a stop above
+/// all, must not wait for the deletion of another.
+pub fn undo(store: &Store, id: &str) -> Result<()> {
+    // Its folder has its name, so no removal of it is decided.
+    let number = file_id(&store.experiment_dir(id)).ok();
+    work_off(store, |journal| Some(journal.folder) == number)
+}
+
+fn work_off(store: &Store, wanted: impl Fn(&Journal) -> bool) -> Result<()> {
     let mut failed = Ok(());
-    for file in entries(&journals())? {
-        if file.extension().is_none_or(|e| e != "json") {
-            continue;
-        }
+    for file in journal_files()? {
         let journal: Journal = match read_json(&file) {
             Ok(journal) => journal,
             Err(e) => {
@@ -185,11 +203,7 @@ pub fn finish_all(store: &Store) -> Result<()> {
                 continue;
             }
         };
-        // Also of a store that was renamed since, as long as the benchmark folder is in it.
-        let holds = |name: &String| {
-            file_id(&store.experiment_dir(name)).is_ok_and(|found| found == journal.folder)
-        };
-        if journal.store != ours && ![&journal.id, &journal.staged].into_iter().any(holds) {
+        if !wanted(&journal) {
             continue;
         }
         // One that is held is being worked off now.
@@ -207,20 +221,73 @@ pub fn finish_all(store: &Store) -> Result<()> {
     failed
 }
 
+fn journal_files() -> Result<Vec<PathBuf>> {
+    let mut files = entries(&journals())?;
+    files.retain(|file| file.extension().is_some_and(|e| e == "json"));
+    Ok(files)
+}
+
+/// The folder in `experiments` that has this number, whatever its name.
+fn find(store: &Store, folder: FileId) -> Result<Option<PathBuf>> {
+    let mut all = entries(&store.experiment_dir(""))?.into_iter();
+    Ok(all.find(|path| !is_link(path) && file_id(path).is_ok_and(|found| found == folder)))
+}
+
 /// Refuses while what a removal of this benchmark set aside is not all put back: a session that is not found would pass
 /// for gone, and its run for lost.
 pub fn check_undone(store: &Store, id: &str) -> Result<()> {
-    // The benchmark folder has its name again, or still has it: that removal is not decided.
-    let folder = file_id(&store.experiment_dir(id)).ok();
-    let left = entries(&journals())?.iter().any(|file| {
-        file.extension().is_some_and(|e| e == "json")
-            && read_json::<Journal>(file)
-                .is_ok_and(|journal| journal.id == id && Some(journal.folder) == folder)
-    });
-    match left {
-        true => Err("what a removal set aside cannot be put back yet. Close what has a file of it open, and try again.".into()),
-        false => Ok(()),
+    let folder = store.experiment_dir(id);
+    let number = file_id(&folder).ok();
+    for file in journal_files()? {
+        match read_json::<Journal>(&file) {
+            // The benchmark folder has its name again, or still has it: that removal is not decided.
+            Ok(journal) if Some(journal.folder) == number => {
+                return Err(format!(
+                    "what a removal set aside cannot be put back yet. Close what has a file of it open, and try again. {} lists it.",
+                    file.display()
+                ));
+            }
+            Ok(_) => {}
+            // Whose it is cannot be told, but what it holds of this benchmark can be seen.
+            Err(why) => {
+                if let Some((aside, work)) = aside_of(&folder, &file)? {
+                    let prefix = file.file_stem().unwrap_or_default().to_string_lossy();
+                    return Err(format!(
+                        "a journal of a removal cannot be read, and it set aside work of this benchmark: {} was {}. Mend the journal, {}. Without that, give their names back to this and to all else whose name starts with {REMOVING}{prefix}, also in the folders of Claude Code and Codex, and then delete the journal. {why}",
+                        aside.display(),
+                        work.display(),
+                        file.display()
+                    ));
+                }
+            }
+        }
     }
+    Ok(())
+}
+
+/// A folder around a work folder of the benchmark in `folder` that the removal of the journal in `file` set aside, as
+/// it is named now and as it was: what it renames gets a name that starts with the journal's, and the work folder in one
+/// of those keeps its own.
+fn aside_of(folder: &Path, file: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
+    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    let prefix = format!("{REMOVING}{name}-");
+    let mut asides = entries(&work_root())?;
+    asides.retain(|path| {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+    });
+    if asides.is_empty() {
+        return Ok(None);
+    }
+    for dir in noted(folder)? {
+        if let Some(work) = read_note(&dir).ok().flatten()
+            && let (Some(name), Some(was)) = (work.file_name(), work.parent())
+            && let Some(aside) = asides.iter().find(|a| a.join(name).exists())
+        {
+            return Ok(Some((aside.clone(), was.to_path_buf())));
+        }
+    }
+    Ok(None)
 }
 
 pub fn being_removed(folder: &Path) -> bool {
@@ -341,7 +408,7 @@ fn unowned(folder: &Path, work: &[PathBuf], blind: bool) -> Result<Vec<PathBuf>>
         let Some(named) = read_note(&dir).map_err(unread(blind))? else {
             continue;
         };
-        if work.contains(&named) || !owned::allows(&named, &dir).unwrap_or(true) {
+        if work.contains(&named) || matches!(owned::says(&named, &dir), Ok(Some(false))) {
             continue;
         }
         let kept = || runner::session::kept(&dir, &named, Vec::new()).map_err(unread(blind));
@@ -355,7 +422,7 @@ fn unowned(folder: &Path, work: &[PathBuf], blind: bool) -> Result<Vec<PathBuf>>
 /// Renames all that goes to its name aside, the benchmark folder last, which decides the removal: until then `finish`
 /// renames all back. The error says what is in the way.
 fn set_aside(journal: &Journal, folder: &Path, blind: bool) -> Result<()> {
-    let in_the_way = |path: &Path, error: Option<io::Error>| {
+    let in_the_way = |path: &Path, e: io::Error| {
         let name = match path.file_name() {
             Some(_) if blind && path.parent().is_some_and(|p| p.ends_with("runs")) => {
                 "a folder of a run".into()
@@ -363,74 +430,133 @@ fn set_aside(journal: &Journal, folder: &Path, blind: bool) -> Result<()> {
             Some(name) if blind => name.to_string_lossy().into_owned(),
             _ => path.display().to_string(),
         };
-        let windows = error.map_or_else(String::new, |e| format!(" ({e})"));
-        format!(
-            "another program has {name} open or is running it. Close it, or a terminal or file window that stands in it, and try again.{windows}"
-        )
-    };
-    let rename = |from: &Path, to: &Path| match patiently(|| rename_new(from, to)) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            let found = taken(from, 0).unwrap_or_else(|| from.into());
-            Err(in_the_way(&found, Some(e)))
+        match e.raw_os_error().is_some_and(|code| HELD.contains(&code)) {
+            true => format!(
+                "another program has {name} open or is running it. Close it, or a terminal or file window that stands in it, and try again. ({e})"
+            ),
+            false => format!(
+                "Windows does not let {name} be listed or deleted. Close what uses it or put its permissions right, and try again. ({e})"
+            ),
         }
-        _ => Ok(()),
+    };
+    // For the whole look, so that many held files do not add up.
+    let mut patience = Duration::from_secs(2);
+    let rename = |from: &Path, to: &Path, patience: &mut Duration| {
+        match patiently(|| rename_new(from, to)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                // What keeps a folder from a new name is most often a program that stands in it.
+                let held = || (from.into(), io::Error::from_raw_os_error(HELD[0]));
+                let (found, why) = taken(from, 0, patience).unwrap_or_else(held);
+                Err(in_the_way(&found, why))
+            }
+            _ => Ok(()),
+        }
     };
     for (n, target) in journal.targets.iter().enumerate() {
-        rename(&target.path, &journal.aside(n))?;
+        rename(&target.path, &journal.aside(n), &mut patience)?;
     }
     // A program that runs from a folder does not keep it from a new name, and Windows deletes none that runs.
     let asides = journal.targets.iter().enumerate();
     let asides = asides.map(|(n, target)| (journal.aside(n), target.path.as_path()));
     for (now, was) in asides.chain([(folder.to_path_buf(), folder)]) {
-        if let Some(found) = taken(&now, SHARED) {
+        if let Some((found, why)) = taken(&now, SHARED, &mut patience) {
             let found = match found.strip_prefix(&now) {
                 Ok(inside) if !inside.as_os_str().is_empty() => was.join(inside),
                 _ => was.into(),
             };
-            return Err(in_the_way(&found, None));
+            return Err(in_the_way(&found, why));
         }
     }
-    rename(folder, &folder.with_file_name(&journal.staged))
+    rename(
+        folder,
+        &folder.with_file_name(&journal.staged),
+        &mut patience,
+    )
 }
 
-/// The first file or folder in `path`, itself too, that another program keeps from being deleted: a folder that it
-/// stands in, or a file that it runs or holds against `share`. No link is followed.
-fn taken(path: &Path, share: u32) -> Option<PathBuf> {
-    if is_link(path) {
-        return None;
-    }
-    let is_dir = path.is_dir();
-    if is_dir {
-        let inside = entries(path).unwrap_or_default();
-        if let Some(found) = inside.iter().find_map(|inside| taken(inside, share)) {
-            return Some(found);
+/// `act`, tried again while the patience lasts, as what a virus scanner holds for a moment.
+fn within<T>(patience: &mut Duration, mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const STEP: Duration = Duration::from_millis(20);
+    loop {
+        match act() {
+            Err(e) if e.kind() != io::ErrorKind::NotFound && *patience >= STEP => {
+                *patience -= STEP;
+                thread::sleep(STEP);
+            }
+            done => return done,
         }
     }
-    // A read-only file would refuse the open below without saying whether it runs: the attribute is off for that long.
-    let readonly = fs::metadata(path)
-        .ok()
-        .map(|found| found.permissions())
-        .filter(|rights| !is_dir && rights.readonly());
-    if let Some(rights) = &readonly {
-        let mut writable = rights.clone();
-        // Windows only: it clears the read-only attribute and gives nobody any right.
-        #[allow(clippy::permissions_set_readonly_false)]
-        writable.set_readonly(false);
-        let _ = fs::set_permissions(path, writable);
+}
+
+/// The first file or folder in `path`, itself too, that cannot be listed or that Windows would not let be deleted as it
+/// is now, and why: it refuses the right to delete, as under its permissions or while a program holds it against
+/// `share` or stands in it, or it is a program that runs. It changes nothing on disk. No link is followed.
+fn taken(path: &Path, share: u32, patience: &mut Duration) -> Option<(PathBuf, io::Error)> {
+    match look_at(path, share, patience) {
+        Ok(found) => found,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => Some((path.into(), e)),
     }
-    let opened = patiently(|| {
-        let mut options = File::options();
-        match is_dir {
-            true => options.access_mode(DELETE).custom_flags(BACKUP_SEMANTICS),
-            false => options.write(true).share_mode(share),
-        };
-        options.open(path)
-    });
-    if let Some(rights) = readonly {
-        let _ = fs::set_permissions(path, rights);
+}
+
+/// `taken`, with what is wrong with `path` itself as the error.
+fn look_at(
+    path: &Path,
+    share: u32,
+    patience: &mut Duration,
+) -> io::Result<Option<(PathBuf, io::Error)>> {
+    let found = fs::symlink_metadata(path)?;
+    let link = is_link(path);
+    if found.is_dir() && !link {
+        let inside = within(patience, || {
+            fs::read_dir(path)?
+                .map(|entry| Ok(entry?.path()))
+                .collect::<io::Result<Vec<_>>>()
+        })?;
+        for inside in inside {
+            if let Some(found) = taken(&inside, share, patience) {
+                return Ok(Some(found));
+            }
+        }
     }
-    let held = |e: io::Error| e.raw_os_error().is_some_and(|code| HELD.contains(&code));
-    opened.err().is_some_and(held).then(|| path.into())
+    // To delete a read-only one, Windows also has to take that attribute off.
+    let readonly = found.permissions().readonly();
+    let rights = if readonly {
+        DELETE | WRITE_ATTRIBUTES
+    } else {
+        DELETE
+    };
+    // A file is opened without these: where the account's rights to back up are on, as over ssh, they pass over the
+    // permissions, which the deletion does not.
+    let flags = match found.is_file() && !link {
+        true => 0,
+        false => BACKUP_SEMANTICS | OPEN_REPARSE_POINT,
+    };
+    within(patience, || {
+        File::options()
+            .access_mode(rights)
+            .share_mode(share)
+            .custom_flags(flags)
+            .open(path)
+    })?;
+    if !found.is_file() || link {
+        return Ok(None);
+    }
+    // Windows opens no program that runs for writing.
+    if !readonly {
+        let written = within(patience, || {
+            File::options().write(true).share_mode(share).open(path)
+        });
+        match written {
+            Err(e) if e.raw_os_error() == Some(DENIED) => {}
+            written => return written.map(|_| None),
+        }
+    }
+    // Where that open is refused for another reason, it says nothing: then who uses the file is asked.
+    within(patience, || match is_used(path) {
+        true => Err(io::Error::from_raw_os_error(HELD[0])),
+        false => Ok(None),
+    })
 }
 
 /// What is at `path` now, where the journal listed what had the number `id`.
@@ -447,9 +573,10 @@ fn look(root: &Path, path: &Path, id: FileId) -> Result<Found> {
     }
 }
 
-/// Works off the journal in `file`. Until the benchmark folder has its new name nothing is decided, and all that was
-/// renamed aside is put back. After that all is deleted, of each only what is still the very thing that was listed;
-/// gives what is not, which is left. The journal stays while anything is left to do.
+/// Works off the journal in `file`. Where the benchmark folder is, told by its number, says how far the removal got:
+/// with its own name nothing is decided, and all that was renamed aside is put back; with the new one all is deleted, of
+/// each only what is still the very thing that was listed, and what is not is given. Nowhere, nothing is touched. The
+/// journal stays while anything is left to do.
 fn finish(store: &Store, file: &Path, journal: &Journal) -> Result<Vec<PathBuf>> {
     let prefix = format!("{REMOVING}{}-", journal.id);
     if !journal.staged.starts_with(&prefix) || journal.staged.contains(['/', '\\']) {
@@ -457,8 +584,8 @@ fn finish(store: &Store, file: &Path, journal: &Journal) -> Result<Vec<PathBuf>>
     }
     let benchmark = store.experiment_dir(&journal.id);
     let staged = benchmark.with_file_name(&journal.staged);
-    let decided = match fs::symlink_metadata(&staged) {
-        Ok(_) => true,
+    let decided = match file_id(&staged) {
+        Ok(found) => found == journal.folder,
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => return Err(at(&staged)(e)),
     };
@@ -481,9 +608,11 @@ fn finish(store: &Store, file: &Path, journal: &Journal) -> Result<Vec<PathBuf>>
         for project in &journal.emptied {
             delete(&project.root, &project.path, project.id, remove_empty)?;
         }
-        journal.work.iter().for_each(|work| owned::clear(work));
+        for work in &journal.work {
+            owned::clear_of(work, journal.folder);
+        }
         delete(&staged, &staged, journal.folder, remove_whole)?;
-    } else {
+    } else if find(store, journal.folder)?.is_some() {
         // Also after the last step of a removal, when nothing is left to put back.
         for (n, target) in journal.targets.iter().enumerate().rev() {
             let aside = journal.aside(n);
@@ -494,6 +623,23 @@ fn finish(store: &Store, file: &Path, journal: &Journal) -> Result<Vec<PathBuf>>
                 }
                 Found::Other => others.push(aside),
             }
+        }
+    } else {
+        let mut left = Vec::new();
+        for (n, target) in journal.targets.iter().enumerate() {
+            let aside = journal.aside(n);
+            if matches!(look(&target.root, &aside, target.id)?, Found::Same) {
+                left.push(format!("{} as {}", target.path.display(), aside.display()));
+            }
+        }
+        if !left.is_empty() {
+            return Err(format!(
+                "\"{}\": its removal can be neither finished nor undone, as its folder is not found under its name or as {}. Nothing was touched. Give these their names back, or delete them, and then delete {}: {}",
+                journal.id,
+                journal.staged,
+                file.display(),
+                left.join(", ")
+            ));
         }
     }
     remove_whole(file)?;

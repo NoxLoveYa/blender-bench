@@ -138,10 +138,12 @@ fn gives(owner: &Owner, work: &Path, part: &Path) -> Result<bool> {
     })
 }
 
-/// Whether the run or review in `part` may use the work folder that its note names: not when its record gives it to
-/// another, or to nobody. One without a record was made by 0.1.0.
-pub fn allows(work: &Path, part: &Path) -> Result<bool> {
-    read(work)?.map_or(Ok(true), |owner| gives(&owner, work, part))
+/// Whether the record of `work` gives it to the run or review in `part`, and not to another one or to nobody. None
+/// without a record.
+pub fn says(work: &Path, part: &Path) -> Result<Option<bool>> {
+    read(work)?
+        .map(|owner| gives(&owner, work, part))
+        .transpose()
 }
 
 /// The work folders that records give to the benchmark in `folder`.
@@ -211,6 +213,13 @@ pub fn remember(work: &Path, part: &Path, sessions: Vec<String>) -> Result<()> {
         return Ok(());
     }
     write_durable_json(&file, &owner)
+}
+
+/// `clear`, only of a record that still gives the folder to the benchmark with this number.
+pub fn clear_of(work: &Path, benchmark: FileId) {
+    if read(work).is_ok_and(|owner| owner.is_some_and(|owner| owner.folder == Some(benchmark))) {
+        clear(work);
+    }
 }
 
 /// Once the folder and what was kept of its session are gone. One that cannot be removed now does no harm.

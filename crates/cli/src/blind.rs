@@ -131,7 +131,12 @@ pub fn error(store: &Store, id: &str, error: String) -> String {
     } else {
         ""
     };
-    let what = if begins("It is unknown whether ") || begins("it is unknown whether ") {
+    // Before the programs: the paths in it can name their folders.
+    let what = if has("what a removal set aside") || has("journal of a removal") {
+        "A removal of it was cut short and is not undone yet. Close what has a file of it open and try again, and tell \
+         the owner if it stays: the window says what is in the way."
+            .into()
+    } else if begins("It is unknown whether ") || begins("it is unknown whether ") {
         format!(
             "It is unknown whether it started: look with `bbench wait {id} --minutes 0` before you ask again."
         )
