@@ -541,6 +541,17 @@ fn a_benchmark_is_removed_whole_or_not_at_all() {
     icacls(&closed, &["/deny", "*S-1-1-0:(RD)"]);
     refused();
 
+    // The project folder that Claude Code made for the session goes last, and only once empty.
+    let own = claude.join(project(&work));
+    let transcript = move_record(&transcript, &own);
+    denied.deny(&own);
+    let said = remove(&bench, &id).unwrap_err();
+    assert!(said.contains("was not removed"), "{said}");
+    assert!(folder(&bench, &id).is_dir() && work.is_dir() && transcript.is_file());
+    assert_eq!(asides(&own), [] as [PathBuf; 0]);
+    denied.allow();
+    nothing_aside(&bench);
+
     // A read-only file is ours as any other.
     let mut rights = fs::metadata(&held).unwrap().permissions();
     rights.set_readonly(true);
@@ -567,7 +578,7 @@ fn a_benchmark_is_removed_whole_or_not_at_all() {
     }
 
     remove(&bench, &id).unwrap();
-    assert!(!folder(&bench, &id).exists() && !work.exists());
+    assert!(!folder(&bench, &id).exists() && !work.exists() && !own.exists());
     // Notes that are saved late, as by another window, bring nothing back.
     let store = bench::Store::open(&bench.root).unwrap();
     assert!(store.save_judgement(&id, &Default::default()).is_err());
@@ -652,6 +663,10 @@ fn a_removal_that_was_cut_short_is_finished_later() {
         .join("stays.txt");
     let open = hold_open(&inside);
     fs::rename(folder(&bench, &second), folder(&bench, "renamed")).unwrap();
+    // A junction with the name that the removal would have given the folder is no decision.
+    let listed = &names(&bench.root.join("state/removals"))[0];
+    let name = format!("{ASIDE}{}", listed.trim_end_matches(".json"));
+    junction(&experiments.join(name), &folder(&bench, "renamed"));
     let refused = |words: &str| {
         let (code, said) = bench.run(&["continue", "renamed"]);
         assert_eq!(code, 1, "{said}");
@@ -774,6 +789,20 @@ fn a_removal_waits_for_nothing_and_refuses() {
     drop(first);
     second.join().unwrap().unwrap();
     assert!(whole.iter().all(|name| folder.join(name).exists()));
+
+    // Another program holds a result of a blind one to itself, which then counts as damaged.
+    let file = folder.join("experiment.json");
+    let text = fs::read_to_string(&file).unwrap();
+    let blind = text.replace(r#""human_first": false"#, r#""human_first": true"#);
+    assert_ne!(blind, text);
+    fs::write(&file, blind).unwrap();
+    let mut options = fs::File::options();
+    let outcome = run_dir(&bench, &id, "a").join("outcome.json");
+    let outcome = options.read(true).share_mode(0).open(outcome).unwrap();
+    let said = remove(&bench, &id).unwrap_err();
+    assert!(said.contains("has outcome.json open"), "{said}");
+    assert!(!said.contains("a-1"), "{said}");
+    drop(outcome);
     remove(&bench, &id).unwrap();
 }
 
@@ -1008,4 +1037,16 @@ fn a_removal_finds_the_session_that_build_again_could_not_remove() {
         assert!(!transcript.exists(), "{version}");
         assert_eq!(names(&state.join("owners")), [] as [&str; 0]);
     }
+
+    // A note that names another session, beside a log that still names the run's.
+    let id = stopped(&bench, "gpt");
+    let at = work(&bench, &run_dir(&bench, &id, "gpt"));
+    let transcript = record(&state.join("codex/sessions"), &at).unwrap();
+    let note = run_dir(&bench, &id, "gpt").join("session.txt");
+    fs::write(note, "11111111-2222-4333-8444-555555555555\n0\n").unwrap();
+    bench.ok(&["again", &id, "--run", "gpt-1"]);
+    assert_eq!(bench.run(&["wait", &id]).0, 0);
+    remove(&bench, &id).unwrap();
+    assert!(!transcript.exists());
+    assert_eq!(names(&state.join("owners")), [] as [&str; 0]);
 }

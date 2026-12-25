@@ -56,6 +56,9 @@ fn a_blind_benchmark_names_nothing_until_it_is_ranked() {
     ]);
     let id = started["id"].as_str().unwrap();
     let folder: PathBuf = bench.root.join("experiments").join(id);
+    // Without it the window takes the order of the runs for that of 0.1.0, and shows nothing of one build.
+    let file = fs::read_to_string(folder.join("experiment.json")).unwrap();
+    assert!(file.contains(r#""mixed": true"#), "{file}");
     let outcome = folder.join("runs/quince-1/outcome.json");
     let version = folder.join("versions/quince/version.json");
     let stands = |what: &str| {

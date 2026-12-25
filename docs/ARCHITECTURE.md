@@ -123,6 +123,10 @@ It never names a version, model, effort, build, run, file or path, shows no word
 size or cost, nor the time of a build that ended. Reading, writing and other commands are all "Working on files", as how
 often a model does which could tell it (`words::blind_step`; Runs of a benchmark with names has the finer words).
 
+One made by 0.1.0 built its versions in the order they were chosen (`Experiment::hides_order`: no `mixed` in its
+`experiment.json`), so whose build is whose can be told by when it runs. While its names are hidden, the page shows no
+agent and looks at no build: only the counts.
+
 "Agent 2" is a place on the page, not a run. A build that starts gets any free place, drawn by chance so that it does not
 follow the order of the runs, and keeps it until it ends; then its render leaves with it. Places are only in the memory of
 the window (`live::Places`). They are kept by run and start, so a look that comes back after its build ended is dropped,
@@ -186,8 +190,9 @@ other field. `agent.rs` is the one `match` between them. `providers::MODELS` is 
   than the one it says gives its folder to nobody. A benchmark whose folder or store was renamed, or moved on its drive,
   still has its work. A copy, a restored backup and a move to another drive do not. On a drive without file ids, such as
   exFAT, the record says store and benchmark id instead: it lets the benchmark go on while it is where it says, and a
-  removal there is refused. Before the note and logs of a session are cleared, its id is kept in the record. The record
-  goes once the folder and the program's record of its sessions are gone.
+  removal there is refused. Before the note and logs of a session are cleared, or its transcript is, every id that they
+  name is kept in the record. The record goes once the folder and the program's record of each of these sessions are
+  gone.
 - A note can be a copy or damaged, so its folder is read, collected or removed only on proof (`noted_work`): the record
   gives it to this run or review; or the note is one of 0.1.0, which wrote neither record nor second line, and the
   program's record of a session that the run names is of work there. A copy of a whole run of 0.1.0 carries that proof.
@@ -304,8 +309,10 @@ that session (`runner/session.rs`):
   (`--session-id`), written there before the program starts. Codex makes its own and says it in `thread.started`,
   before its first request; it goes into the note as soon as the log has it. A note still without it, as after a power
   cut, is filled from the logs, else from the program's only record that is of the run's work folder: none or several is
-  `lost`, and one that cannot be read and could be a second leaves the run waiting. Before anything else of a try is on disk, the note says `none`,
-  nothing is owed; the id takes its place right before the program is launched.
+  `lost`, and one that cannot be read and could be a second leaves that run waiting, and only that one. A look through
+  all records waits 2 s in all for those that do not read. The id that Codex said is written again when the part ends.
+  Before anything else of a try is on disk, the note says `none`, nothing is owed; the id takes its place right before
+  the program is launched.
 - The work folder stays where it is until the build ended. The next part is `claude -p --resume <id>` or
   `codex exec ... resume <id> -` with the same options, and a short prompt that only says that it was interrupted
   (`resume.md`). The logs of earlier parts are kept as `log.<n>.jsonl` and `stderr.<n>.log`; only the current one says
@@ -447,7 +454,7 @@ only reads (`notes`).
   is who, and the review's scores. No process waits for the owner: it is only this state. When every build failed,
   nothing is hidden.
 - With `human_first` the order of the versions is drawn anew for each round (`freeze::run_order`), so that the first
-  builds seen are not those of the first versions. A round still has every version once and is begun before the next.
+  builds seen are not those of the first versions, and `mixed` says so. A round still has every version once and is begun before the next.
   `Experiment.runs` is in that order; `bbench` lists runs round by round with the versions in their own order.
 - The screen is `app/src/screens/rank.rs` (`--screen rank`). While names are hidden, every screen that would tell
   them reads `Data::revealed`, which is empty then. In its place stands `LiveScreen` while the benchmark runs, which
@@ -483,11 +490,13 @@ copy, and a later try or review pass writes over it. In this order:
    the permissions refuse, or a program stands in or holds, is found now. A program that runs can be opened like that
    and still not be deleted, so each file is also opened to write; where that is refused anyway, as for a read-only
    one, Windows is asked who uses it. On a drive that cannot say, such a file is taken as unused.
+   A project folder that will be empty once these are deleted is looked at in the same way.
    With the rights of a backup switched on, as over ssh, a folder that nobody may list passes this look.
 6. `experiments/<id>` is renamed to `experiments/.removing-<id>-<time>`. This takes it out of every list in one step,
    as no id starts with a dot, and decides the removal. When this, the look or a rename before it fails, all is renamed
    back and the journal dropped: the removal is refused and nothing has changed. The error names what is in the way, of
-   a blind benchmark by its name alone, as its path would tell the version.
+   a blind benchmark (`hides_names`, also a damaged one) by its name alone, as its path would tell the version; the log
+   has the path.
 7. Only now is anything deleted: the work folders, the session records (of each the transcript last), the empty project
    folders, the owner records that still give their folder to this benchmark, the renamed folder and the journal. Of
    each only what still has the listed file id, with no link from `work` or the program's folder down to it; anything
@@ -496,7 +505,7 @@ copy, and a later try or review pass writes over it. In this order:
 
 A removal that a crash or an error cut short is taken up by its journal. Where the benchmark folder is, told by its file
 id, says how far it got. Under the removal's name it was decided, and the rest is deleted; under any other, all is
-renamed back. Found nowhere, the journal goes if nothing that it lists is still aside, and else nothing is touched and
+renamed back. A link with that name is not the folder. Found nowhere, the journal goes if nothing that it lists is still aside, and else nothing is touched and
 the error says what is where. The next removal, and a window when it first lists the benchmarks, take up every journal;
 a start, stop, review request or save only renames back what its own benchmark's left, and so never waits for a
 deletion. While that cannot be done, every such request and removal of that benchmark is refused, so that no session

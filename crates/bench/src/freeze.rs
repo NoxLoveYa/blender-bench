@@ -331,6 +331,7 @@ fn fill(
             by: new.by.clone(),
             parallel: new.parallel,
             human_first: new.human_first,
+            mixed: new.human_first,
             case: case.id.clone(),
             versions: new.versions.clone(),
             runs,

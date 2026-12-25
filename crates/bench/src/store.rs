@@ -26,6 +26,10 @@ pub struct ExperimentFile {
     pub parallel: u32,
     #[serde(default)]
     pub human_first: bool,
+    /// The runs are in an order that says nothing of the versions, as for a blind one. Absent for a blind one of 0.1.0,
+    /// which built them in the order the versions were chosen.
+    #[serde(default)]
+    pub mixed: bool,
     pub case: String,
     pub versions: Vec<String>,
     /// Run ids in the order they are built.
@@ -399,6 +403,7 @@ pub fn experiment(store: &Store, id: &str) -> Result<Experiment> {
         case_dir,
         reviews,
         human_first: file.human_first,
+        mixed: file.mixed,
         judgement: judgement::read(&folder)?,
     })
 }

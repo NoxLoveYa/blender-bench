@@ -324,6 +324,21 @@ pub fn patiently<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     act()
 }
 
+/// `patiently`, with one patience for all that a look has to read: it is used up by the waits, so that many files that
+/// are held do not add up.
+pub fn within<T>(patience: &mut Duration, mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const STEP: Duration = Duration::from_millis(20);
+    loop {
+        match act() {
+            Err(e) if e.kind() != io::ErrorKind::NotFound && *patience >= STEP => {
+                *patience -= STEP;
+                thread::sleep(STEP);
+            }
+            done => return done,
+        }
+    }
+}
+
 /// Renames a folder, or copies it when it goes to another drive. A link in its place is left where it is: the copy
 /// would go through it.
 pub fn move_dir(from: &Path, to: &Path) -> Result<()> {

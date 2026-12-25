@@ -513,6 +513,10 @@ fn attempt(
             unsaid = unsaid && !session::note_said_id(&version.model, &run.dir);
         })
         .map_err(|e| format!("{program}: {e}"))?;
+    // An id that came after the last look, or whose write failed.
+    if resume.is_none() && provider == Provider::OpenAi {
+        session::note_said_id(&version.model, &run.dir);
+    }
 
     outcome.seconds = used + ran.as_secs_f64();
     numbers(&version.model, &run.dir, Some(folder), outcome)?;

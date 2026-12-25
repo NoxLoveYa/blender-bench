@@ -263,6 +263,8 @@ pub struct Experiment {
     pub reviews: Vec<Review>,
     /// The benchmark waits for the owner's blind ranking.
     pub human_first: bool,
+    /// The order of the runs says nothing of the versions. Not so for a blind one of 0.1.0.
+    pub mixed: bool,
     /// The owner's; none until the owner looked at it.
     pub judgement: Option<Judgement>,
 }

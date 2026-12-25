@@ -9,8 +9,9 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
-use crate::files::{patiently, plain, real_path, remove_empty, remove_whole};
+use crate::files::{patiently, plain, real_path, remove_empty, remove_whole, within};
 use crate::places::testing;
 use crate::providers::provider_of;
 use crate::result::Verdict;
@@ -365,9 +366,17 @@ pub fn session_of_folder(model: &str, folder: &Path) -> Result<Option<String>> {
     }
     check_links(folder)?;
     let (mut found, mut unread) = (Vec::new(), None);
+    // For the whole scan: every rollout of the owner is in it, and a runner waits for it.
+    let mut patience = Duration::from_secs(2);
     for rollout in codex::rollouts()? {
-        match patiently(|| codex::meta(&rollout)) {
-            Ok(meta) => {
+        // Bytes that are no text were read: no wait mends them.
+        let meta = within(&mut patience, || match codex::meta(&rollout) {
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(None),
+            read => read.map(Some),
+        });
+        match meta {
+            Ok(None) => {}
+            Ok(Some(meta)) => {
                 let of_it = meta["cwd"]
                     .as_str()
                     .is_some_and(|said| same_work(said, folder));
@@ -377,7 +386,6 @@ pub fn session_of_folder(model: &str, folder: &Path) -> Result<Option<String>> {
                     found.push(id.to_string());
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::InvalidData => {}
             Err(e) => {
                 unread = Some(format!(
                     "The program's record of its session cannot be read now, continue to try again: {}: {e}",
