@@ -7,7 +7,7 @@ use std::rc::Rc;
 use bench::{Experiment, Run, State as RunState};
 use slint::{ComponentHandle as _, ModelRc, VecModel};
 
-use super::{first_shot, rank, ranking, update};
+use super::{first_shot, live, rank, ranking, update};
 use crate::App;
 use crate::app::Data;
 use crate::pictures::Want;
@@ -240,20 +240,24 @@ pub fn draw(app: &App) {
 
 fn row(app: &App, icons: &Icons, experiment: &Experiment, run: &Run, running: bool) -> RunItem {
     let outcome = &run.outcome;
-    let live = outcome.state == RunState::Building;
+    let at_work = outcome.state == RunState::Building;
     let has_ended = reviews::counts(outcome);
     let time = match outcome.started {
-        Some(started) if live => words::duration(app.now().saturating_sub(started) as f64),
+        Some(started) if at_work => words::duration(app.now().saturating_sub(started) as f64),
         _ if has_ended => words::duration(outcome.seconds),
         _ => String::new(),
     };
     let shown = want(app, experiment, run)
         .and_then(|w| app.picture(&w))
         .unwrap_or_default();
+    let line = words::run_line(experiment, run, running);
+    let doing = live::doing(app, run).filter(|_| at_work && running);
     RunItem {
         heading: false,
         name: words::run(run.number).into(),
-        line: words::run_line(experiment, run, running).into(),
+        line: doing
+            .map_or(line.clone(), |doing| format!("{line}. {doing}"))
+            .into(),
         icon: match outcome.state {
             RunState::Waiting if outcome.lost => icons.get_alert(),
             RunState::Waiting => icons.get_clock(),
@@ -262,7 +266,7 @@ fn row(app: &App, icons: &Icons, experiment: &Experiment, run: &Run, running: bo
             RunState::Failed => icons.get_alert(),
             RunState::LeftOut => app.window().global::<Glyphs>().get_left_out(),
         },
-        live,
+        live: at_work,
         time: time.into(),
         cost: if has_ended {
             words::cost(outcome.cost_usd)

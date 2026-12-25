@@ -3,7 +3,7 @@
 use bench::figures::{Counts, HumanRank, Rank};
 use bench::{
     Experiment, MODELS, MOST_SESSIONS, Outcome, PASSES, Provider, Review, ReviewState, Reviewer,
-    Run, Skills, State, Version, View,
+    Run, Skills, State, Step, Version, View,
 };
 
 use crate::reviews;
@@ -489,7 +489,7 @@ pub fn place(number: usize) -> String {
 /// What the choice of a new benchmark means.
 pub fn when_to_rank(first: bool) -> &'static str {
     if first {
-        "It waits for you: names, times and costs stay hidden until you have ranked the results."
+        "It waits for you: which version made which result, its time and its cost stay hidden until you have ranked them."
     } else {
         "It finishes without you. Rank the results and write notes whenever you like."
     }
@@ -542,8 +542,8 @@ pub fn nothing_to_rank(counts: Counts) -> (&'static str, String) {
     }
 }
 
-/// In place of everything that could tell who made a result, a title and a text.
-pub fn hidden(experiment: &Experiment, running: bool) -> (&'static str, &'static str) {
+/// In place of everything that could tell who made a result while nothing runs, a title and a text.
+pub fn hidden(experiment: &Experiment) -> (&'static str, &'static str) {
     let counts = Counts::of(experiment);
     if counts.is_finished() && counts.done > 0 {
         (
@@ -555,20 +555,15 @@ pub fn hidden(experiment: &Experiment, running: bool) -> (&'static str, &'static
             "There is nothing to rank",
             "No build of this benchmark has a result.",
         )
-    } else if !running && !reviews::can_continue(experiment) && reviews::lost(experiment) > 1 {
+    } else if !reviews::can_continue(experiment) && reviews::lost(experiment) > 1 {
         (
             "Some builds were cut off",
             "They cannot go on where they were. Build them again or leave them out, one after the other. Once every build has ended you rank the results here.",
         )
-    } else if !running && !reviews::can_continue(experiment) {
+    } else if !reviews::can_continue(experiment) {
         (
             "A build was cut off",
             "It cannot go on where it was. Build it again or leave it out. Once every build has ended you rank the results here.",
-        )
-    } else if running {
-        (
-            "The results stay hidden until you rank them",
-            "Once every build has ended you rank them here, without knowing which version made which.",
         )
     } else {
         (
@@ -639,6 +634,130 @@ pub fn agreement(is_same: bool, best: &[&str], reviewer: &str) -> String {
         (false, 1) => format!("{reviewer} disagrees: it puts {best_ones} first."),
         _ => format!("{reviewer} finds {best_ones} too close to call."),
     }
+}
+
+// ---- What the agents do now ----
+
+/// The page of a blind one names versions and kinds of step, so it must not lead to a result.
+pub const RANK_LATER: &str = "Once every build is finished you rank the results here, without knowing which version made which.";
+
+/// Shorter ones are common and say nothing.
+const LONG_SILENCE: u64 = 120;
+
+pub fn step(step: Step) -> &'static str {
+    match step {
+        Step::Starting => "Starting",
+        Step::Thinking => "Thinking",
+        Step::Reading => "Reading",
+        Step::Writing => "Writing a file",
+        Step::Blender => "Running Blender",
+        Step::Command => "Running a command",
+        Step::Looking => "Looking at a picture",
+    }
+}
+
+/// "No sign for 4 min"; "" while it is short.
+pub fn silence(heard: Option<u64>, now: u64) -> String {
+    let silent = heard.map_or(0, |heard| now.saturating_sub(heard));
+    if silent < LONG_SILENCE {
+        return String::new();
+    }
+    format!("No sign for {}", minutes((silent / 60) as u32))
+}
+
+/// "Build 1 of 3"
+pub fn build_of(number: u32, all: usize) -> String {
+    format!("Build {number} of {all}")
+}
+
+/// What an agent did so far, for a screen reader.
+pub fn did(steps: &[Step]) -> String {
+    let kinds = [
+        (Step::Blender, "Blender run", "Blender runs"),
+        (Step::Looking, "picture looked at", "pictures looked at"),
+        (Step::Writing, "file written", "files written"),
+        (Step::Reading, "time reading", "times reading"),
+        (Step::Command, "other command", "other commands"),
+    ];
+    let of = |step| steps.iter().filter(|s| **s == step).count() as u32;
+    let kinds = kinds.map(|(step, one, more)| (of(step), one, more));
+    let kinds = kinds.iter().filter(|(n, ..)| *n > 0);
+    let kinds: Vec<_> = kinds.map(|(n, one, more)| count(*n, one, more)).collect();
+    let all = count(steps.len() as u32, "step", "steps");
+    if kinds.is_empty() {
+        "No step yet.".into()
+    } else {
+        format!("{all}: {}.", kinds.join(", "))
+    }
+}
+
+/// "7 of 18 builds finished": one that still waits for its pictures is not.
+pub fn finished(counts: Counts) -> String {
+    format!(
+        "{} of {} builds finished",
+        reviews::ended(counts),
+        counts.all
+    )
+}
+
+/// The state of a build in a narrow column.
+pub fn short_state(outcome: &Outcome) -> &'static str {
+    match outcome.state {
+        _ if reviews::is_lost(outcome) => "Cut off",
+        State::Waiting => "Waiting",
+        State::Building => "Building",
+        State::Built => "Built",
+        State::Photographing => "Pictures",
+        State::Done => "Done",
+        State::Failed => "Failed",
+        State::LeftOut => "Left out",
+    }
+}
+
+/// "Build 1 done, build 2 building"
+pub fn builds_said<'a>(runs: impl Iterator<Item = &'a Run>) -> String {
+    let runs = runs.map(|r| format!("build {} {}", r.number, small(short_state(&r.outcome))));
+    capital(&runs.collect::<Vec<_>>().join(", "))
+}
+
+/// What goes on while the benchmark runs and no build is at work, a title and a text.
+pub fn pause(experiment: &Experiment) -> (String, String) {
+    let is = |state| experiment.runs.iter().any(|r| r.outcome.state == state);
+    if Counts::of(experiment).is_finished() {
+        let review = reviews::pending(experiment, true);
+        return match review.filter(|r| !reviews::is_spent(r, true)) {
+            Some(review) if review.state == ReviewState::Reviewing => (
+                "An AI review is under way".into(),
+                format!(
+                    "{}. You need not wait for it: it shows after your own ranking.",
+                    pass(review)
+                ),
+            ),
+            Some(_) => (
+                "An AI review comes next".into(),
+                "It starts by itself. You need not wait for it: it shows after your own ranking."
+                    .into(),
+            ),
+            None => (
+                "Every build has ended".into(),
+                "The benchmark finishes by itself in a moment.".into(),
+            ),
+        };
+    }
+    let (title, text) = if is(State::Photographing) || is(State::Built) {
+        (
+            "Taking the pictures",
+            "Every result is photographed from the same angles. This takes a few minutes.",
+        )
+    } else if experiment.runs.iter().any(|r| waits_for_place(&r.outcome)) {
+        (
+            "Waiting for a free place",
+            "Other work on this PC comes first. The builds start by themselves.",
+        )
+    } else {
+        ("The next build starts soon", "It starts by itself.")
+    };
+    (title.into(), text.into())
 }
 
 // ---- Models and their accounts ----

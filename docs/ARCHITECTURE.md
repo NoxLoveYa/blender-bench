@@ -103,6 +103,16 @@ new review". A run that was cut and may still go on has the same two only in its
 (`bench::may_give_up`, read when these open or the benchmark changed). A start takes the time of the click that asked for
 it, so that a stop after the click wins.
 
+While a blind benchmark runs, `LiveScreen` (`app/src/screens/live.rs`) stands where its results would be: what each agent
+does now, the steps it did, its time so far, and the state of every build. The window asks `Source::activity` for it once
+a second, off the UI thread, and only while it is visible and that page or Runs is open. `Disk` keeps a `bench::Follower`
+for each build at work, which reads only the logs of the build, so the agent notices nothing. The page has no animation
+of its own, as builds are timed on the same PC. When the benchmark does not run, `HiddenScreen` stands there.
+
+This page names versions, and the ranking stays blind: a result is ranked by its letter, and nothing on the page leads
+from a version to a letter. So it never shows a picture, a word of the model, a file, a path or a command, nor the
+triangles, the size, the cost or the time of a build that ended.
+
 What the engine says of an error can name a run or a version. While the names of a benchmark are hidden, or it does not
 read, the window tells its own words instead (`App::told`), and `stderr` has the rest. The list does not say of which
 build a damaged file is either.

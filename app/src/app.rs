@@ -16,7 +16,7 @@ use crate::jobs::{Done, Jobs, Tasks};
 use crate::pictures::{Cache, Loaded, Shown, Want};
 use crate::preferences::{Last, LastReviewer};
 use crate::reviews;
-use crate::screens::{compare, home, menu, new, rank, ranking, review, runs, version};
+use crate::screens::{compare, home, live, menu, new, rank, ranking, review, runs, version};
 use crate::source::Source;
 use crate::ui::{Answer, Benchmark, Home, MainWindow, Nav, Preferences, Question, Screen, Shell};
 use crate::watch::{Damaged, News, Watch};
@@ -120,6 +120,7 @@ struct Inner {
     ranking: ranking::State,
     rank: rank::State,
     review: review::State,
+    live: live::State,
     last_reviewer: LastReviewer,
     /// "first" when a new benchmark waits for the blind ranking of the user.
     last_first: Last,
@@ -160,6 +161,7 @@ impl App {
             ranking: ranking::State::default(),
             rank: rank::State::default(),
             review: review::State::default(),
+            live: live::State::default(),
             last_reviewer: LastReviewer::default(),
             last_first: Last::default(),
             last_quality: Last::default(),
@@ -175,6 +177,7 @@ impl App {
         ranking::connect(&app);
         rank::connect(&app);
         review::connect(&app);
+        live::connect(&app);
         menu::connect(&app);
         app.refresh();
         let this = app.clone();
@@ -288,6 +291,10 @@ impl App {
         &self.0.review
     }
 
+    pub fn live(&self) -> &live::State {
+        &self.0.live
+    }
+
     pub fn last_reviewer(&self) -> &LastReviewer {
         &self.0.last_reviewer
     }
@@ -374,6 +381,8 @@ impl App {
         }
         let seconds = self.0.seconds.get().wrapping_add(1);
         self.0.seconds.set(seconds);
+        live::look(self);
+        live::draw(self);
         match self.screen() {
             // The time of a build at work runs.
             Screen::Runs if self.data(|d| d.open.as_deref().is_some_and(|id| d.is_running(id))) => {
@@ -578,6 +587,7 @@ impl App {
             runs::opened(self);
             ranking::opened(self);
             rank::opened(self);
+            live::opened(self);
         }
         self.go(screen);
     }
@@ -652,6 +662,7 @@ impl App {
             Screen::Rank => rank::redraw(self),
             Screen::Settings => {}
         }
+        live::look(self);
     }
 
     fn draw_benchmark(&self) {
@@ -670,8 +681,9 @@ impl App {
             benchmark.set_built(Counts::of(experiment).is_finished());
             benchmark.set_again(!running && reviews::lost(experiment) > 0);
             benchmark.set_reviewed(reviews::newest(experiment).is_some());
-            rank::draw_hidden(self, experiment, running);
+            rank::draw_hidden(self, experiment);
         });
+        live::draw(self);
     }
 
     // ---- What the user asks for ----

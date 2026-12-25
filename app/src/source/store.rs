@@ -1,13 +1,16 @@
 //! The real thing: the store of `bench` on disk.
 
+use std::collections::HashMap;
 use std::fs::{self, Metadata};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 use bench::{
-    Case, Experiment, Judgement, NewExperiment, Result, Reviewer, Run, SkillCommit, Store, Version,
+    Activity, Case, Experiment, Follower, Judgement, NewExperiment, Result, Reviewer, Run,
+    SkillCommit, State, Store, Version,
 };
 use image::{ImageReader, RgbaImage};
 
@@ -19,18 +22,22 @@ const COMMITS: usize = 40;
 pub struct Disk {
     /// Why there is none, else.
     store: Result<Store>,
+    /// Of the builds at work that were asked for last, by folder and start: one that is built again is another one.
+    followers: Mutex<HashMap<(PathBuf, Option<u64>), Follower>>,
 }
 
 impl Disk {
     pub fn open() -> Self {
         Self {
             store: Store::find(),
+            followers: Mutex::default(),
         }
     }
 
     pub fn at(root: &Path) -> Self {
         Self {
             store: Store::open(root),
+            followers: Mutex::default(),
         }
     }
 
@@ -163,6 +170,25 @@ impl Source for Disk {
 
     fn is_running(&self, id: &str) -> bool {
         self.store().is_ok_and(|store| store.is_running(id))
+    }
+
+    fn activity(&self, experiment: &Experiment) -> HashMap<String, Activity> {
+        let mut followers = self.followers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut before = std::mem::take(&mut *followers);
+        let runs = experiment.runs.iter();
+        let at_work = runs.filter(|r| r.outcome.state == State::Building);
+        let look = |run: &Run| {
+            let key = (run.dir.clone(), run.outcome.started);
+            let mut follower = before.remove(&key).unwrap_or_else(|| {
+                let mut versions = experiment.versions.iter();
+                let version = versions.find(|v| v.id == run.version);
+                Follower::new(run, version.map_or("", |v| &v.model))
+            });
+            let activity = follower.look();
+            followers.insert(key, follower);
+            (run.id.clone(), activity)
+        };
+        at_work.map(look).collect()
     }
 
     fn limit(&self) -> u32 {

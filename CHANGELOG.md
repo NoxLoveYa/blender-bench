@@ -5,6 +5,8 @@
 - A new benchmark can give its builds other minutes than the case says; the case keeps its own.
 - A version can be removed from the list of a new benchmark. The benchmarks made with it keep their copy.
 - Settings has a "Skills repo" folder; `bbench` uses the same one.
+- A blind benchmark shows live what each agent does while it builds: the step it is at, its steps so far and its time.
+  Results stay hidden until you have ranked them. In Runs, a build at work says what it does now.
 - In a new version, "Skills" is now called "Skills and agent": the agent prompt was always copied along with the skills.
 
 ## 0.1.0 - 2026-12-25

@@ -2,6 +2,7 @@
 
 pub mod compare;
 pub mod home;
+pub mod live;
 pub mod menu;
 mod models;
 pub mod new;
