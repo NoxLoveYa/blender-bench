@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use blender_bench::source::Demo;
-use blender_bench::ui::{Benchmark, Live, LiveAgent, Screen, Viewports};
+use blender_bench::ui::{Answer, Benchmark, Live, LiveAgent, Question, Screen, Viewports};
 use image::{Rgba, RgbaImage};
 use nuk::testing::{self, resize};
 use slint::platform::Key;
@@ -526,6 +526,145 @@ fn a_final_model_that_cannot_be_shown_leaves_the_last_good_one() {
     opened.settle();
     a_second_later(&opened);
     assert_eq!(copies(), 0);
+}
+
+/// It stays as if the final model could not be shown: there is just as little to show in its place. One that never had
+/// a preview has none now.
+#[test]
+fn a_build_that_ends_without_a_model_keeps_the_last_preview() {
+    let bench = Bench::new("at-work-no-final");
+    bench.add_blind("a");
+    let building = r#"{"state":"building","started":1}"#;
+    let failed = r#"{"state":"failed","started":1,"seconds":60}"#;
+    bench.write_outcome("a", "opus-1", building);
+    bench.write_outcome("a", "opus-2", r#"{"state":"waiting"}"#);
+    bench.set_running("a", true);
+    let opened = open_with(bench.clone(), 1280, 800);
+    let stand = Stand::under(&opened);
+    let views = || {
+        let views = stand.views.lock().unwrap();
+        views.iter().map(|v| v.model.clone()).collect::<Vec<_>>()
+    };
+    let copies = || {
+        let folders = fs::read_dir(bench.root.join("copies")).unwrap();
+        let files = folders.flatten().filter(|f| f.path().is_dir());
+        files
+            .map(|f| fs::read_dir(f.path()).unwrap().count())
+            .sum::<usize>()
+    };
+    // Of each tile with a viewport: its mark, whether it says that there is no model, and whether it has a picture.
+    let tiles = || {
+        let viewports = opened.window.global::<Viewports>().get_all();
+        let slots = agents(&opened).into_iter();
+        let mut tiles: Vec<_> = slots
+            .filter_map(|a| viewports.row_data(usize::try_from(a.slot).ok()?))
+            .map(|v| (v.so_far.to_string(), v.none, v.picture.size().width > 0))
+            .collect();
+        tiles.sort();
+        tiles
+    };
+    let at_work = (String::new(), false, true);
+    let kept = ("So far".to_string(), false, true);
+    let looks = || {
+        for _ in 0..3 {
+            stand.draw();
+            opened.settle();
+            a_second_later(&opened);
+        }
+    };
+    let preview = |run: &str| {
+        bench.so_far.lock().unwrap().insert(run.into(), glb(1));
+        a_second_later(&opened);
+        stand.draw();
+        opened.settle();
+    };
+
+    opened.app.open_at("a", Screen::Compare);
+    a_second_later(&opened);
+    preview("opus-1");
+    let copy = views();
+    assert_eq!((copy.len(), tiles()), (1, vec![at_work.clone()]));
+    // The other one is at work, so the page goes on looking.
+    bench.write_outcome("a", "opus-2", building);
+    bench.write_outcome("a", "opus-1", failed);
+    looks();
+    assert_eq!((views(), copies()), (copy.clone(), 1));
+    assert_eq!(tiles(), std::slice::from_ref(&kept));
+
+    // Another tile gets a viewport: those without a model are asked for again, and this one keeps its preview.
+    preview("opus-2");
+    looks();
+    assert_eq!(copies(), 2);
+    assert_eq!(tiles(), [at_work.clone(), kept.clone()]);
+
+    // Flat pictures of the finished build take its place. It never had another model.
+    let turn = bench.root.join("experiments/a/runs/opus-2/shots/turn");
+    fs::create_dir_all(&turn).unwrap();
+    for frame in 0..36 {
+        let picture = RgbaImage::from_pixel(8, 8, Rgba([0, 0, 200, 255]));
+        picture.save(turn.join(format!("{frame:02}.png"))).unwrap();
+    }
+    // Not failed: with nothing to rank the names would show, and the page would go.
+    let built = r#"{"state":"built","started":1,"seconds":60}"#;
+    bench.write_outcome("a", "opus-2", built);
+    // Its benchmark still runs, but no build is at work.
+    looks();
+    assert_eq!((views(), copies()), (copy, 1));
+    assert_eq!(tiles(), [at_work, kept]);
+}
+
+/// Without a preview before, the tile of a build that ends without a model says so, as ever.
+#[test]
+fn a_build_without_a_preview_ends_without_one() {
+    let bench = Bench::new("at-work-never");
+    bench.add_blind("a");
+    bench.write_outcome(
+        "a",
+        "opus-1",
+        r#"{"state":"failed","started":1,"seconds":60}"#,
+    );
+    bench.write_outcome("a", "opus-2", r#"{"state":"building","started":1}"#);
+    bench.set_running("a", true);
+    let opened = open_with(bench.clone(), 1280, 800);
+    let stand = Stand::under(&opened);
+    opened.app.open_at("a", Screen::Compare);
+    a_second_later(&opened);
+    assert!(stand.views.lock().unwrap().is_empty());
+    let viewports = opened.window.global::<Viewports>().get_all();
+    let view = viewports.row_data(0).unwrap();
+    assert_eq!((view.so_far.as_str(), view.none), ("", true));
+}
+
+/// A conversion for the page before, or for a benchmark that is being stopped, ends then and not at a later look.
+#[test]
+fn converting_ends_with_the_page_and_with_stop() {
+    let bench = Bench::new("at-work-converting");
+    for id in ["a", "b"] {
+        bench.add_blind(id);
+        bench.write_outcome(id, "opus-1", r#"{"state":"building","started":1}"#);
+        bench.write_outcome(id, "opus-2", r#"{"state":"waiting"}"#);
+        bench.set_running(id, true);
+    }
+    let opened = open_with(bench.clone(), 1280, 800);
+    let _stand = Stand::under(&opened);
+    let told = || std::mem::take(&mut *bench.converting.lock().unwrap());
+    opened.app.open_at("a", Screen::Compare);
+    a_second_later(&opened);
+    assert_eq!(told().last(), Some(&true));
+    // Before anything is said of the new one.
+    opened.app.open_at("b", Screen::Compare);
+    assert_eq!(told().first(), Some(&false));
+    a_second_later(&opened);
+    assert_eq!(told().last(), Some(&true));
+
+    opened.app.ask_to_stop("b".into());
+    let question = opened.window.global::<Question>();
+    question.invoke_answered(Answer::Main);
+    assert_eq!(told().first(), Some(&false));
+    // A second goes by before the window has what came of it.
+    testing::advance(1000);
+    let during = told();
+    assert!(!during.is_empty() && !during.contains(&true), "{during:?}");
 }
 
 #[test]

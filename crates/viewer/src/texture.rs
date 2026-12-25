@@ -1,7 +1,7 @@
 //! Pictures out of the file, as smaller and smaller levels for the graphics card.
 
 use std::io::Cursor;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 use glam::Vec3;
 use image::{ImageError, ImageFormat, ImageReader};
@@ -11,6 +11,10 @@ use crate::material::Slot;
 
 /// Of one picture: 8192 x 8192.
 const MOST_PIXELS: u64 = 1 << 26;
+/// Over 4096 x 4096 a picture is large: in full size it takes up to hundreds of MB that nothing counts, so of all
+/// loaders only one at a time holds such a one.
+const LARGE_PIXELS: u64 = 1 << 24;
+static UNPACKING: Mutex<()> = Mutex::new(());
 
 /// What the shader reads from a texture, which is less than the picture holds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -118,6 +122,8 @@ pub fn cost((width, height): (u32, u32), cap: u32, kind: Kind) -> usize {
 /// The levels from the largest that fits into `cap` down to one texel.
 pub fn levels(bytes: &[u8], kind: Kind, cap: u32) -> Result<Vec<Level>> {
     let size = dimensions(bytes)?;
+    let large = u64::from(size.0) * u64::from(size.1) > LARGE_PIXELS;
+    let _one = large.then(|| UNPACKING.lock().unwrap_or_else(|e| e.into_inner()));
     let picture = reader(bytes)?.decode().map_err(fault)?.into_rgba8();
     let (width, height) = picture.dimensions();
     let mut level = Level {

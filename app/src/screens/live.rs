@@ -237,6 +237,8 @@ fn key(app: &App, text: &str, shift: bool, control: bool) -> bool {
 
 /// Another benchmark is open now.
 pub fn opened(app: &App) {
+    // What is converted for the one before ends now, not once the new one is read.
+    app.allow_converting(false);
     app.live().leave();
     app.live().places.take();
     app.live().large.take();
@@ -299,8 +301,11 @@ fn watched(app: &App) -> Option<Arc<Experiment>> {
 /// Reads what the builds at work do and render, if the screen that is open tells it.
 pub fn look(app: &App) {
     let watched = watched(app);
-    // Before all else: when the page is left or cannot draw, a conversion ends at once.
-    app.allow_converting(watched.is_some() && shows(app) && !viewport::is_flat(app));
+    // Before all else: when the page is left or cannot draw, or its benchmark is being stopped, a conversion ends at
+    // once.
+    let is_changing = |e: &Arc<Experiment>| app.data(|d| d.is_changing(&e.id));
+    let goes_on = watched.as_ref().is_some_and(|e| !is_changing(e));
+    app.allow_converting(goes_on && shows(app) && !viewport::is_flat(app));
     let Some(experiment) = watched else {
         return app.live().leave();
     };
@@ -370,7 +375,7 @@ fn read(
         let model = followed.filter(|_| !is_left()).and_then(|followed| {
             let copy = source.model_so_far(run, !followed.contains(&build))?;
             // One that cannot be measured cannot be drawn: the one before it stays.
-            let outline = Outline::read(copy.path()).ok()?;
+            let outline = Outline::read_until(copy.path(), &is_left).ok()?;
             Some((Arc::new(copy), outline))
         });
         Some((build, activity, render, model))

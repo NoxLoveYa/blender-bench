@@ -30,6 +30,8 @@ pub struct Bench {
     pub read: Mutex<Vec<String>>,
     /// The benchmarks whose agents were looked at.
     pub looked: Mutex<Vec<String>>,
+    /// What each `allow_converting` said.
+    pub converting: Mutex<Vec<bool>>,
     /// Held by a test: a look at the agents hangs.
     pub hangs: Mutex<()>,
     /// The runs whose renders were asked for.
@@ -75,6 +77,7 @@ impl Bench {
             left_out: Mutex::default(),
             read: Mutex::default(),
             looked: Mutex::default(),
+            converting: Mutex::default(),
             hangs: Mutex::default(),
             asked: Mutex::default(),
             renders: Mutex::default(),
@@ -297,6 +300,9 @@ impl Source for Bench {
     fn render(&self, run: &Run, _anew: bool, _side: u32) -> Option<RgbaImage> {
         self.asked.lock().unwrap().push(run.id.clone());
         self.renders.lock().unwrap().remove(&run.id)
+    }
+    fn allow_converting(&self, allowed: bool) {
+        self.converting.lock().unwrap().push(allowed);
     }
     fn model_so_far(&self, run: &Run, anew: bool) -> Option<Snapshot> {
         let bytes = self.so_far.lock().unwrap().get(&run.id)?.clone();

@@ -1,13 +1,13 @@
 //! The threads: one draws and tells, a few load. They share one list of what is wanted, which every ask replaces.
 
 use std::collections::{HashMap, HashSet};
-use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::{fs, mem};
 
 use windows_sys::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
@@ -26,6 +26,9 @@ const BUDGET: usize = 2 << 30;
 /// What it takes to compare two versions, beside their meshes: its pictures and shadows.
 const COMPARE: usize = 64 << 20;
 const LOADERS: usize = 3;
+/// A file over this is a large model. While one is loaded its file and its meshes are in memory beside what is counted
+/// for it, so only one at a time is.
+const LARGE: u64 = 64 << 20;
 const LONGEST_SIDE: u32 = 4096;
 /// Pixels that are drawn and fetched at once.
 const BATCH: u32 = 32 << 20;
@@ -189,6 +192,8 @@ struct Entry {
     failed: bool,
     /// When it was last shown.
     used: u64,
+    /// Its file is over `LARGE`, as the last load that began saw it.
+    large: bool,
 }
 
 struct Loading {
@@ -646,6 +651,9 @@ impl State {
                 if entry.failed || entry.loading.is_some() || entry.model.is_some() != again {
                     return None;
                 }
+                if entry.large && self.loads_large(path) {
+                    return None;
+                }
                 let limits = Limits {
                     cap: self.cap(path),
                     share,
@@ -661,6 +669,13 @@ impl State {
         };
         // What shows nothing yet comes before what could be sharper.
         find(false).or_else(|| find(true))
+    }
+
+    /// Whether a large model is being loaded, other than this one.
+    fn loads_large(&self, other_than: &Path) -> bool {
+        self.models
+            .iter()
+            .any(|(path, entry)| path != other_than && entry.large && entry.loading.is_some())
     }
 
     /// The longest side of a texture that can be seen in the views of this model.
@@ -911,6 +926,16 @@ fn load(shared: &Shared, gpu: &Arc<Gpu>) {
         let stop = state.begin(&path, takes);
         drop(state);
 
+        // Off the lock: it asks the disk.
+        let length = fs::metadata(&path).map_or(0, |data| data.len());
+        state = shared.lock();
+        if !state.weigh(&path, &stop, length) {
+            shared.closed.notify_all();
+            shared.load.notify_all();
+            continue;
+        }
+        drop(state);
+
         let stopped = || stop.load(Ordering::Relaxed);
         let bytes = guarded(|| load::read(&path, &stopped), Problem::Unreadable);
         shared.lock().closed(&path, &stop);
@@ -966,6 +991,20 @@ impl State {
         })
     }
 
+    /// Notes how long the file of a load that was begun is. False when it is a large model beside another: that load is
+    /// given back, to be begun once the other is over.
+    fn weigh(&mut self, path: &Path, stop: &Arc<AtomicBool>, length: u64) -> bool {
+        let large = length > LARGE;
+        let waits = large && self.loads_large(path);
+        if let Some(entry) = self.entry(path, stop) {
+            entry.large = large;
+            if waits {
+                entry.loading = None;
+            }
+        }
+        !waits
+    }
+
     fn closed(&mut self, path: &Path, stop: &Arc<AtomicBool>) {
         if let Some(loading) = self.entry(path, stop).and_then(|e| e.loading.as_mut()) {
             loading.reading = false;
@@ -1012,8 +1051,8 @@ impl State {
 mod tests {
     use super::*;
 
-    /// What the loaders begin without one of them ending.
-    fn begun(budget: usize) -> (usize, usize) {
+    /// Six views, each of another model, and none of them loaded.
+    fn six(budget: usize) -> State {
         let mut state = State {
             budget,
             // The shadows.
@@ -1034,6 +1073,12 @@ mod tests {
             })
             .collect();
         state.tidy();
+        state
+    }
+
+    /// What the loaders begin without one of them ending.
+    fn begun(budget: usize) -> (usize, usize) {
+        let mut state = six(budget);
         let mut count = 0;
         while let Some((path, _, takes)) = state.next() {
             state.begin(&path, takes);
@@ -1051,5 +1096,30 @@ mod tests {
             taken >> 20
         );
         assert_eq!(begun(1 << 20).0, 1);
+    }
+
+    #[test]
+    fn of_the_large_models_one_loads_at_a_time_and_small_ones_beside_it() {
+        let mut state = six(BUDGET);
+        // Begins the next one, whose file is so long: which, how, and whether it goes on.
+        let begin = |state: &mut State, length: u64| {
+            let (path, limits, takes) = state.next().unwrap();
+            let stop = state.begin(&path, takes);
+            let goes_on = state.weigh(&path, &stop, length);
+            let name = path.to_string_lossy().into_owned();
+            (name, goes_on, (path, limits, stop))
+        };
+        let (name, goes_on, (path, limits, stop)) = begin(&mut state, LARGE + 1);
+        assert_eq!((name.as_str(), goes_on), ("0.glb", true));
+        let (name, goes_on, _) = begin(&mut state, LARGE + 1);
+        assert_eq!((name.as_str(), goes_on), ("1.glb", false));
+        for expected in ["2.glb", "3.glb"] {
+            let (name, goes_on, _) = begin(&mut state, 40 << 20);
+            assert_eq!((name.as_str(), goes_on), (expected, true));
+        }
+        // The first is over.
+        state.loaded(&path, limits, &stop, Err(broken("no model")));
+        let (name, goes_on, _) = begin(&mut state, LARGE + 1);
+        assert_eq!((name.as_str(), goes_on), ("1.glb", true));
     }
 }

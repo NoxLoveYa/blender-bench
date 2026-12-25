@@ -5,6 +5,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -356,10 +358,11 @@ impl State {
         model.is_some_and(|m| self.stuck.borrow().contains(m))
     }
 
-    /// The model of a finished build cannot be shown, and this copy from its time at work stays in its place until
-    /// there are flat pictures. Only the page of a benchmark at work has copies.
+    /// The model of a finished build cannot be shown, or it has none, and this copy from its time at work stays in its
+    /// place until there are flat pictures. Only the page of a benchmark at work has copies.
     fn instead(&self, run: &Path) -> Option<SoFar> {
-        if !self.is_stuck(run) {
+        let has_none = matches!(self.models.borrow().get(run), Some(None));
+        if !has_none && !self.is_stuck(run) {
             return None;
         }
         let so_far = self.so_far.borrow();
@@ -416,16 +419,12 @@ impl State {
             None => self.outlines.borrow_mut().remove(&run),
         };
         if let Some(before) = old.and_then(|v| v.before.or(v.copy)) {
-            if model.is_some() {
-                let version = Version {
-                    copy: None,
-                    before: Some(before),
-                    is_final: false,
-                };
-                self.so_far.borrow_mut().insert(run.clone(), version);
-            } else {
-                self.blank(&run);
-            }
+            let version = Version {
+                copy: None,
+                before: Some(before),
+                is_final: false,
+            };
+            self.so_far.borrow_mut().insert(run.clone(), version);
         }
         self.models.borrow_mut().insert(run, model);
     }
@@ -741,10 +740,12 @@ fn rearranged(app: &App) {
 
 /// Builds that had no model yet may have one now.
 pub fn look_again(app: &App) {
-    app.viewport()
-        .models
-        .borrow_mut()
-        .retain(|_, m| m.is_some());
+    let state = app.viewport();
+    // Not those where a copy stands in: asking again would blank them meanwhile.
+    let so_far = state.so_far.borrow();
+    let mut models = state.models.borrow_mut();
+    models.retain(|run, m| m.is_some() || so_far.contains_key(run));
+    drop((so_far, models));
     find(app);
 }
 
@@ -780,8 +781,10 @@ pub fn wants(app: &App) -> Vec<Want> {
     let shown = slots.iter().enumerate();
     let mut wants: Vec<Want> = shown
         .filter(|(_, slot)| {
-            // Flat pictures take the place of what stands in for a model that cannot be shown.
-            let is_wanted = slot.drawn.is_none() || state.is_stuck(&slot.run.dir);
+            // Flat pictures take the place of what stands in for a model that cannot be shown, or is not there.
+            let dir = &slot.run.dir;
+            let is_wanted =
+                slot.drawn.is_none() || state.is_stuck(dir) || state.instead(dir).is_some();
             is_wanted || state.picture.get().is_some()
         })
         .filter(|(_, slot)| state.is_measured(&slot.run) && !is_building(&slot.run))
@@ -1145,14 +1148,15 @@ fn find(app: &App) {
                 let model = source.model(&of);
                 // The same as the copy that shows: that one stays, and nothing flashes.
                 let same = copy.zip(model.as_deref());
-                if same.is_some_and(|(copy, model)| is_same(copy.0.path(), model)) {
+                if same.is_some_and(|(copy, model)| is_same(copy.0.path(), model, &is_unneeded)) {
                     return None;
                 }
                 if is_unneeded() {
                     return None;
                 }
                 // One that cannot be measured cannot be drawn either, and the engine says so.
-                let outline = model.as_deref().and_then(|m| Outline::read(m).ok());
+                let measured = |m| Outline::read_until(m, &is_unneeded).ok();
+                let outline = model.as_deref().and_then(measured);
                 Some((model, outline))
             },
             move |app, found| {
@@ -1178,11 +1182,30 @@ fn find(app: &App) {
     }
 }
 
-/// Whether the two files hold the same bytes.
-fn is_same(one: &Path, other: &Path) -> bool {
-    let length = |path: &Path| std::fs::metadata(path).map(|data| data.len()).ok();
-    let same_length = length(one).is_some_and(|one| length(other) == Some(one));
-    same_length && std::fs::read(one).ok() == std::fs::read(other).ok()
+/// Whether the two files hold the same bytes. Not said of one that cannot be read, nor once `stop` says that nobody
+/// wants to know.
+fn is_same(one: &Path, other: &Path, stop: &dyn Fn() -> bool) -> bool {
+    const PIECE: u64 = 1 << 20;
+    let compare = || -> io::Result<bool> {
+        let (mut one, mut other) = (File::open(one)?, File::open(other)?);
+        let mut left = one.metadata()?.len();
+        if other.metadata()?.len() != left {
+            return Ok(false);
+        }
+        let mut pieces = [vec![0; PIECE as usize], vec![0; PIECE as usize]];
+        while left > 0 && !stop() {
+            let length = left.min(PIECE);
+            let [of_one, of_other] = pieces.each_mut().map(|p| &mut p[..length as usize]);
+            one.read_exact(of_one)?;
+            other.read_exact(of_other)?;
+            if of_one != of_other {
+                return Ok(false);
+            }
+            left -= length;
+        }
+        Ok(left == 0)
+    };
+    compare().unwrap_or(false)
 }
 
 /// Tells the engine what shows now.
@@ -1255,7 +1278,7 @@ pub fn draw(app: &App) {
             if instead {
                 done_with.extend(state.so_far.borrow_mut().remove(&slot.run.dir));
                 slot.drawn = None;
-                stuck = true;
+                stuck = state.is_stuck(&slot.run.dir);
             }
         } else if let Some(drawn) = drawn {
             // Until the picture is there.
