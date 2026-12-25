@@ -40,7 +40,7 @@ fn main() {
 }
 
 fn run_tests(filter: Option<&String>) {
-    let here: [(&str, fn()); 9] = [
+    let here: [(&str, fn()); 10] = [
         (
             "a_mixed_benchmark_runs_each_model_in_its_own_program",
             a_mixed_benchmark_runs_each_model_in_its_own_program,
@@ -52,6 +52,10 @@ fn run_tests(filter: Option<&String>) {
         (
             "the_owner_ranks_blind_and_agents_read_it_after",
             the_owner_ranks_blind_and_agents_read_it_after,
+        ),
+        (
+            "a_blind_wait_names_no_run_and_gives_no_time",
+            a_blind_wait_names_no_run_and_gives_no_time,
         ),
         (
             "a_review_is_blind_and_goes_on_after_a_halt",
@@ -1429,6 +1433,91 @@ fn a_usage_limit_of_one_account_does_not_hold_back_the_other() {
         "{states:?}"
     );
 }
+
+/// The window shows agents, not versions, with their times: a time or a state of one run would tell which is which.
+fn a_blind_wait_names_no_run_and_gives_no_time() {
+    let bench = Bench::new("blind-wait");
+    let tells_nothing = |said: &Value| {
+        assert_eq!(said.get("runs"), None, "{said}");
+        let said = said.to_string();
+        for of_a_run in ["a-1", "b-1", "elapsed_seconds"] {
+            assert!(!said.contains(of_a_run), "{of_a_run}: {said}");
+        }
+    };
+    bench.hold();
+    let started = bench.ok(&[
+        "start",
+        "--by",
+        "test",
+        "--case",
+        "box",
+        "--versions",
+        "a,b",
+        "--builds",
+        "1",
+        "--human",
+        "first",
+    ]);
+    let id = started["id"].as_str().unwrap().to_string();
+    let look = || bench.run(&["wait", &id, "--minutes", "0"]);
+    wait_until("both builds", || look().1["counts"]["building"] == 2);
+    let (code, said) = look();
+    assert_eq!(
+        (code, &said["result"], &said["running"]),
+        (4, &"time-up".into(), &true.into()),
+        "{said}"
+    );
+    tells_nothing(&said);
+
+    bench.release();
+    let (code, said) = bench.run(&["wait", &id]);
+    assert_eq!((code, &said["counts"]["done"]), (5, &2.into()), "{said}");
+    tells_nothing(&said);
+
+    // Once the names show, it is as ever.
+    bench::Store::open(&bench.root)
+        .unwrap()
+        .skip_ranking(&id)
+        .unwrap();
+    let said = bench.ok(&["wait", &id]);
+    assert_eq!(
+        (&said["runs"][0]["id"], &said["runs"][1]["id"]),
+        (&"a-1".into(), &"b-1".into()),
+        "{said}"
+    );
+    assert!(said["runs"][0].get("elapsed_seconds").is_some(), "{said}");
+
+    // Why it stands still can name the file that failed, and so its run.
+    let new = bench::NewExperiment {
+        title: String::new(),
+        case: "box".into(),
+        versions: vec!["a".into()],
+        repeats: 1,
+        parallel: 1,
+        minutes: None,
+        by: "test".into(),
+        review: None,
+        human_first: true,
+    };
+    let id = bench::Store::open(&bench.root)
+        .unwrap()
+        .create(&new)
+        .unwrap();
+    let run = bench.root.join("experiments").join(&id).join("runs/a-1");
+    let reason = format!("{}: Access is denied.", run.join("log.jsonl").display());
+    let outcome = serde_json::json!({ "state": "waiting", "reason": reason });
+    fs::write(run.join("outcome.json"), outcome.to_string()).unwrap();
+    let (code, said) = bench.run(&["wait", &id]);
+    assert_eq!(
+        (code, &said["result"]),
+        (3, &"stands-still".into()),
+        "{said}"
+    );
+    assert_ne!(said["reason"], "", "{said}");
+    tells_nothing(&said);
+    tells_nothing(&bench.ok(&["list"]));
+}
+
 /// The test writes the ranking and notes through the store, as the owner's window does.
 fn the_owner_ranks_blind_and_agents_read_it_after() {
     let bench = Bench::new("owner");

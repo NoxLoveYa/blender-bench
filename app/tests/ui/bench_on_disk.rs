@@ -30,6 +30,10 @@ pub struct Bench {
     pub read: Mutex<Vec<String>>,
     /// The benchmarks whose agents were looked at.
     pub looked: Mutex<Vec<String>>,
+    /// Held by a test: a look at the agents hangs.
+    pub hangs: Mutex<()>,
+    /// The runs whose renders were asked for.
+    pub asked: Mutex<Vec<String>>,
     /// What a build at work rendered since the last look, by its run.
     pub renders: Mutex<HashMap<String, RgbaImage>>,
     /// Why nothing can be saved, started, stopped or given up now; "" when it can.
@@ -52,6 +56,8 @@ impl Bench {
             left_out: Mutex::default(),
             read: Mutex::default(),
             looked: Mutex::default(),
+            hangs: Mutex::default(),
+            asked: Mutex::default(),
             renders: Mutex::default(),
             refuses: Mutex::default(),
             removal: Mutex::default(),
@@ -241,9 +247,11 @@ impl Source for Bench {
     }
     fn activity(&self, experiment: &Experiment) -> HashMap<String, Activity> {
         self.looked.lock().unwrap().push(experiment.id.clone());
+        drop(self.hangs.lock().unwrap_or_else(|e| e.into_inner()));
         self.disk.activity(experiment)
     }
     fn render(&self, run: &Run, _anew: bool, _side: u32) -> Option<RgbaImage> {
+        self.asked.lock().unwrap().push(run.id.clone());
         self.renders.lock().unwrap().remove(&run.id)
     }
     fn limit(&self) -> u32 {

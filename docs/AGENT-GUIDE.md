@@ -196,6 +196,10 @@ While `human` is `waiting` (from the start with `--human first`, until the owner
 - Once the builds, the pictures and a review asked for are done, `wait` returns at once with `result` `waits-for-owner` and exit code 5. Tell the owner that the results wait for
   their ranking in the window (`open <id>` shows it), and **end your turn**. Do not wait in a loop.
 - `ranking` and `notes` refuse. `show` gives no review scores.
+- `wait` gives no `runs[]`, only `counts`: the owner watches the builds in the window without their names, and a time or
+  a state of one run would tell which is which. Do not pass on per-run data from `show` either. In a `reason`, and in an
+  error of `continue`, `(hidden)` stands where a run is named. The run id for `again` or `leave-out` is in `show`
+  (`lost` is true).
 - `show` and `compare` still name runs and versions, for your own work, and say so in `note`. **Never tell the owner
   which result or version is whose, or which is better**, and do not show them files or pictures that say it.
 
@@ -243,7 +247,7 @@ Read the notes only when the owner asks you to.
 | `start --case --versions "a,b" --builds 1-5 [--parallel 1-4] [--title] [--reviewer <model>[:<effort>]] [--human first\|later] --by <name>` | makes the benchmark and starts it (`--parallel` is 2; no review without `--reviewer`; `--human` is `later`) | `id`, `dir`, `case`, `versions[]`, `builds_per_version`, `parallel`, `builds`, `minutes_per_build`, `longest_minutes`, `places`, `human_first`, `reviewer`, `review_sessions` (3 or 0), `review_sessions_most` (6 or 0), `spends[]` (`account`, `builds`, `review_sessions`, `review_sessions_most`), `warning` |
 | `list` | all benchmarks, newest first | `root`, `experiments[]` (summary), `damaged[]`: `id`, `error` |
 | `show <id>` | everything of one | see below |
-| `wait <id> [--minutes n]` | waits until finished (reviews too), only the owner is awaited, standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]`, `reviews[]` |
+| `wait <id> [--minutes n]` | waits until finished (reviews too), only the owner is awaited, standing still, or n minutes (5; 0 looks once) | summary, `result`, `runs[]` (not while `human` is `waiting`), `reviews[]` |
 | `stop <id>` | stops it, returns when its processes are gone; works on a damaged one too. A `start`, `continue`, `again` or `review` called before it starts nothing, also one that has not got that far | summary; of a damaged one only `id`, `status` (`stopped`), `running` (false), `damaged` (what is wrong) |
 | `continue <id>` | does the runs and reviews that are left, after a stop, a usage limit or a crash; a cut build goes on in its own session. Not a `lost` run, nor a review that used its 6 sessions without three usable answers | summary |
 | `again <id> --run <run id>` | builds a `lost` or cut run anew, which spends one more session, then does what else is left. Only on the owner's word, and only while nothing works on the benchmark | summary, `spends[]` (the account that pays) |

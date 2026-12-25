@@ -106,11 +106,13 @@ it, so that a stop after the click wins.
 
 While a blind benchmark runs, `LiveScreen` (`app/src/screens/live.rs`) stands where its results would be: for each agent
 at work the latest render of its model, what it does now and its time so far, and under them how far the whole benchmark
-is. The window asks `Source::activity` and `Source::render` for it once a second, one look at a time, off the UI thread,
-and only while it is visible and that page or Runs is open. `Disk` keeps a `bench::Follower` and a `bench::Renders` for
-each build at work, which only read, so the agent notices nothing. A render is decoded and scaled there too, and the
-window holds it only in the size of its place. Nothing on the page moves but the short fade to a new render, as builds
-are timed on the same PC. When the benchmark does not run, `HiddenScreen` stands there.
+is. The window asks `Source::activity` and `Source::render` for it once a second, one look at a time, on a thread of its
+own, and only while it is visible and that page or Runs is open: Stop, Continue and what else the user asks for never
+wait behind a long log or a large render. What a look has not begun when the page is left is dropped. `Disk` keeps a
+`bench::Follower` and a `bench::Renders` for each build at work, which only read, so the agent notices nothing. A render
+is decoded and scaled there too, and the window holds it only in the size of its place. Nothing on the page moves but
+the short fade to a new render, as builds are timed on the same PC. When the benchmark does not run, `HiddenScreen`
+stands there.
 
 This page shows what the agents render, and the owner ranks these models later, so nothing on it may tell whose one is.
 It never names a version, model, effort, build, run, file or path, shows no word of an agent, and tells no triangles,
@@ -125,6 +127,11 @@ also when the same run is built again. A place no build is left for closes, and 
 What the engine says of an error can name a run or a version. While the names of a benchmark are hidden, or it does not
 read, the window tells its own words instead (`App::told`), and `stderr` has the rest. The list does not say of which
 build a damaged file is either.
+
+`bbench wait` names no run while names are hidden: it gives the counts by state, and neither the state nor a time of any
+one run, as an agent that passed them on would tell the owner which "Agent 2" is which. There, and in the summary of
+`list`, `stop`, `continue`, `again` and `leave-out`, and in an error of `continue`, the id of a run is blanked out of a
+reason (`report::told`). `show` and `compare` give everything, for the agent's own work.
 
 A run that is left out stays in the lists as "Left out" and counts nowhere. A version without any other run has no place:
 it stands last in the ranking, and says so in Compare beside one result of each other version.
@@ -172,12 +179,13 @@ other field. `agent.rs` is the one `match` between them. `providers::MODELS` is 
 - Nobody answers: a question from the model ends the build.
 
 `Renders` (`renders.rs`) gives the latest render that a build at work made for itself, for a live look that tells
-nothing of whose it is. It reads the work folder that `work.txt` names, without `refs/`, `.claude/` and `.agents/`,
-4 folders deep, 5000 entries, no link followed. A render is a `.png` of at most 32 MB with a `tEXt` chunk `RenderTime`
-before its picture data, as Blender writes; textures and contact sheets have none. It does not disturb the build: a
-file is opened to read, shared for all, and only for a moment (its head once per change, all of it once it has not
-changed for a second; one without its end waits). A folder cannot be renamed while something in it is open, so at the
-end of a build `move_dir` may copy instead, and removes with patience.
+nothing of whose it is. It reads the work folder that `work.txt` names, without `refs/`, `.claude/` and `.agents/`, 4
+folders deep, 5000 entries, no link followed. A render is a `.png` of at most 32 MB and no more pixels than 8K (its
+header says, so none larger is ever decoded) with a `tEXt` chunk `RenderTime` before its picture data, as Blender
+writes; textures and contact sheets have none. It does not disturb the build: a file is opened to read, shared for all,
+and only for a moment (its head once per change, all of it once it has not changed for a second; one without its end
+waits). A folder cannot be renamed while something in it is open, so at the end of a build `move_dir` may copy instead,
+and removes with patience.
 
 ## Claude Code
 
@@ -327,10 +335,12 @@ the private parent. It does not see what a script computes, or where a `cd` went
 
 ## What a build does now
 
-`Follower` (`live.rs`) tells it from the logs alone, those of earlier parts too, and never opens the work folder. A look reads only the lines that are new and holds no file open
-between looks. It gives the kind of the tool call at work and of those that ended, without names or words of the
-model, which could tell a blind ranker whose result is whose. A command runs Blender if it names the program and gives
-it an argument; one that starts Blender through a script of its own counts as another command.
+`Follower` (`live.rs`) tells it from the logs alone, those of earlier parts too, and never opens the work folder. A look
+reads only the lines that are new, 32 MB of them at most, and holds no file open between looks: a longer log is caught
+up with over the next looks. A line of more than 16 MB is skipped, and not read again. It gives the kind of the tool
+call at work and of those that ended, without names or words of the model, which could tell a blind ranker whose result
+is whose. A command runs Blender if it names the program and gives it an argument; one that starts Blender through a
+script of its own counts as another command.
 
 ## Pictures
 

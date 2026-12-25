@@ -17,6 +17,8 @@ const FROZEN: [&str; 3] = ["refs", ".claude", ".agents"];
 const DEPTH: u32 = 4;
 const ENTRIES: usize = 5000;
 const LARGEST: u64 = 32 << 20;
+/// Those of 8K. A small file can claim far more, and whoever shows it would have to hold them all.
+const MOST_PIXELS: u64 = 7680 * 4320;
 /// Blender writes its texts before the picture data, well within this.
 const HEAD: u64 = 16 << 10;
 /// How long a file has not changed before it is taken: a younger one may still be written.
@@ -68,7 +70,8 @@ impl Renders {
         if !stamp.0.elapsed().is_ok_and(|age| age >= STILL) {
             return None;
         }
-        let bytes = whole(&path)?;
+        // Its head was read before: it may have been written anew since.
+        let bytes = whole(&path).filter(|bytes| has_sane_size(bytes))?;
         self.given = Some((path, stamp));
         Some(bytes)
     }
@@ -87,7 +90,7 @@ impl Renders {
         {
             return false;
         }
-        let render = has_render_time(&head);
+        let render = has_render_time(&head) && has_sane_size(&head);
         self.heads.insert(path.to_path_buf(), (stamp, render));
         render
     }
@@ -161,6 +164,17 @@ fn has_render_time(head: &[u8]) -> bool {
         rest = next;
     }
     false
+}
+
+/// Whether the PNG says that it has no more than `MOST_PIXELS`, which its first chunk does.
+fn has_sane_size(head: &[u8]) -> bool {
+    let size = || {
+        let header = head.strip_prefix(SIGNATURE)?.get(4..16)?;
+        let (width, height) = header.strip_prefix(b"IHDR")?.split_first_chunk()?;
+        let height = height.first_chunk()?;
+        Some(u64::from(u32::from_be_bytes(*width)) * u64::from(u32::from_be_bytes(*height)))
+    };
+    size().is_some_and(|pixels| pixels <= MOST_PIXELS)
 }
 
 /// All of the PNG, or none while it is not all there. The file is open only meanwhile, and shared for all.
@@ -275,6 +289,30 @@ mod tests {
         assert_eq!(renders.latest(&folder), None);
         write(&file, &render, 10);
         assert_eq!(renders.latest(&folder), Some(render));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_render_of_absurd_size_is_not_taken() {
+        let sized = |width: u32, height: u32| {
+            let size = [width.to_be_bytes(), height.to_be_bytes()].concat();
+            let header = [&size[..], &[8, 6, 0, 0, 0]].concat();
+            [
+                SIGNATURE,
+                &chunk("IHDR", &header),
+                &chunk("tEXt", b"RenderTime\x0000:01.00"),
+                &chunk("IDAT", b"x"),
+                END,
+            ]
+            .concat()
+        };
+        let folder = scratch("renders-huge");
+        let mut renders = follower();
+        write(&folder.join("huge.png"), &sized(60_000, 60_000), 30);
+        assert_eq!(renders.latest(&folder), None);
+        // As large as 8K is still one.
+        write(&folder.join("large.png"), &sized(7680, 4320), 20);
+        assert_eq!(renders.latest(&folder), Some(sized(7680, 4320)));
         fs::remove_dir_all(&folder).unwrap();
     }
 
