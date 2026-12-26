@@ -759,7 +759,18 @@ fn of_two_grades_none_is_fixed_before_one_is_chosen() {
     rank.invoke_submitted();
     assert!(!question.get_open());
 
-    rank.invoke_grade_settled(0, Keep::Mine);
+    // The button that is clicked goes, and the keys go on.
+    testing::press("a");
+    opened.settle();
+    testing::click((704.0, 680.0));
+    opened.settle();
+    let tile = result(&rank, 0);
+    assert_eq!((tile.dispute.as_str(), tile.grade), ("", 9));
+    testing::press("6");
+    opened.settle();
+    assert_eq!(result(&rank, 0).grade, 6);
+    testing::press("9");
+    opened.settle();
     rank.invoke_submitted();
     question.invoke_answered(Answer::Main);
     opened.settle();

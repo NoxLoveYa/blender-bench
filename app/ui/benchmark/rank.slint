@@ -171,10 +171,39 @@ component GradeKeys inherits Rectangle {
     }
 }
 
+// It goes with what it settles, and the focus with it: the owner gives that to something that stays.
+component Leaving inherits Button {
+    callback leaving();
+
+    // A key of the screen may take it away too: Backspace, or one that leads to another result. Once it is gone it
+    // cannot give the focus up, so it does before the key, and takes it back after one that is not the screen's, as Tab.
+    key(event) => {
+        if (event.modifiers.alt || event.modifiers.meta) { return reject; }
+        root.leaving();
+        if (Rank.key(event.text, event.modifiers.shift, event.modifiers.control)) { return accept; }
+        self.focus();
+        return reject;
+    }
+}
+
+component TakeBack inherits Leaving {
+    in property <RankTile> tile;
+
+    width: self.preferred-width;
+    icon: Icons.undo;
+    tip: "Take the grade back";
+    kind: ButtonKind.quiet;
+    clicked => {
+        root.leaving();
+        Rank.graded(root.tile.index, 0);
+    }
+}
+
 // Another window gave this result another grade.
 component GradeDispute inherits HorizontalLayout {
     in property <RankTile> tile;
     in property <bool> tight;
+    callback leaving();
 
     alignment: center;
     spacing: 8px;
@@ -193,18 +222,26 @@ component GradeDispute inherits HorizontalLayout {
         font-weight: Tokens.weight-strong;
     }
 
-    Button {
+    Leaving {
         cross-axis-self-alignment: center;
         text: root.tile.keep;
         small: true;
-        clicked => { Rank.grade-settled(root.tile.index, Keep.mine); }
+        leaving => { root.leaving(); }
+        clicked => {
+            root.leaving();
+            Rank.grade-settled(root.tile.index, Keep.mine);
+        }
     }
 
-    Button {
+    Leaving {
         cross-axis-self-alignment: center;
         text: root.tile.take;
         small: true;
-        clicked => { Rank.grade-settled(root.tile.index, Keep.theirs); }
+        leaving => { root.leaving(); }
+        clicked => {
+            root.leaving();
+            Rank.grade-settled(root.tile.index, Keep.theirs);
+        }
     }
 }
 
@@ -218,31 +255,6 @@ component GradeFixed inherits Words {
     text: root.tile.grade > 0 ? "You gave it " + root.tile.grade + " of 10"
         : root.tile.mark != "" ? "You ranked it " + root.tile.mark : "You gave it no grade";
     font-weight: Tokens.weight-strong;
-}
-
-component TakeBack inherits Button {
-    in property <RankTile> tile;
-    // It goes with the grade, and the focus with it: the owner gives that to something that stays.
-    callback leaving();
-
-    width: self.preferred-width;
-    icon: Icons.undo;
-    tip: "Take the grade back";
-    kind: ButtonKind.quiet;
-    clicked => {
-        root.leaving();
-        Rank.graded(root.tile.index, 0);
-    }
-    // A key of the screen may take it away too: Backspace, or one that leads to a result without a grade. Once it is
-    // gone it cannot give the focus up, so it does before the key, and takes it back after one that is not the screen's,
-    // as Tab.
-    key(event) => {
-        if (event.modifiers.alt || event.modifiers.meta) { return reject; }
-        root.leaving();
-        if (Rank.key(event.text, event.modifiers.shift, event.modifiers.control)) { return accept; }
-        self.focus();
-        return reject;
-    }
 }
 
 // The reference beside one result, or beside the two.
@@ -861,7 +873,10 @@ export component RankScreen inherits StageScreen {
                         accessible-role: none;
                     }
 
-                    if Rank.editable && single.tile.dispute != "": GradeDispute { tile: single.tile; }
+                    if Rank.editable && single.tile.dispute != "": GradeDispute {
+                        tile: single.tile;
+                        leaving => { keys.focus(); }
+                    }
 
                     if !Rank.editable: GradeFixed {
                         min-width: 260px;
@@ -979,6 +994,7 @@ export component RankScreen inherits StageScreen {
                     height: 40px;
                     tight: true;
                     tile: tile;
+                    leaving => { keys.focus(); }
                 }
 
                 if !Rank.editable: GradeFixed {
