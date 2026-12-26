@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::hash::{BuildHasher as _, RandomState};
-use std::io::Read as _;
+use std::io::{Read as _, Write};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -312,7 +312,8 @@ fn convert_in(
         return Made::Nothing;
     };
     let script = room.join("convert.py");
-    if fs::write(&script, SCRIPT).is_err() || !copy_still(want, &copy, cancel) {
+    let copied = || File::create(&copy).is_ok_and(|mut to| copy_still(want, &mut to, cancel));
+    if fs::write(&script, SCRIPT).is_err() || !copied() {
         return Made::Nothing;
     }
     let glb = room.join(any_name()).with_extension("glb");
@@ -352,20 +353,65 @@ fn convert_in(
 }
 
 /// Copies the `.blend` as it was found, and lets it go: at once when the build needs it or `cancel` says so.
-fn copy_still(want: &Want, to: &Path, cancel: &AtomicBool) -> bool {
+fn copy_still(want: &Want, to: &mut impl Write, cancel: &AtomicBool) -> bool {
     let Some(mut file) = open_within(&want.folder, &want.blend) else {
         return false;
     };
     let is_same = |file: &Lent| {
-        let data = file.file.metadata();
+        let data = file.handle().metadata();
         data.is_ok_and(|d| d.modified().is_ok_and(|at| (at, d.len()) == want.stamp))
     };
     if !is_same(&file) {
         return false;
     }
-    let Ok(mut copy) = File::create(to) else {
-        return false;
-    };
-    let copied = copy_until(cancel, &mut (&mut file).take(want.stamp.1), &mut copy);
+    let copied = copy_until(cancel, &mut (&mut file).take(want.stamp.1), to);
     copied == Some(want.stamp.1) && is_same(&file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Takes the pieces, and asks for the cancel while the copy waits for it to take the first.
+    struct Holds<'a> {
+        cancel: &'a AtomicBool,
+        taken: u64,
+    }
+
+    impl Write for Holds<'_> {
+        fn write(&mut self, piece: &[u8]) -> std::io::Result<usize> {
+            self.cancel.store(true, Ordering::SeqCst);
+            self.taken += piece.len() as u64;
+            Ok(piece.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_copy_that_is_cancelled_takes_no_further_piece() {
+        const PIECE: u64 = 1 << 20;
+        let folder = std::env::temp_dir().join(format!("bench-cancel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let blend = folder.join("model.blend");
+        fs::write(&blend, vec![0; 3 * PIECE as usize]).unwrap();
+        let data = fs::metadata(&blend).unwrap();
+        let want = Want {
+            folder: folder.clone(),
+            blend,
+            stamp: (data.modified().unwrap(), data.len()),
+            shown: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let mut to = Holds {
+            cancel: &cancel,
+            taken: 0,
+        };
+        assert!(!copy_still(&want, &mut to, &cancel));
+        assert_eq!(to.taken, PIECE);
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }

@@ -103,5 +103,39 @@ fn a_conversion_keeps_the_model_and_leaves_the_rest_out() {
     assert_eq!(list("images").len(), 1);
     assert!(list("cameras").is_empty() && list("animations").is_empty());
     assert!(!marker.exists(), "a script of the .blend ran");
+
+    // What is opened for it: nothing outside the work folder, not even to be refused.
+    let (room, noted) = (root.join("recorded"), root.join("opened.txt"));
+    fs::create_dir_all(&room).unwrap();
+    let copy = room.join("copy.blend");
+    fs::copy(work.join("out/model.blend"), &copy).unwrap();
+    let recorded = Command::new(bench::blender())
+        .args(["-b", "--factory-startup", "--python-exit-code", "1", "-P"])
+        .arg(here.join("tests/converted_opens.py"))
+        .arg("--")
+        .arg(here.join("../../blender/convert.py"))
+        .args([&noted, &copy, &room.join("out.glb")])
+        .args([&work.join("out"), &work])
+        .output()
+        .unwrap();
+    assert!(
+        recorded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+    let opened = fs::read_to_string(&noted).unwrap().to_lowercase();
+    let beyond = |path: &str| {
+        path.contains("\\outside")
+            || path.contains("\\linked\\")
+            || path.contains("secret.png")
+            || path.starts_with("q:")
+            || path.contains("no-such-share")
+    };
+    let wrong: Vec<_> = opened.lines().filter(|path| beyond(path)).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // It does see what is opened: the texture, and the junction as itself.
+    for end in ["\\work\\out\\textures\\skin.png", "\\work\\out\\linked"] {
+        assert!(opened.lines().any(|path| path.ends_with(end)), "{end}");
+    }
     fs::remove_dir_all(&root).unwrap();
 }

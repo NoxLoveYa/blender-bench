@@ -145,6 +145,17 @@ for name, path in (
     tree.links.new(texture.outputs["Color"], shader.inputs["Base Color"])
     bpy.data.objects[name].data.materials.append(stolen)
 
+# Nor is any of these opened: out of the work folder by `..`, on a share, on another drive, and the junction itself.
+for path in (
+    "//..\\..\\outside\\secret.png",
+    "\\\\localhost\\no-such-share\\secret.png",
+    "Q:\\outside\\secret.png",
+    os.path.join(work, "out", "linked"),
+):
+    other = bpy.data.images.load(secret, check_existing=False)
+    other.filepath = path
+    other.use_fake_user = True
+
 library = os.path.join(outside, "library.blend")
 bpy.data.libraries.write(library, {add("Linked", at=(0, 1, 1), size=(0.3, 0.3, 0.3), material=stolen)})
 bpy.data.meshes.remove(bpy.data.meshes["Linked"])

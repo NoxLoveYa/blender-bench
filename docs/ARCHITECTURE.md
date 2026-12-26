@@ -392,9 +392,10 @@ says that it lies in the work folder (`open_within`), as a link may have taken i
 all is not enough to stay out of the build's way: an open file keeps Blender from saving over it without a backup, and
 the folders above from being renamed. So each is opened with an opportunistic lock (`lent.rs`): when the build needs it,
 Windows holds the build until the app, which looks between two pieces of 1 MB, has closed it, and that read is dropped.
-Where none is granted, it is read without one. `Renders` gives its latest render. `Models` gives its model so far:
-`out/model.glb`, else the newest other `.glb`, 256 MB at most, and only a whole one, as long as its head says, or the
-one made of its `.blend` when that is newer (below). A `.glb` that cannot be shown does not count there, nor against a
+On a drive that grants none, as a share, it is read without one; what another has locked or mapped to write is not read.
+`Renders` gives its latest render. `Models` gives its model so far: `out/model.glb`, else the newest other `.glb`,
+256 MB at most, only a whole one, as long as its head says, with something to draw by its JSON (`glb.rs`), or the one
+made of its `.blend` when that is newer (below). A `.glb` that cannot be shown does not count there, nor against a
 `.blend`. The same bytes again are no new model. A session that goes on has the same folder, so what it had
 written shows again. The app copies each model into a folder of its own in the temp folder, `blender-bench-models`, under
 random names (`Snapshots`), and reads only that copy. A copy is removed when nothing shows it, all of them when the page
@@ -420,9 +421,10 @@ The script is part of the program (`include_str!`) and written out for each conv
 - **A `.blend` is not trusted**: `--factory-startup --disable-autoexec --offline-mode`, so none of its scripts runs.
   Textures that lie in the work folder are copied first, 256 MB of one and 512 MB of all at most; the files of the
   build are only ever read, and shared. Every other texture loses its path before anything is evaluated, so that nothing
-  opens it: one outside the work folder, also through a link (the open handle tells), or a share or a device (the path
-  tells). What is linked from other `.blend` files is removed. Blender itself reads linked libraries while it opens the
-  file, and this is no sandbox: what else a `.blend` makes Blender read, as a font or a cache, is not looked at.
+  opens it. A path that is not below the work folder by its text is not opened at all; below it no link is followed, and
+  the open handle tells. What is linked from other `.blend` files is removed. Blender itself reads linked libraries
+  while it opens the file, and this is no sandbox: what else a `.blend` makes Blender read, as a font or a cache, is
+  not looked at.
 - **What is in it**: what a render shows, as plain meshes. Left out: cameras, lights, hidden and not rendered objects,
   reference pictures, and a floor or backdrop (a flat or so named part many times wider than the rest). Nothing is
   baked: a material made of nodes shows a texture, its vertex colours or a plain colour of its own. What is linked
