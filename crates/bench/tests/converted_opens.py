@@ -1,4 +1,4 @@
-"""Runs `blender/convert.py` as the app does and notes every file and folder that is opened for it.
+"""Runs `blender/convert.py` as the app does and notes every file and folder that the script opens.
 
 blender -b --factory-startup -P converted_opens.py -- <convert.py> <list to write> <the arguments of convert.py>
 """
@@ -13,19 +13,12 @@ spec.loader.exec_module(convert)
 opened = []
 
 
-def open_part(folder, name, last):
-    handle = real(folder, name, last)
-    opened.append(convert.final_name(handle).removeprefix("\\\\?\\"))
-    return handle
-
-
 def note(event, args):
-    """What goes by a path, so that no other way of opening is missed."""
+    """What goes by a path."""
     if event in {"open", "_winapi.CreateFile"} and isinstance(args[0], str):
         opened.append(args[0])
 
 
-real, convert.open_part = convert.open_part, open_part
 sys.addaudithook(note)
 sys.argv = [sys.argv[0], "--", *arguments]
 convert.main()

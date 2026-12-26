@@ -3,7 +3,8 @@
 //! renamed. So it is opened with an opportunistic lock: Windows says when such a thing is about to happen, and holds
 //! whoever does it until the handle is closed. All is done with one handle, opened as one that will be locked
 //! (`FILE_OPEN_REQUIRING_OPLOCK`), so that nobody is refused before the lock is there and what is locked is what is
-//! read. `CreateFileW` has a flag of that name, which it does not pass on: hence `NtCreateFile`.
+//! read. `CreateFileW` has a flag of that name, which it does not pass on: hence `NtCreateFile`. It also opens a name
+//! from the handle of a folder and follows no link on the way, nor at its end (`OBJ_DONT_REPARSE`, of Windows 10).
 
 use std::ffi::c_void;
 use std::fs::File;
@@ -11,7 +12,7 @@ use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
-use std::path::{self, Component, Path, Prefix};
+use std::path::{Component, Path, Prefix};
 use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -31,6 +32,8 @@ const FILE_OPEN: u32 = 1;
 const FOR_BACKUP_INTENT: u32 = 0x4000;
 const REQUIRING_OPLOCK: u32 = 0x0001_0000;
 const ANY_CASE: u32 = 0x40;
+const DONT_REPARSE: u32 = 0x1000;
+const READ_ATTRIBUTES: u32 = 0x80;
 const DRIVE_REMOTE: u32 = 4;
 const ERROR_INVALID_FUNCTION: i32 = 1;
 const ERROR_HANDLE_EOF: i32 = 38;
@@ -126,13 +129,14 @@ pub struct Lent {
 }
 
 impl Lent {
-    /// Shared for all. None while someone is at work on it in a way that no lock is granted for. On a drive that
-    /// grants none, as a share, it is read without one.
-    pub fn open(path: &Path) -> Option<Self> {
+    /// What has the names `below` in the folder `above`, shared for all. No link is followed below `above`. None if one
+    /// is there, or while someone is at work on it in a way that no lock is granted for. On a drive that grants none,
+    /// as a share, it is read without one.
+    pub fn open(above: &Path, below: &Path) -> Option<Self> {
         let done = Event::new().ok()?;
-        let (file, lock) = match locked(path) {
+        let (file, lock) = match locked(above, below) {
             Ok((file, lock)) => (file, Some(lock)),
-            Err(e) if has_no_locks(&e, path) => (unlocked(path).ok()?, None),
+            Err(e) if has_no_locks(&e, above) => (open_below(above, below, 0).ok()?, None),
             Err(_) => return None,
         };
         Some(Self {
@@ -152,19 +156,22 @@ impl Lent {
         self.lock.as_ref().is_some_and(Lock::is_broken)
     }
 
-    /// What the folder holds, `most` entries at most. It ends early once the build needs the folder, which it also
-    /// does when something in it changes.
-    pub fn list(&mut self, most: usize) -> Vec<Entry> {
+    /// What the folder holds, `most` entries at most, and whether that is all of them or that many. It is cut short
+    /// once the build needs the folder, which it also does when something in it changes; one batch is taken first.
+    pub fn list(&mut self, most: usize) -> (Vec<Entry>, bool) {
         let mut found = Vec::new();
         let mut buffer = listing::buffer();
-        while found.len() < most && !self.is_needed() {
+        while found.len() < most {
             let event = self.done.0.as_raw_handle();
             let Some(batch) = listing::next(&self.file, event, &mut buffer) else {
                 break;
             };
             found.extend(batch.take(most - found.len()));
+            if found.len() < most && self.is_needed() {
+                return (found, false);
+            }
         }
-        found
+        (found, true)
     }
 }
 
@@ -230,16 +237,21 @@ pub fn copy_until(stop: &AtomicBool, from: &mut impl Read, to: &mut impl Write) 
     None
 }
 
-fn locked(path: &Path) -> io::Result<(File, Lock)> {
-    let file = open_to_lock(path)?;
+fn locked(above: &Path, below: &Path) -> io::Result<(File, Lock)> {
+    let file = open_below(above, below, REQUIRING_OPLOCK)?;
     // Nothing else is done with it first. Without the lock it is closed at once, as others would wait for it.
     let lock = Lock::new(&file, READ_AND_HANDLE)?;
     Ok((file, lock))
 }
 
-/// Shared for all and overlapped, as one that will be locked.
-fn open_to_lock(path: &Path) -> io::Result<File> {
-    let path = nt_path(path)?;
+/// Shared for all and overlapped, with these further options.
+fn open_below(above: &Path, below: &Path, options: u32) -> io::Result<File> {
+    let path = nt_name(below).ok_or(io::ErrorKind::InvalidInput)?;
+    // Nothing is asked of it, so that it is in nobody's way.
+    let folder = File::options()
+        .access_mode(READ_ATTRIBUTES)
+        .custom_flags(BACKUP_SEMANTICS)
+        .open(above)?;
     let length = u16::try_from(2 * path.len()).map_err(io::Error::other)?;
     let name = Name {
         length,
@@ -248,15 +260,15 @@ fn open_to_lock(path: &Path) -> io::Result<File> {
     };
     let object = Object {
         length: size_of::<Object>() as u32,
-        root: std::ptr::null_mut(),
+        root: folder.as_raw_handle(),
         name: &name,
-        attributes: ANY_CASE,
+        attributes: ANY_CASE | DONT_REPARSE,
         security: std::ptr::null(),
         quality: std::ptr::null(),
     };
     let (mut handle, mut status) = (std::ptr::null_mut(), [0; 2]);
-    // SAFETY: the structures have the layouts of those of Windows, and they and the name outlive the call, which is
-    // over when it returns.
+    // SAFETY: the structures have the layouts of those of Windows, and they, the name and the folder outlive the call,
+    // which is over when it returns.
     let result = unsafe {
         NtCreateFile(
             &mut handle,
@@ -267,7 +279,7 @@ fn open_to_lock(path: &Path) -> io::Result<File> {
             0,
             SHARE_ALL,
             FILE_OPEN,
-            FOR_BACKUP_INTENT | REQUIRING_OPLOCK,
+            FOR_BACKUP_INTENT | options,
             std::ptr::null(),
             0,
         )
@@ -281,19 +293,20 @@ fn open_to_lock(path: &Path) -> io::Result<File> {
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
-/// The path as `NtCreateFile` wants it: `\??\C:\…` or `\??\UNC\server\…`.
-fn nt_path(path: &Path) -> io::Result<Vec<u16>> {
-    let full = path::absolute(path)?;
-    let full: Vec<u16> = full.as_os_str().encode_wide().collect();
-    let wide = |text: &str| text.encode_utf16().collect::<Vec<_>>();
-    let (head, rest) = if let Some(rest) = full.strip_prefix(&wide(r"\\?\")[..]) {
-        (r"\??\", rest)
-    } else if let Some(rest) = full.strip_prefix(&wide(r"\\")[..]) {
-        (r"\??\UNC\", rest)
-    } else {
-        (r"\??\", &full[..])
-    };
-    Ok([&wide(head)[..], rest].concat())
+/// The names of `below` as `NtCreateFile` wants them; none if it is more than names that lead down, or names a stream
+/// of a file.
+fn nt_name(below: &Path) -> Option<Vec<u16>> {
+    let mut names = Vec::new();
+    for part in below.components() {
+        let Component::Normal(part) = part else {
+            return None;
+        };
+        if !names.is_empty() {
+            names.push(u16::from(b'\\'));
+        }
+        names.extend(part.encode_wide());
+    }
+    (!names.is_empty() && !names.contains(&u16::from(b':'))).then_some(names)
 }
 
 /// Whether the lock failed because the drive grants none, not because someone is at work on the file.
@@ -320,14 +333,6 @@ fn is_on_a_share(path: &Path) -> bool {
         }
         _ => false,
     }
-}
-
-/// Shared for all, as any other reader.
-fn unlocked(path: &Path) -> io::Result<File> {
-    File::options()
-        .read(true)
-        .custom_flags(BACKUP_SEMANTICS)
-        .open(path)
 }
 
 /// Set by Windows when what was asked with it is done.
@@ -486,8 +491,8 @@ mod tests {
         waiting.join().unwrap().unwrap();
     }
 
-    fn lend(path: &Path) -> Lent {
-        let lent = Lent::open(path).unwrap();
+    fn lend(folder: &Path, below: &str) -> Lent {
+        let lent = Lent::open(folder, Path::new(below)).unwrap();
         assert!(lent.lock.is_some(), "no lock was granted on NTFS");
         lent
     }
@@ -500,7 +505,7 @@ mod tests {
         let plain = File::open(&file).unwrap();
         assert!(move_over(&new, &file).is_err());
         drop(plain);
-        let mut lent = lend(&file);
+        let mut lent = lend(&folder, FILE);
         let mut piece = vec![0; 2 * PIECE];
         assert_eq!(lent.read(&mut piece).unwrap(), PIECE);
         let (from, to) = (new.clone(), file.clone());
@@ -524,10 +529,10 @@ mod tests {
     fn it_is_opened_as_one_that_will_be_locked() {
         const WRITE: u32 = 4;
         let folder = scratch("to-lock");
-        let file = folder.join(FILE);
-        let other = open_to_lock(&file).unwrap();
+        let other = open_below(&folder, Path::new(FILE), REQUIRING_OPLOCK).unwrap();
         let lock = Lock::new(&other, READ_AND_HANDLE | WRITE).unwrap();
-        let opening = thread::spawn(move || Lent::open(&file).is_none());
+        let theirs = folder.clone();
+        let opening = thread::spawn(move || Lent::open(&theirs, Path::new(FILE)).is_none());
         let end = Instant::now() + Duration::from_secs(30);
         while !opening.is_finished() {
             assert!(!lock.is_broken(), "it was opened as any other");
@@ -546,9 +551,9 @@ mod tests {
         let file = folder.join(FILE);
         let writer = File::options().write(true).read(true).open(&file).unwrap();
         writer.lock().unwrap();
-        assert!(Lent::open(&file).is_none());
+        assert!(Lent::open(&folder, Path::new(FILE)).is_none());
         drop(writer);
-        assert!(Lent::open(&file).is_some());
+        assert!(Lent::open(&folder, Path::new(FILE)).is_some());
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -560,7 +565,7 @@ mod tests {
             let plain = File::open(folder.join(FILE)).unwrap();
             assert!(fs::rename(&from, &to).is_err(), "{above}");
             drop(plain);
-            let lent = lend(&folder.join(FILE));
+            let lent = lend(&folder, FILE);
             let (a, b) = (from.clone(), to.clone());
             waits_for(lent, move || fs::rename(a, b));
             fs::rename(&to, &from).unwrap();
@@ -571,15 +576,17 @@ mod tests {
     #[test]
     fn a_folder_that_is_listed_is_let_go_for_a_rename() {
         let folder = scratch("above-folder");
-        let listed = folder.join("work/out/textures");
+        const LISTED: &str = "work/out/textures";
+        let listed = folder.join(LISTED);
         // More than one batch of a listing.
         for number in 0..1500 {
             fs::write(listed.join(format!("{number:0>40}.png")), b"").unwrap();
         }
-        assert_eq!(lend(&listed).list(usize::MAX).len(), 1501);
+        let (all, whole) = lend(&folder, LISTED).list(usize::MAX);
+        assert!(whole && all.len() == 1501);
         for above in ["work/out/textures", "work/out", "work"] {
             let (from, to) = (folder.join(above), folder.join("renamed"));
-            let mut lent = lend(&listed);
+            let mut lent = lend(&folder, LISTED);
             let (a, b) = (from.clone(), to.clone());
             let renaming = thread::spawn(move || fs::rename(a, b));
             let end = Instant::now() + Duration::from_secs(30);
@@ -587,7 +594,9 @@ mod tests {
                 assert!(Instant::now() < end, "the lock did not break: {above}");
                 thread::yield_now();
             }
-            assert!(lent.list(usize::MAX).is_empty(), "{above}");
+            // Cut short, after what one batch holds: something shows of a folder that never settles.
+            let (found, whole) = lent.list(usize::MAX);
+            assert!(!whole && !found.is_empty() && found.len() < 1501, "{above}");
             assert!(!renaming.is_finished(), "it did not wait: {above}");
             drop(lent);
             renaming.join().unwrap().unwrap();

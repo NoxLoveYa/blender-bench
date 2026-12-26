@@ -1,10 +1,11 @@
 //! `blender/convert.py` with the real Blender, of `BLENDER_EXE` or of its usual place.
 
 use std::env;
-use std::fs;
+use std::fs::{self, File};
 use std::path::Path;
-use std::process::{self, Command};
+use std::process::{self, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -104,38 +105,68 @@ fn a_conversion_keeps_the_model_and_leaves_the_rest_out() {
     assert!(list("cameras").is_empty() && list("animations").is_empty());
     assert!(!marker.exists(), "a script of the .blend ran");
 
-    // What is opened for it: nothing outside the work folder, not even to be refused.
+    // What is opened for it: the script opens nothing of the build, and the app nothing outside its work folder.
     let (room, noted) = (root.join("recorded"), root.join("opened.txt"));
     fs::create_dir_all(&room).unwrap();
     let copy = room.join("copy.blend");
     fs::copy(work.join("out/model.blend"), &copy).unwrap();
-    let recorded = Command::new(bench::blender())
+    let said = root.join("said.txt");
+    let mut recorded = Command::new(bench::blender())
         .args(["-b", "--factory-startup", "--python-exit-code", "1", "-P"])
         .arg(here.join("tests/converted_opens.py"))
         .arg("--")
         .arg(here.join("../../blender/convert.py"))
         .args([&noted, &copy, &room.join("out.glb")])
         .args([&work.join("out"), &work])
-        .output()
+        .stdout(Stdio::null())
+        .stderr(File::create(&said).unwrap())
+        .spawn()
         .unwrap();
-    assert!(
-        recorded.status.success(),
-        "{}",
-        String::from_utf8_lossy(&recorded.stderr)
-    );
-    let opened = fs::read_to_string(&noted).unwrap().to_lowercase();
-    let beyond = |path: &str| {
-        path.contains("\\outside")
-            || path.contains("\\linked\\")
-            || path.contains("secret.png")
-            || path.starts_with("q:")
-            || path.contains("no-such-share")
+    let (mut tried, mut answered) = (Vec::new(), false);
+    let end = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        let status = recorded.try_wait().unwrap();
+        let stop = AtomicBool::new(false);
+        answered = answered
+            || bench::answer_textures(&work, &room, &stop, &mut |path, real| {
+                tried.push((path.to_string_lossy().to_lowercase(), real));
+            });
+        if let Some(status) = status {
+            break status;
+        }
+        if Instant::now() > end {
+            recorded.kill().unwrap();
+        }
+        thread::sleep(Duration::from_millis(20));
     };
-    let wrong: Vec<_> = opened.lines().filter(|path| beyond(path)).collect();
+    assert!(status.success(), "{}", fs::read_to_string(&said).unwrap());
+
+    let below = work.to_string_lossy().to_lowercase() + "\\";
+    let script = fs::read_to_string(&noted).unwrap().to_lowercase();
+    let of_build: Vec<_> = script.lines().filter(|p| p.starts_with(&below)).collect();
+    assert!(of_build.is_empty(), "{of_build:#?}");
+    // It does see what the script opens: what it asks with.
+    assert!(script.lines().any(|p| p.ends_with("\\wanted.json.part")));
+
+    // The app: only below the work folder, the texture and nothing through the junction, nor the junction itself.
+    let wrong: Vec<_> = tried
+        .iter()
+        .filter(|(p, _)| !p.starts_with(&below))
+        .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
-    // It does see what is opened: the texture, and the junction as itself.
-    for end in ["\\work\\out\\textures\\skin.png", "\\work\\out\\linked"] {
-        assert!(opened.lines().any(|path| path.ends_with(end)), "{end}");
-    }
+    let found = |end: &str| {
+        let found = tried.iter().find(|(path, _)| path.ends_with(end));
+        found
+            .unwrap_or_else(|| panic!("{end}: {tried:#?}"))
+            .1
+            .clone()
+    };
+    let skin = found("\\out\\textures\\skin.png").unwrap();
+    assert!(skin.ends_with("\\work\\out\\textures\\skin.png"), "{skin}");
+    assert_eq!(found("\\out\\linked\\secret.png"), None);
+    assert_eq!(found("\\out\\linked"), None);
+    let outside = |real: &str| real.contains("\\outside") || real.contains("secret.png");
+    let mut opened = tried.iter().filter_map(|(_, real)| real.as_deref());
+    assert!(!opened.any(outside), "{tried:#?}");
     fs::remove_dir_all(&root).unwrap();
 }

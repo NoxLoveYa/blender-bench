@@ -19,6 +19,7 @@ use crate::files::remove_whole;
 use crate::lent::{Lent, copy_until};
 use crate::models::{any_name, whole};
 use crate::process::{Ended, Tree};
+use crate::textures;
 use crate::written::{Stamp, open_within};
 
 /// Of this program, so that it always fits it, whatever store the app works with.
@@ -342,7 +343,12 @@ fn convert_in(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let ended = Tree::spawn_idle(&mut command, MEMORY).and_then(|tree| tree.wait(limit, cancel));
+    let mut answered = false;
+    let ended = Tree::spawn_idle(&mut command, MEMORY).and_then(|tree| {
+        tree.watch(limit, cancel, || {
+            answered = answered || textures::answer(&want.folder, room, cancel, &mut |_, _| {});
+        })
+    });
     match ended {
         Ok((Ended::Stopped, _)) => Made::Nothing,
         Ok((Ended::Exit(status), _)) if status.success() => {

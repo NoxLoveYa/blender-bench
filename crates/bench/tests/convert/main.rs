@@ -21,7 +21,11 @@ fn main() {
     if args.first().is_some_and(|a| a == "-b") {
         return stand_in(&args);
     }
-    let tests: [(&str, fn()); 4] = [
+    let tests: [(&str, fn()); 5] = [
+        (
+            "a_texture_that_is_asked_for_is_copied_into_the_room",
+            a_texture_that_is_asked_for_is_copied_into_the_room,
+        ),
         (
             "a_copy_is_converted_and_the_work_folder_stays_free",
             a_copy_is_converted_and_the_work_folder_stays_free,
@@ -72,6 +76,7 @@ fn stand_in(args: &[String]) {
     assert!(flags.iter().all(|f| args.iter().any(|a| a == f)));
     let text = fs::read_to_string(copy).unwrap();
     let (order, content) = text.split_once(' ').unwrap_or((&text, ""));
+    let mut content = content.to_owned();
     let mut runs = File::options()
         .append(true)
         .create(true)
@@ -88,9 +93,19 @@ fn stand_in(args: &[String]) {
         "wait" => until(|| notes.join("go").exists()),
         // Long enough for a second one to be seen.
         "slow" => thread::sleep(Duration::from_millis(500)),
+        // As `convert.py` asks for a texture, and waits for it.
+        "ask" => {
+            let room = Path::new(copy).parent().unwrap();
+            let texture = Path::new(work).join(&content);
+            let wanted = format!("[{:?}]", texture.to_str().unwrap());
+            fs::write(room.join("wanted.part"), wanted).unwrap();
+            fs::rename(room.join("wanted.part"), room.join("wanted.json")).unwrap();
+            until(|| room.join("copied.json").exists());
+            content = fs::read_to_string(room.join("0.png")).unwrap();
+        }
         _ => {}
     }
-    fs::write(out, glb(content)).unwrap();
+    fs::write(out, glb(&content)).unwrap();
 }
 
 fn until(mut done: impl FnMut() -> bool) {
@@ -176,6 +191,17 @@ fn made(converter: &Converter, name: &str) -> (SystemTime, Vec<u8>) {
         made.is_some()
     });
     made.unwrap()
+}
+
+fn a_texture_that_is_asked_for_is_copied_into_the_room() {
+    let place = Place::new("texture");
+    let converter = place.converter(PATIENCE);
+    let want = place.want("opus", "ask skin.png");
+    fs::write(want.folder.join("skin.png"), "green").unwrap();
+    converter.want(&key("opus"), Some(want), None);
+    assert_eq!(made(&converter, "opus").1, glb("green"));
+    converter.close();
+    place.remove();
 }
 
 fn a_copy_is_converted_and_the_work_folder_stays_free() {
