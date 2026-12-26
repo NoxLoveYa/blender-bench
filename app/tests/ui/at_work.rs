@@ -16,7 +16,7 @@ use slint::{ComponentHandle as _, Model as _};
 
 use crate::bench_on_disk::{Bench, a_second_later};
 use crate::pictures::save;
-use crate::support::{NOW, Opened, Stand, open_with};
+use crate::support::{NOW, Opened, Stand, open_with, until};
 
 fn agents(opened: &Opened) -> Vec<LiveAgent> {
     let live = opened.window.global::<Live>();
@@ -668,6 +668,43 @@ fn converting_ends_with_the_page_and_with_stop() {
     testing::advance(1000);
     let during = told();
     assert!(!during.is_empty() && !during.contains(&true), "{during:?}");
+}
+
+/// A look that is late can ask for a conversion for the page it was made for, so none is allowed while it is under way.
+#[test]
+fn nothing_is_converted_while_a_look_of_the_page_before_is_under_way() {
+    let bench = Bench::new("at-work-late-look");
+    for id in ["a", "b"] {
+        bench.add_blind(id);
+        bench.write_outcome(id, "opus-1", r#"{"state":"building","started":1}"#);
+        bench.set_running(id, true);
+    }
+    let opened = open_with(bench.clone(), 1280, 800);
+    let _stand = Stand::under(&opened);
+    let said = || std::mem::take(&mut *bench.converting.lock().unwrap());
+    opened.app.open_at("a", Screen::Compare);
+    a_second_later(&opened);
+    // A look that the last second brought is handed back, so that the next one begins anew.
+    opened.app.wait();
+
+    let hangs = bench.hangs.lock().unwrap();
+    bench.looked.lock().unwrap().clear();
+    testing::advance(1000);
+    until("look at A", || !bench.looked.lock().unwrap().is_empty());
+    said();
+    // Left and back, and then on to the other one.
+    opened.app.go(Screen::Home);
+    opened.app.open_at("a", Screen::Compare);
+    opened.app.open_at("b", Screen::Compare);
+    testing::advance(1000);
+    let during = said();
+    assert!(!during.is_empty() && !during.contains(&true), "{during:?}");
+
+    drop(hangs);
+    // No second goes by: the late look itself leads on to that of B.
+    opened.settle();
+    assert_eq!(said().last(), Some(&true));
+    assert_eq!(bench.looked.lock().unwrap().last().unwrap(), "b");
 }
 
 #[test]

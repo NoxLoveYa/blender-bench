@@ -222,12 +222,27 @@ component GradeFixed inherits Words {
 
 component TakeBack inherits Button {
     in property <RankTile> tile;
+    // It goes with the grade, and the focus with it: the owner gives that to something that stays.
+    callback leaving();
 
     width: self.preferred-width;
     icon: Icons.undo;
     tip: "Take the grade back";
     kind: ButtonKind.quiet;
-    clicked => { Rank.graded(root.tile.index, 0); }
+    clicked => {
+        root.leaving();
+        Rank.graded(root.tile.index, 0);
+    }
+    // A key of the screen may take it away too: Backspace, or one that leads to a result without a grade. Once it is
+    // gone it cannot give the focus up, so it does before the key, and takes it back after one that is not the screen's,
+    // as Tab.
+    key(event) => {
+        if (event.modifiers.alt || event.modifiers.meta) { return reject; }
+        root.leaving();
+        if (Rank.key(event.text, event.modifiers.shift, event.modifiers.control)) { return accept; }
+        self.focus();
+        return reject;
+    }
 }
 
 // The reference beside one result, or beside the two.
@@ -813,6 +828,7 @@ export component RankScreen inherits StageScreen {
                     x: 0px;
                     tile: single.tile;
                     text: Tokens.narrow ? "" : "Take back";
+                    leaving => { keys.focus(); }
                 }
 
                 HorizontalLayout {
@@ -955,6 +971,7 @@ export component RankScreen inherits StageScreen {
                     x: parent.width - self.width;
                     y: root.high + 10px;
                     tile: tile;
+                    leaving => { keys.focus(); }
                 }
 
                 if Rank.editable && tile.dispute != "": GradeDispute {

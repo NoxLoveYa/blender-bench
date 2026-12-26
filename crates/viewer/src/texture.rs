@@ -119,11 +119,15 @@ pub fn cost((width, height): (u32, u32), cap: u32, kind: Kind) -> usize {
     side(width) * side(height) * kind.bytes() * 4 / 3
 }
 
-/// The levels from the largest that fits into `cap` down to one texel.
-pub fn levels(bytes: &[u8], kind: Kind, cap: u32) -> Result<Vec<Level>> {
+/// The levels from the largest that fits into `cap` down to one texel. A large picture first waits for its turn, and is
+/// not unpacked if `stop` says by then that nobody wants it any more.
+pub fn levels(bytes: &[u8], kind: Kind, cap: u32, stop: &dyn Fn() -> bool) -> Result<Vec<Level>> {
     let size = dimensions(bytes)?;
     let large = u64::from(size.0) * u64::from(size.1) > LARGE_PIXELS;
     let _one = large.then(|| UNPACKING.lock().unwrap_or_else(|e| e.into_inner()));
+    if stop() {
+        return Err(broken("cancelled"));
+    }
     let picture = reader(bytes)?.decode().map_err(fault)?.into_rgba8();
     let (width, height) = picture.dimensions();
     let mut level = Level {
@@ -257,4 +261,35 @@ fn mean_normal(four: [&[u8]; 4]) -> [u8; 4] {
     let [x, y, z] = (sum.normalize_or(Vec3::Z) * 127.5 + 127.5).to_array();
     let spread = (1.0 - length).sqrt() * 255.0;
     [x, y, z, spread].map(|v| v.round() as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn a_large_picture_that_nobody_wants_when_its_turn_comes_is_not_unpacked() {
+        let mut png = Cursor::new(Vec::new());
+        image::GrayImage::new(4097, 4096)
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        let unpack = |stop: &dyn Fn() -> bool| levels(&png, Kind::Occlusion, 16, stop);
+        // Whatever ends it while it has its turn, the next one gets one.
+        assert!(catch_unwind(AssertUnwindSafe(|| unpack(&|| panic!("on purpose")))).is_err());
+
+        let cancelled = AtomicBool::new(false);
+        let turn = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
+        thread::scope(|scope| {
+            let waits = scope.spawn(|| unpack(&|| cancelled.load(Ordering::SeqCst)).is_err());
+            cancelled.store(true, Ordering::SeqCst);
+            drop(turn);
+            assert!(waits.join().unwrap());
+        });
+        assert!(unpack(&|| false).is_ok());
+    }
 }
