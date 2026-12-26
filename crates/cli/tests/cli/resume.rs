@@ -176,15 +176,31 @@ pub fn follow(id: &str) {
     for line in std::io::stdin().lines() {
         line.unwrap();
         let bytes = models.look(None);
-        let content = bytes.map(|bytes| String::from_utf8_lossy(&bytes[12..]).into_owned());
-        println!("{}", content.unwrap_or_else(|| "-".into()));
+        let name = bytes.map(|bytes| {
+            let json: Value = serde_json::from_slice(&bytes[20..]).unwrap();
+            json["nodes"][0]["name"].as_str().unwrap().to_owned()
+        });
+        println!("{}", name.unwrap_or_else(|| "-".into()));
     }
 }
 
-/// A whole GLB that holds `content`, written `age` seconds ago where a build writes its model.
-fn write_model(folder: &Path, content: &str, age: u64) {
-    let length = (12 + content.len() as u32).to_le_bytes();
-    let bytes = [b"glTF\x02\0\0\0", &length[..], content.as_bytes()].concat();
+/// A whole GLB with a triangle of this name, by its JSON, written `age` seconds ago where a build writes its model.
+fn write_model(folder: &Path, name: &str, age: u64) {
+    let json = serde_json::json!({
+        "nodes": [{ "name": name, "mesh": 0 }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }],
+        "accessors": [{ "count": 3 }],
+    })
+    .to_string();
+    let text = json.len() as u32;
+    let bytes = [
+        b"glTF\x02\0\0\0",
+        &(20 + text).to_le_bytes()[..],
+        &text.to_le_bytes(),
+        b"JSON",
+        json.as_bytes(),
+    ]
+    .concat();
     fs::create_dir_all(folder.join("out")).unwrap();
     let file = folder.join("out/model.glb");
     fs::write(&file, bytes).unwrap();
