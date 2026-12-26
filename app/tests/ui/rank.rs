@@ -284,6 +284,94 @@ fn a_click_on_a_grade_leaves_no_ring_on_the_next_result() {
     assert_eq!(result(&rank, 5).grade, 1);
 }
 
+/// The button that takes a grade back goes with the grade. The focus may not go with it, or no key does anything.
+#[test]
+fn the_keys_go_on_after_a_grade_is_taken_back() {
+    for view in [RankView::One, RankView::Two] {
+        let (_, opened) = demo();
+        let rank = opened.window.global::<Rank>();
+        opened.app.open("9-crate");
+        opened.settle();
+        rank.invoke_view_picked(view);
+        opened.settle();
+        let is_two = view == RankView::Two;
+        let press = |key: slint::SharedString| {
+            testing::press(key);
+            opened.settle();
+        };
+        let click = |at: (f32, f32)| {
+            testing::click(at);
+            opened.settle();
+        };
+        // A button of the grades of A, and the row of them without the pointer.
+        let button = |grade: u8| {
+            let (first, step) = if is_two { (143.0, 43.0) } else { (428.0, 48.0) };
+            (first + step * f32::from(grade - 1), 680.0)
+        };
+        let take_back = (if is_two { 613.0 } else { 60.0 }, 680.0);
+        let row = || {
+            testing::move_to((640.0, 300.0));
+            opened.settle();
+            let picture = testing::render();
+            let width = picture.width() as usize;
+            picture.as_slice()[652 * width..708 * width].to_vec()
+        };
+        let grade = || result(&rank, 0).grade;
+        let shown = large(&rank);
+        // A without a grade, and no button of it with the focus.
+        let blank = row();
+        // By a click. Alone, a first grade leads on, so back to A.
+        let give = || {
+            click(button(4));
+            if !is_two {
+                press("a".into());
+            }
+            assert_eq!((large(&rank), grade()), (shown.clone(), 4), "{view:?}");
+        };
+        // From a click on a grade to the button that takes it back.
+        let go_to_take_back = || {
+            let key = if is_two { Key::Tab } else { Key::Backtab };
+            press(key.into());
+            press(key.into());
+        };
+
+        give();
+        click(take_back);
+        assert_eq!(grade(), 0, "{view:?}");
+        press(Key::RightArrow.into());
+        assert_ne!(large(&rank), shown, "{view:?}: no arrow after a click");
+        press(Key::LeftArrow.into());
+        assert!(row() == blank, "{view:?}: a ring after a click");
+        press("7".into());
+        assert_eq!(grade(), 7, "{view:?}: no digit after a click");
+
+        for key in [Key::Return, Key::Backspace] {
+            press("a".into());
+            press(Key::Backspace.into());
+            give();
+            go_to_take_back();
+            // Tab goes on from the button as from any other.
+            press(Key::Tab.into());
+            press(Key::Backtab.into());
+            press(key.into());
+            assert_eq!(grade(), 0, "{view:?}, {key:?}");
+            assert!(row() == blank, "{view:?}: a ring after {key:?}");
+            press("7".into());
+            assert_eq!(grade(), 7, "{view:?}: no digit after {key:?}");
+        }
+
+        // An arrow on the button leads to a result without a grade, which has none.
+        press("a".into());
+        press(Key::Backspace.into());
+        give();
+        go_to_take_back();
+        press(Key::RightArrow.into());
+        press("7".into());
+        let next = if is_two { 2 } else { 1 };
+        assert_eq!(result(&rank, next).grade, 7, "{view:?}: after an arrow");
+    }
+}
+
 #[test]
 fn it_ends_only_when_every_result_has_a_grade() {
     let (demo, opened) = demo();

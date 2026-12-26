@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use blender_bench::App;
 use blender_bench::source::{Demo, Source};
@@ -38,6 +40,15 @@ pub fn open_with(source: Arc<dyn Source>, width: u32, height: u32) -> Opened {
     let opened = Opened { window, app };
     opened.settle();
     opened
+}
+
+/// Waits for what another thread does.
+pub fn until(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < end, "no {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 impl Opened {

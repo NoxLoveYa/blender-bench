@@ -92,7 +92,7 @@ fn read(bytes: &[u8]) -> Result<Vec<Surface>> {
     for picture in surfaces.iter().flat_map(|s| &s.pictures).flatten() {
         let _ = glb
             .image(picture.image)
-            .and_then(|bytes| texture::levels(bytes, Kind::Color, 256));
+            .and_then(|bytes| texture::levels(bytes, Kind::Color, 256, &|| false));
     }
     Ok(surfaces)
 }

@@ -302,10 +302,13 @@ fn watched(app: &App) -> Option<Arc<Experiment>> {
 pub fn look(app: &App) {
     let watched = watched(app);
     // Before all else: when the page is left or cannot draw, or its benchmark is being stopped, a conversion ends at
-    // once.
+    // once. It is allowed again only with no look under way: a late one, of the page before, could still ask for one.
     let is_changing = |e: &Arc<Experiment>| app.data(|d| d.is_changing(&e.id));
     let goes_on = watched.as_ref().is_some_and(|e| !is_changing(e));
-    app.allow_converting(goes_on && shows(app) && !viewport::is_flat(app));
+    let may_convert = goes_on && shows(app) && !viewport::is_flat(app);
+    if !may_convert || app.live().looking.borrow().is_none() {
+        app.allow_converting(may_convert);
+    }
     let Some(experiment) = watched else {
         return app.live().leave();
     };

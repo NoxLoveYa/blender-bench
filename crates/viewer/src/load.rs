@@ -214,7 +214,7 @@ fn upload(
         // One that is damaged further on than its head is left out.
         let levels = glb
             .image(image)
-            .and_then(|bytes| texture::levels(bytes, kind, cap));
+            .and_then(|bytes| texture::levels(bytes, kind, cap, stop));
         if let Ok(levels) = levels {
             textures.insert((image, kind), texture(gpu, &levels, kind));
         }

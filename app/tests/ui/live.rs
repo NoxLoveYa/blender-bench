@@ -3,8 +3,6 @@
 use std::cell::RefCell;
 use std::fs;
 use std::rc::Rc;
-use std::thread;
-use std::time::{Duration, Instant};
 
 use bench::{Skills, Version};
 use blender_bench::source::Source as _;
@@ -15,7 +13,7 @@ use slint::platform::Key;
 use slint::{ComponentHandle as _, Model as _};
 
 use crate::bench_on_disk::{Bench, a_second_later};
-use crate::support::{Opened, Stand, open_with};
+use crate::support::{Opened, Stand, open_with, until};
 
 fn titles(opened: &Opened) -> Vec<String> {
     let rows = opened.window.global::<Home>().get_rows();
@@ -448,15 +446,6 @@ fn a_cut_build_that_could_go_on_is_given_up_only_from_its_menu_and_its_details()
     opened.settle();
     let asked = [("a".to_owned(), "opus-1".to_owned())];
     assert_eq!(*bench.left_out.lock().unwrap(), asked);
-}
-
-/// Waits for what another thread does.
-fn until(what: &str, done: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
-    while !done() {
-        assert!(Instant::now() < end, "no {what}");
-        thread::sleep(Duration::from_millis(5));
-    }
 }
 
 #[test]

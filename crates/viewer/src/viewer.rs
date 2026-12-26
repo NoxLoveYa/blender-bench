@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{fs, mem};
@@ -115,6 +115,8 @@ struct State {
     /// What the thread that draws holds for its pictures, and what the matches under way take.
     drawing: usize,
     matching: usize,
+    /// Held by the thread that loads a large model until it ends, also one that nobody wants any more.
+    large: Weak<()>,
 }
 
 struct Wanted {
@@ -651,7 +653,7 @@ impl State {
                 if entry.failed || entry.loading.is_some() || entry.model.is_some() != again {
                     return None;
                 }
-                if entry.large && self.loads_large(path) {
+                if entry.large && self.loads_large() {
                     return None;
                 }
                 let limits = Limits {
@@ -671,11 +673,9 @@ impl State {
         find(false).or_else(|| find(true))
     }
 
-    /// Whether a large model is being loaded, other than this one.
-    fn loads_large(&self, other_than: &Path) -> bool {
-        self.models
-            .iter()
-            .any(|(path, entry)| path != other_than && entry.large && entry.loading.is_some())
+    /// Whether a thread still has a large model in memory.
+    fn loads_large(&self) -> bool {
+        self.large.strong_count() > 0
     }
 
     /// The longest side of a texture that can be seen in the views of this model.
@@ -929,11 +929,11 @@ fn load(shared: &Shared, gpu: &Arc<Gpu>) {
         // Off the lock: it asks the disk.
         let length = fs::metadata(&path).map_or(0, |data| data.len());
         state = shared.lock();
-        if !state.weigh(&path, &stop, length) {
+        let Some(large) = state.weigh(&path, &stop, length) else {
             shared.closed.notify_all();
             shared.load.notify_all();
             continue;
-        }
+        };
         drop(state);
 
         let stopped = || stop.load(Ordering::Relaxed);
@@ -962,6 +962,8 @@ fn load(shared: &Shared, gpu: &Arc<Gpu>) {
 
         state = shared.lock();
         state.loaded(&path, limits, &stop, result);
+        // Its file and its meshes are gone: the next large one may begin.
+        drop(large);
         shared.draw.notify_one();
         // It may have made another model unfit.
         shared.load.notify_all();
@@ -991,18 +993,31 @@ impl State {
         })
     }
 
-    /// Notes how long the file of a load that was begun is. False when it is a large model beside another: that load is
-    /// given back, to be begun once the other is over.
-    fn weigh(&mut self, path: &Path, stop: &Arc<AtomicBool>, length: u64) -> bool {
+    /// Notes how long the file of a load that was begun is. None when it is a large model beside another: that load is
+    /// given back, to be begun once the other is over. Else the thread of the load holds what comes back until it ends:
+    /// with a large model that keeps the others out, whatever becomes of its entry.
+    fn weigh(
+        &mut self,
+        path: &Path,
+        stop: &Arc<AtomicBool>,
+        length: u64,
+    ) -> Option<Option<Arc<()>>> {
         let large = length > LARGE;
-        let waits = large && self.loads_large(path);
+        let waits = large && self.loads_large();
         if let Some(entry) = self.entry(path, stop) {
             entry.large = large;
             if waits {
                 entry.loading = None;
             }
         }
-        !waits
+        if waits {
+            return None;
+        }
+        let held = large.then(Arc::default);
+        if let Some(held) = &held {
+            self.large = Arc::downgrade(held);
+        }
+        Some(held)
     }
 
     fn closed(&mut self, path: &Path, stop: &Arc<AtomicBool>) {
@@ -1101,25 +1116,53 @@ mod tests {
     #[test]
     fn of_the_large_models_one_loads_at_a_time_and_small_ones_beside_it() {
         let mut state = six(BUDGET);
-        // Begins the next one, whose file is so long: which, how, and whether it goes on.
+        // Begins the next one, whose file is so long: which, what its thread holds if it goes on, and how.
         let begin = |state: &mut State, length: u64| {
             let (path, limits, takes) = state.next().unwrap();
             let stop = state.begin(&path, takes);
-            let goes_on = state.weigh(&path, &stop, length);
+            let held = state.weigh(&path, &stop, length);
             let name = path.to_string_lossy().into_owned();
-            (name, goes_on, (path, limits, stop))
+            (name, held, (path, limits, stop))
         };
-        let (name, goes_on, (path, limits, stop)) = begin(&mut state, LARGE + 1);
-        assert_eq!((name.as_str(), goes_on), ("0.glb", true));
-        let (name, goes_on, _) = begin(&mut state, LARGE + 1);
-        assert_eq!((name.as_str(), goes_on), ("1.glb", false));
+        let (name, first, (path, limits, stop)) = begin(&mut state, LARGE + 1);
+        assert_eq!((name.as_str(), first.is_some()), ("0.glb", true));
+        let (name, held, _) = begin(&mut state, LARGE + 1);
+        assert_eq!((name.as_str(), held.is_some()), ("1.glb", false));
         for expected in ["2.glb", "3.glb"] {
-            let (name, goes_on, _) = begin(&mut state, 40 << 20);
-            assert_eq!((name.as_str(), goes_on), (expected, true));
+            let (name, held, _) = begin(&mut state, 40 << 20);
+            assert_eq!((name.as_str(), held.is_some()), (expected, true));
         }
         // The first is over.
         state.loaded(&path, limits, &stop, Err(broken("no model")));
-        let (name, goes_on, _) = begin(&mut state, LARGE + 1);
-        assert_eq!((name.as_str(), goes_on), ("1.glb", true));
+        drop(first);
+        let (name, held, _) = begin(&mut state, LARGE + 1);
+        assert_eq!((name.as_str(), held.is_some()), ("1.glb", true));
+    }
+
+    /// Its thread still has the file when the entry of a forgotten model is gone.
+    #[test]
+    fn a_forgotten_large_model_keeps_the_others_out_until_its_thread_ends() {
+        let mut state = six(BUDGET);
+        let (path, _, takes) = state.next().unwrap();
+        let stop = state.begin(&path, takes);
+        let held = state.weigh(&path, &stop, LARGE + 1);
+        state.closed(&path, &stop);
+        // Without the threads, which need a graphics card.
+        let viewer = Viewer {
+            shared: Arc::default(),
+        };
+        *viewer.shared.lock() = state;
+        viewer.forget(&path);
+        let mut state = viewer.shared.lock();
+        assert!(!state.models.contains_key(&path));
+        let goes_on = |state: &mut State| {
+            let (path, _, takes) = state.next().unwrap();
+            let stop = state.begin(&path, takes);
+            state.weigh(&path, &stop, LARGE + 1).is_some()
+        };
+        assert!(!goes_on(&mut state));
+        // It ends.
+        drop(held);
+        assert!(goes_on(&mut state));
     }
 }
