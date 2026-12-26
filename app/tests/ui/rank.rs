@@ -360,6 +360,24 @@ fn the_keys_go_on_after_a_grade_is_taken_back() {
             assert_eq!(grade(), 7, "{view:?}: no digit after {key:?}");
         }
 
+        // What leaves the button where it is leaves the focus on it: a turn of the camera, and the letter of a result
+        // that is large already.
+        let turn = || {
+            testing::press_with(Key::Shift, Key::RightArrow);
+            opened.settle();
+        };
+        let name = || press(if is_two { "b" } else { "a" }.into());
+        for (stays, what) in [(&turn as &dyn Fn(), "a turn"), (&name, "a letter")] {
+            press("a".into());
+            press(Key::Backspace.into());
+            give();
+            go_to_take_back();
+            stays();
+            assert_eq!((large(&rank), grade()), (shown.clone(), 4), "{view:?}");
+            press(Key::Return.into());
+            assert_eq!(grade(), 0, "{view:?}: the button lost the focus to {what}");
+        }
+
         // An arrow on the button leads to a result without a grade, which has none.
         press("a".into());
         press(Key::Backspace.into());

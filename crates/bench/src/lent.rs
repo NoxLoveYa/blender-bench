@@ -163,8 +163,10 @@ impl Lent {
         let mut buffer = listing::buffer();
         while found.len() < most {
             let event = self.done.0.as_raw_handle();
-            let Some(batch) = listing::next(&self.file, event, &mut buffer) else {
-                break;
+            let batch = match listing::next(&self.file, event, &mut buffer) {
+                Ok(Some(batch)) => batch,
+                Ok(None) => break,
+                Err(_) => return (found, false),
             };
             found.extend(batch.take(most - found.len()));
             if found.len() < most && self.is_needed() {
@@ -584,6 +586,9 @@ mod tests {
         }
         let (all, whole) = lend(&folder, LISTED).list(usize::MAX);
         assert!(whole && all.len() == 1501);
+        // A listing that fails, as that of a file does, is not a whole one.
+        let (none, whole) = lend(&folder, FILE).list(usize::MAX);
+        assert!(!whole && none.is_empty());
         for above in ["work/out/textures", "work/out", "work"] {
             let (from, to) = (folder.join(above), folder.join("renamed"));
             let mut lent = lend(&folder, LISTED);

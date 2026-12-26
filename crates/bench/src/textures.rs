@@ -13,18 +13,27 @@ use crate::written::{below, open_within};
 
 /// Bytes of one texture that are copied.
 const LARGEST: u64 = 256 << 20;
-/// And of all of one conversion.
+/// And of all of one conversion, also what was read for copies that failed.
 const TOGETHER: u64 = 512 << 20;
+/// Bytes of a request that are read, and paths of it that are looked at. What is beyond gets no texture.
+const REQUEST: u64 = 4 << 20;
+const PATHS: usize = 4096;
 
 /// What is told of each file that is opened, or was not: its path, and where what was opened really is.
 type Note<'a> = &'a mut dyn FnMut(&Path, Option<String>);
 
 /// Answers the script of `room` once it has asked, for the build with the work folder `work`; true when it has.
 pub fn answer(work: &Path, room: &Path, stop: &AtomicBool, note: Note) -> bool {
-    let Ok(wanted) = fs::read(room.join("wanted.json")) else {
+    let Ok(request) = File::open(room.join("wanted.json")) else {
         return false;
     };
-    let wanted: Vec<String> = serde_json::from_slice(&wanted).unwrap_or_default();
+    let mut wanted = Vec::new();
+    if request.take(REQUEST).read_to_end(&mut wanted).is_err() {
+        return false;
+    }
+    // One that was cut off is no JSON: then nothing gets a texture.
+    let mut wanted: Vec<String> = serde_json::from_slice(&wanted).unwrap_or_default();
+    wanted.truncate(PATHS);
     let copies = copy_all(work, &wanted, room, stop, (LARGEST, TOGETHER), note);
     let part = room.join("copied.part");
     // Without an answer the conversion fails at its limit.
@@ -65,43 +74,48 @@ fn copy_all(
             name.set_extension(extension);
         }
         let (from, to) = (work.join(rest), room.join(&name));
-        let most = largest.min(left);
         // The build may need it meanwhile: then once more.
-        let length = (0..2).find_map(|_| copy(work, &from, &to, stop, most, note))?;
-        left -= length;
+        (0..2).find_map(|_| copy(work, &from, &to, stop, largest.min(left), &mut left, note))?;
         name.into_os_string().into_string().ok()
     };
     wanted.iter().enumerate().map(&mut copy_one).collect()
 }
 
-/// Copies a file of the build, `most` bytes at most, and gives how many. Nothing is at `to` unless all of it is.
+/// Copies a file of the build, `most` bytes at most, and takes what it read from `left`. Nothing is at `to` unless all
+/// of it is.
 fn copy(
     work: &Path,
     from: &Path,
     to: &Path,
     stop: &AtomicBool,
     most: u64,
+    left: &mut u64,
     note: Note,
-) -> Option<u64> {
+) -> Option<()> {
     let lent = open_within(work, from);
     note(from, lent.as_ref().and_then(|l| final_path(l.handle())));
-    let mut lent = lent?;
+    let lent = lent?;
     if lent.handle().metadata().ok()?.len() > most {
         return None;
     }
     let mut file = File::create(to).ok()?;
     // One byte more, to see that it has grown.
-    let copied = copy_until(stop, &mut (&mut lent).take(most + 1), &mut file);
+    let mut rest = lent.take(most + 1);
+    let copied = copy_until(stop, &mut rest, &mut file);
+    *left = left.saturating_sub(most + 1 - rest.limit());
+    // Given back before the copy is closed or removed, which takes a while.
+    drop(rest);
     let copied = copied.filter(|&length| length <= most);
     if copied.is_none() {
         drop(file);
         let _ = fs::remove_file(to);
     }
-    copied
+    copied.map(drop)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt as _;
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -183,6 +197,50 @@ mod tests {
         assert_eq!(copies, [some("0.png"), None, some("2.png"), None]);
         // Nothing is left of those that were not taken.
         assert_eq!(fs::read_dir(base.join("room")).unwrap().count(), 2);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn what_is_read_for_a_copy_that_fails_counts_too() {
+        let (base, work) = scratch("textures-failed");
+        let wanted = ["a", "b"].map(|name| {
+            let file = work.join(format!("out/{name}.png"));
+            fs::write(&file, [b'x'; 8]).unwrap();
+            text(file)
+        });
+        // The first copy cannot be written, at neither try: all bytes of its place are locked.
+        let taken = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(3)
+            .open(base.join("room/0.png"))
+            .unwrap();
+        taken.lock().unwrap();
+        let (copies, _) = copies(&base, &work, &wanted, (10, 20));
+        // Two reads of 8 leave no room for the second.
+        assert_eq!(copies, [None, None]);
+        drop(taken);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_request_is_looked_at_only_so_far() {
+        let (base, work) = scratch("textures-request");
+        fs::write(work.join("out/skin.png"), b"skin").unwrap();
+        let skin = text(work.join("out/skin.png"));
+        let room = base.join("room");
+        let ask = |request: String| -> Vec<Option<String>> {
+            fs::write(room.join("wanted.json"), request).unwrap();
+            let stop = AtomicBool::new(false);
+            assert!(answer(&work, &room, &stop, &mut |_, _| {}));
+            serde_json::from_slice(&fs::read(room.join("copied.json")).unwrap()).unwrap()
+        };
+        // One path more than are looked at, and a request that is longer than is read.
+        let many = serde_json::to_string(&vec!["none"; 4097]).unwrap();
+        assert_eq!(ask(many).len(), 4096);
+        let long = format!("{}[{skin:?}]", " ".repeat(4 << 20));
+        assert!(ask(long).is_empty());
         fs::remove_dir_all(&base).unwrap();
     }
 

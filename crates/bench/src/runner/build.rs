@@ -521,7 +521,7 @@ fn attempt(
             .is_some_and(|id| session::note_id(&run.dir, id));
     };
     let (ended, ran) = tree
-        .watch(left, &work.stop, || note_id(false))
+        .watch(left, &work.stop, |_| note_id(false))
         .map_err(|e| format!("{program}: {e}"))?;
     // It can have come after the last look, or its write have failed.
     note_id(true);

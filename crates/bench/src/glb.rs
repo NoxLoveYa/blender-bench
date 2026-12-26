@@ -70,8 +70,8 @@ struct Buffer {
 }
 
 /// Whether the file of `length` bytes that `from` reads is a whole GLB with something to draw. An error says that it
-/// could not be read, not what it holds.
-pub fn can_show(from: &mut impl Read, length: u64) -> io::Result<bool> {
+/// could not be read, not what it holds. `from` is dropped as soon as it is read: looking into the JSON takes a while.
+pub fn can_show(mut from: impl Read, length: u64) -> io::Result<bool> {
     // The magic, the version and the length, then that of the JSON chunk and its type.
     let mut head = [0; 20];
     if length < head.len() as u64 {
@@ -98,6 +98,7 @@ pub fn can_show(from: &mut impl Read, length: u64) -> io::Result<bool> {
             return Ok(false);
         }
     }
+    drop(from);
     Ok(serde_json::from_slice(&json).is_ok_and(|json| draws(&json).is_some()))
 }
 
@@ -126,6 +127,8 @@ fn draws(json: &Json) -> Option<()> {
             && corners.is_some_and(|n| n >= 3)
     };
     let mut seen = vec![false; json.nodes.len()];
+    // Many nodes may use one mesh.
+    let mut looked = vec![false; json.meshes.len()];
     let mut found = false;
     while let Some(index) = open.pop() {
         let node = json.nodes.get(index)?;
@@ -138,7 +141,10 @@ fn draws(json: &Json) -> Option<()> {
             open.extend(&node.children);
         }
         if let Some(mesh) = node.mesh {
-            found |= json.meshes.get(mesh)?.primitives.iter().any(is_triangles);
+            let primitives = &json.meshes.get(mesh)?.primitives;
+            if !std::mem::replace(&mut looked[mesh], true) {
+                found |= primitives.iter().any(is_triangles);
+            }
         }
     }
     found.then_some(())
