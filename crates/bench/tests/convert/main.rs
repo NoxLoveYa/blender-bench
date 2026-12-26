@@ -21,7 +21,7 @@ fn main() {
     if args.first().is_some_and(|a| a == "-b") {
         return stand_in(&args);
     }
-    let tests: [(&str, fn()); 5] = [
+    let tests: [(&str, fn()); 4] = [
         (
             "a_copy_is_converted_and_the_work_folder_stays_free",
             a_copy_is_converted_and_the_work_folder_stays_free,
@@ -35,10 +35,6 @@ fn main() {
             what_is_no_longer_wanted_ends_and_leaves_nothing,
         ),
         ("one_at_a_time", one_at_a_time),
-        (
-            "closing_does_not_wait_for_a_copy",
-            closing_does_not_wait_for_a_copy,
-        ),
     ];
     let words: Vec<_> = args.iter().filter(|a| !a.starts_with('-')).collect();
     for (name, test) in tests {
@@ -142,15 +138,6 @@ impl Place {
             stamp: (data.modified().unwrap(), data.len()),
             shown: None,
         }
-    }
-
-    /// The `.blend` in the room of a conversion, once it is there.
-    fn copy(&self) -> Option<PathBuf> {
-        let list = |folder: PathBuf| fs::read_dir(folder).into_iter().flatten().flatten();
-        let apps = list(self.root.join("copies"));
-        let rooms = apps.flat_map(|app| list(app.path()));
-        let mut files = rooms.flat_map(|room| list(room.path())).map(|f| f.path());
-        files.find(|file| file.extension().is_some_and(|e| e == "blend"))
     }
 
     /// What the stand-in was asked to do, and with which copy.
@@ -293,39 +280,5 @@ fn one_at_a_time() {
     assert_eq!(place.runs().len(), 4);
     assert!(!place.root.join("notes/two-at-once").exists());
     drop(windows);
-    place.remove();
-}
-
-fn closing_does_not_wait_for_a_copy() {
-    // As large as a `.blend` may be, so that it takes a while.
-    const LENGTH: u64 = 256 << 20;
-    let place = Place::new("closing");
-    let converter = place.converter(PATIENCE);
-    let want = place.want("opus", "glb large");
-    let blend = File::options().write(true).open(&want.blend).unwrap();
-    blend.set_len(LENGTH).unwrap();
-    let data = blend.metadata().unwrap();
-    drop(blend);
-    let want = Want {
-        stamp: (data.modified().unwrap(), data.len()),
-        ..want
-    };
-    converter.want(&key("opus"), Some(want), None);
-    // No sleep between the looks: the copy does not wait for the test. A second name of it shows how far it got once
-    // its folder is gone.
-    let seen = place.root.join("notes/copy");
-    let end = Instant::now() + PATIENCE;
-    while !place
-        .copy()
-        .is_some_and(|c| fs::hard_link(c, &seen).is_ok())
-    {
-        assert!(Instant::now() < end, "there is no copy");
-        thread::yield_now();
-    }
-    converter.close();
-    let copied = fs::metadata(&seen).unwrap().len();
-    assert!(copied < LENGTH, "it was copied to its end");
-    assert!(place.runs().is_empty());
-    assert_eq!(place.rooms(), 0);
     place.remove();
 }

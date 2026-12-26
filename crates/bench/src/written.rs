@@ -2,11 +2,10 @@
 //! here may disturb them.
 
 use std::collections::VecDeque;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::files::{final_path, is_link, is_reparse, real_path};
+use crate::files::{final_path, is_link, real_path};
 use crate::lent::Lent;
 use crate::runner::{check_links, noted_work};
 
@@ -46,7 +45,7 @@ pub fn open_within(folder: &Path, path: &Path) -> Option<Lent> {
     let above = folder.ancestors().nth(3)?;
     let names = folder.strip_prefix(above).ok()?.to_str()?;
     let own = format!("{}\\{}", real_path(above), names.to_lowercase());
-    let real = final_path(&lent.file)?;
+    let real = final_path(lent.handle())?;
     let below = real.strip_prefix(&own)?;
     (below.is_empty() || below.starts_with('\\')).then_some(lent)
 }
@@ -62,42 +61,32 @@ pub fn files(folder: &Path, extension: &str, largest: u64) -> Vec<(PathBuf, Stam
     let mut folders = VecDeque::from([(folder.to_path_buf(), 0)]);
     let mut entries = 0;
     while let Some((listed, depth)) = folders.pop_front() {
-        // Held while it is listed.
-        let Some(_held) = open_within(folder, &listed) else {
+        // Held only while it is listed, through the handle that was checked.
+        let Some(mut held) = open_within(folder, &listed) else {
             continue;
         };
-        let Ok(listing) = fs::read_dir(listed) else {
-            continue;
-        };
-        for entry in listing.flatten() {
-            entries += 1;
-            if entries > ENTRIES {
-                return found;
-            }
-            let name = entry.file_name();
-            // Of the listing: no file is opened for it.
-            let Ok(data) = entry.metadata() else {
-                continue;
-            };
-            if is_reparse(&data)
+        let listing = held.list(ENTRIES - entries);
+        drop(held);
+        entries += listing.len();
+        for entry in listing {
+            if entry.is_link()
                 || FROZEN
                     .iter()
-                    .any(|frozen| name.eq_ignore_ascii_case(frozen))
+                    .any(|frozen| entry.name.eq_ignore_ascii_case(frozen))
             {
                 continue;
             }
-            let path = entry.path();
-            if data.is_dir() {
+            let path = listed.join(&entry.name);
+            if entry.is_folder() {
                 if depth < DEPTH {
                     folders.push_back((path, depth + 1));
                 }
-            } else if data.len() <= largest
+            } else if entry.length <= largest
                 && path
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case(extension))
-                && let Ok(written) = data.modified()
             {
-                found.push((path, (written, data.len())));
+                found.push((path, (entry.written, entry.length)));
             }
         }
     }

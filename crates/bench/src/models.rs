@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime};
 use crate::Run;
 use crate::convert::{Converter, Key, Want};
 use crate::files::{is_link, is_reparse};
+use crate::glb::can_show;
 use crate::lent::{Lent, copy_until};
 use crate::written::{Stamp, files, is_still, is_still_for, open_within, work_folder};
 
@@ -34,6 +35,8 @@ pub struct Models {
     given: Option<(u64, SystemTime)>,
     /// The one made of a `.blend` while it is the newest, and when that was saved.
     converted: Option<(SystemTime, Vec<u8>)>,
+    /// The `.glb` that was looked into last and whether it can be shown, so that a file is looked into once.
+    checked: Option<(PathBuf, Stamp, bool)>,
 }
 
 impl Models {
@@ -43,6 +46,7 @@ impl Models {
             read: None,
             given: None,
             converted: None,
+            checked: None,
         }
     }
 
@@ -58,13 +62,32 @@ impl Models {
         if let Some((at, bytes)) = converter.and_then(|c| c.take(&self.key)) {
             self.take(at, bytes);
         }
-        let glb = newest_glb(&folder);
+        let glb = self.newest_glb(&folder);
         let exported = glb.as_ref().map(|(_, (at, _), _)| *at);
         let news = self.latest(&folder, glb);
         if let Some(converter) = converter {
             converter.want(&self.key, self.wanted(&folder, exported), exported);
         }
         news
+    }
+
+    /// The `.glb` that `newest` finds, only when it can be shown: one that is not all there, is none, has nothing to
+    /// draw or is too large neither ends a conversion nor keeps a `.blend` from one.
+    fn newest_glb(&mut self, folder: &Path) -> Option<Found> {
+        let found = newest(folder, "glb")?;
+        let (path, stamp, _) = &found;
+        let can = match &self.checked {
+            Some((of, at, can)) if of == path && at == stamp => *can,
+            _ => {
+                let can = shows(folder, path)?;
+                // One that may still be written is looked into again.
+                if is_still(*stamp) {
+                    self.checked = Some((path.clone(), *stamp, can));
+                }
+                can
+            }
+        };
+        can.then_some(found)
     }
 
     /// One that was made of a `.blend` that was saved at `at`. An older one than what was given never comes back.
@@ -159,17 +182,21 @@ fn named(folder: &Path, extension: &str) -> Option<(PathBuf, Stamp)> {
     Some((path, (data.modified().ok()?, data.len())))
 }
 
-/// The `.glb` that `newest` finds, only when it can be shown: one that is not all there, is none or is too large neither
-/// ends a conversion nor keeps a `.blend` from one.
-fn newest_glb(folder: &Path) -> Option<Found> {
-    newest(folder, "glb").filter(|(path, ..)| begun(folder, path).is_some())
+/// Whether the viewer could show the GLB at `path`. None while it cannot be read, as when the build needs it.
+fn shows(folder: &Path, path: &Path) -> Option<bool> {
+    let mut file = open_within(folder, path)?;
+    let length = file.handle().metadata().ok()?.len();
+    if length > LARGEST {
+        return Some(false);
+    }
+    can_show(&mut file, length).ok()
 }
 
 /// The GLB at `path`, open after its head, with that head and the length of all of it, if it is all there: the head says
 /// how long it is.
 fn begun(folder: &Path, path: &Path) -> Option<(Lent, Vec<u8>, u64)> {
     let mut file = open_within(folder, path)?;
-    let length = file.file.metadata().ok()?.len();
+    let length = file.handle().metadata().ok()?.len();
     if length > LARGEST {
         return None;
     }
@@ -294,10 +321,27 @@ mod tests {
 
     use super::*;
 
-    /// A whole GLB that holds `content`, which is all that the follower reads of it.
+    /// A whole GLB with this JSON.
+    fn file_of(json: &str) -> Vec<u8> {
+        let word = |n: usize| (n as u32).to_le_bytes();
+        let (length, text) = (word(20 + json.len()), word(json.len()));
+        [
+            b"glTF\x02\0\0\0",
+            &length[..],
+            &text,
+            b"JSON",
+            json.as_bytes(),
+        ]
+        .concat()
+    }
+
+    /// The JSON of a scene with one triangle, without the numbers, which the follower does not read.
+    const TRIANGLE: &str = r#"{"scenes":[{"nodes":[0]}],"nodes":[{"children":[1]},{"mesh":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"count":3}],"extras":""}"#;
+
+    /// A GLB that can be shown, told from others by `content`.
     fn glb(content: &str) -> Vec<u8> {
-        let length = (12 + content.len() as u32).to_le_bytes();
-        [b"glTF\x02\0\0\0", &length[..], content.as_bytes()].concat()
+        file_of(&TRIANGLE.replace(r#""""#, &format!(r#""{content}""#)))
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -321,6 +365,7 @@ mod tests {
             read: None,
             given: None,
             converted: None,
+            checked: None,
         }
     }
 
@@ -386,12 +431,13 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
-    fn exported(folder: &Path) -> Option<SystemTime> {
-        newest_glb(folder).map(|(_, (at, _), _)| at)
+    fn exported(models: &mut Models, folder: &Path) -> Option<SystemTime> {
+        models.newest_glb(folder).map(|(_, (at, _), _)| at)
     }
 
     fn latest(models: &mut Models, folder: &Path) -> Option<Vec<u8>> {
-        models.latest(folder, newest_glb(folder))
+        let glb = models.newest_glb(folder);
+        models.latest(folder, glb)
     }
 
     /// When a file written `age` seconds ago was written.
@@ -433,37 +479,38 @@ mod tests {
     fn only_a_blend_that_is_left_alone_and_clearly_newer_is_converted() {
         let folder = scratch("models-wanted");
         let mut models = follower();
-        let wanted = |models: &Models| {
-            let want = models.wanted(&folder, exported(&folder));
+        let wanted = |models: &mut Models| {
+            let exported = exported(models, &folder);
+            let want = models.wanted(&folder, exported);
             want.map(|want| want.blend)
         };
         // Not a backup, and not one of the pictures that the build was given.
         fs::create_dir(folder.join("refs")).unwrap();
         ago(&folder.join("refs/given.blend"), 100);
         ago(&folder.join("part.blend1"), 100);
-        assert_eq!(wanted(&models), None);
+        assert_eq!(wanted(&mut models), None);
         ago(&folder.join("part.blend"), 100);
-        assert_eq!(wanted(&models), Some(folder.join("part.blend")));
+        assert_eq!(wanted(&mut models), Some(folder.join("part.blend")));
         ago(&folder.join("out/model.blend"), 200);
-        assert_eq!(wanted(&models), Some(folder.join("out/model.blend")));
+        assert_eq!(wanted(&mut models), Some(folder.join("out/model.blend")));
         // Still being saved.
         ago(&folder.join("out/model.blend"), 2);
-        assert_eq!(wanted(&models), None);
+        assert_eq!(wanted(&mut models), None);
         // Saved just before the export, or just after it, as agents do.
         write(&folder.join("out/model.glb"), &glb("exported"), 100);
         assert!(latest(&mut models, &folder).is_some());
         for age in [110, 90] {
             ago(&folder.join("out/model.blend"), age);
-            assert_eq!(wanted(&models), None, "{age}");
+            assert_eq!(wanted(&mut models), None, "{age}");
         }
         let saved = ago(&folder.join("out/model.blend"), 50);
-        assert!(wanted(&models).is_some());
+        assert!(wanted(&mut models).is_some());
         // Not anew while what was made of it shows, but the next one, however soon.
         models.take(saved, glb("converted"));
         assert!(latest(&mut models, &folder).is_some());
-        assert_eq!(wanted(&models), None);
+        assert_eq!(wanted(&mut models), None);
         ago(&folder.join("out/model.blend"), 45);
-        assert!(wanted(&models).is_some());
+        assert!(wanted(&mut models).is_some());
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -477,20 +524,42 @@ mod tests {
         let cut = &glb("cut short")[..15];
         let length = (LARGEST as u32 + 1).to_le_bytes();
         let large = [b"glTF\x02\0\0\0", &length[..]].concat();
-        for (bytes, size) in [
+        // Whole, and nothing in it to draw: broken JSON, no mesh, one that the scene does not reach, one without
+        // positions, one of lines.
+        let nothing = [
+            TRIANGLE.replace("]}", "]"),
+            TRIANGLE.replace(r#""mesh":0"#, r#""name":"empty""#),
+            TRIANGLE.replace(r#""children":[1]"#, r#""children":[]"#),
+            TRIANGLE.replace("POSITION", "NORMAL"),
+            TRIANGLE.replace(r#"0}}]"#, r#"0},"mode":1}]"#),
+        ];
+        let nothing = nothing.map(|json| file_of(&json));
+        let mut broken: Vec<(&[u8], Option<u64>)> = vec![
             (cut, None),
             (b"not a model", None),
             (&large, Some(LARGEST + 1)),
-        ] {
-            write(&file, bytes, 50);
+        ];
+        broken.extend(nothing.iter().map(|bytes| (&bytes[..], None)));
+        for (age, (bytes, size)) in (40..).zip(broken) {
+            write(&file, bytes, age);
             if let Some(size) = size {
                 let grown = File::options().write(true).open(&file).unwrap();
                 grown.set_len(size).unwrap();
             }
             // What ends a conversion.
-            assert_eq!(exported(&folder), None, "{size:?}");
-            assert!(models.wanted(&folder, exported(&folder)).is_some());
+            let exported = exported(&mut models, &folder);
+            assert_eq!(exported, None, "{age}");
+            assert!(models.wanted(&folder, exported).is_some());
         }
+        // The answer is kept for the file as it was: it is not looked into anew.
+        write(&file, &glb("whole"), 30);
+        let at = exported(&mut models, &folder).unwrap();
+        fs::write(&file, vec![0; glb("whole").len()]).unwrap();
+        let written = File::options().write(true).open(&file).unwrap();
+        written.set_modified(at).unwrap();
+        drop(written);
+        assert_eq!(exported(&mut models, &folder), Some(at));
+        fs::remove_file(&file).unwrap();
         models.take(saved, glb("converted"));
         assert_eq!(latest(&mut models, &folder), Some(glb("converted")));
         fs::remove_dir_all(&folder).unwrap();

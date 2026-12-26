@@ -28,6 +28,9 @@ REFERENCE = re.compile(r"(^|[^a-z])(ref|refs|reference|references|blueprint)([^a
 # A floor or backdrop is this many times wider than the whole model is large; a slab is this thin for its width.
 WIDER = 2.5
 SLAB = 0.02
+# Of Windows, to open a texture.
+REPARSE_POINT, SYNCHRONIZE, READ_ATTRIBUTES = 0x400, 0x100000, 0x80
+ntdll, kernel32 = ctypes.WinDLL("ntdll"), ctypes.WinDLL("kernel32")
 
 
 def renderable(layer):
@@ -129,35 +132,117 @@ def whereabouts(image, beside):
     return os.path.normpath(path)
 
 
-def own_name(work):
-    """What the files of the work folder begin with. It, its parent and the work root are taken by their names: none of
-    them may be a link."""
+class Name(ctypes.Structure):
+    """`UNICODE_STRING`"""
+
+    _fields_ = [("length", ctypes.c_ushort), ("room", ctypes.c_ushort), ("text", ctypes.c_wchar_p)]
+
+
+class Object(ctypes.Structure):
+    """`OBJECT_ATTRIBUTES`"""
+
+    _fields_ = [
+        ("length", ctypes.c_ulong),
+        ("root", ctypes.c_void_p),
+        ("name", ctypes.POINTER(Name)),
+        ("attributes", ctypes.c_ulong),
+        ("security", ctypes.c_void_p),
+        ("quality", ctypes.c_void_p),
+    ]
+
+
+def open_part(folder, name, last):
+    """The handle of what has this name in the open folder, a link as itself: nothing is followed. Only the last part,
+    the file, is opened to be read."""
+    size = len(name.encode("utf-16-le", "surrogatepass"))
+    text = Name(size, size, name)
+    what = Object(ctypes.sizeof(Object), folder, ctypes.pointer(text), 0x40, None, None)  # any case of letters
+    handle, status = ctypes.c_void_p(), (ctypes.c_void_p * 2)()
+    access = SYNCHRONIZE | (0x80000000 if last else READ_ATTRIBUTES)
+    # A file or a folder, waited for, the link itself, also a folder that only a backup may open.
+    options = (0x40 if last else 0x1) | 0x20 | 0x00200000 | 0x4000
+    result = ntdll.NtCreateFile(
+        ctypes.byref(handle), ctypes.c_ulong(access), ctypes.byref(what), status, None, 0, 7, 1, options, None, 0
+    )
+    if result < 0:
+        raise OSError(f"{name} cannot be opened: {result & 0xFFFFFFFF:#x}")
+    return handle.value
+
+
+def is_link(handle):
+    found = (ctypes.c_ulong * 2)()
+    if not kernel32.GetFileInformationByHandleEx(ctypes.c_void_p(handle), 9, found, ctypes.sizeof(found)):
+        raise ctypes.WinError()
+    return bool(found[0] & REPARSE_POINT)
+
+
+def final_name(handle):
+    """Where what is open really is, with each name as it is written there."""
+    name = ctypes.create_unicode_buffer(1 << 15)
+    if not kernel32.GetFinalPathNameByHandleW(ctypes.c_void_p(handle), name, len(name), 0):
+        raise ctypes.WinError()
+    return name.value
+
+
+def of_work(work):
+    """The folder above the work root, the names from there to the work folder, and how its path may be written: as it
+    was given, or with the links above the work root resolved. The work root, the work folder and its parent are taken
+    by their names: none of them may be a link."""
+    work = os.path.normpath(work)
     above, names = work, []
     for _ in range(3):
         above, name = os.path.split(above)
         names.insert(0, name)
-    return os.path.normcase(os.path.join(os.path.realpath(above), *names, ""))
+    return above, names, (work, os.path.join(os.path.realpath(above), *names))
 
 
-def open_within(path, own):
-    """A file of the build, open in a way that lets it be written, renamed and deleted meanwhile; only if the open handle
-    says that it lies in the work folder: a link may lead anywhere, and be changed at any time."""
-    handle = _winapi.CreateFile(path, _winapi.GENERIC_READ, 7, 0, _winapi.OPEN_EXISTING, 0, 0)
-    file = open(msvcrt.open_osfhandle(handle, os.O_RDONLY), "rb")
-    name = ctypes.create_unicode_buffer(1 << 15)
-    ctypes.windll.kernel32.GetFinalPathNameByHandleW(ctypes.c_void_p(handle), name, len(name), 0)
-    if os.path.normcase(name.value.removeprefix("\\\\?\\")).startswith(own):
+def parts_below(path, folders):
+    """The names that lead from the work folder to `path`, by the text alone; None if it is not below it."""
+    parts = os.path.normpath(path).split("\\")
+    for folder in folders:
+        start = folder.split("\\")
+        rest = parts[len(start) :]
+        if rest and [os.path.normcase(p) for p in parts[: len(start)]] == [os.path.normcase(p) for p in start]:
+            # Not a stream of a file, and no name that is longer than one can be.
+            return None if any(not p or ":" in p or p in {".", ".."} or len(p) > 255 for p in rest) else rest
+
+
+def open_within(path, work):
+    """A file of the build, open in a way that lets it be written, renamed and deleted meanwhile, or None. A path that
+    is not below the work folder by its text is not opened at all. Below it each part is opened from the one before it,
+    so that no link is followed, also one that takes a part's place meanwhile."""
+    above, names, folders = work
+    parts = parts_below(path, folders)
+    if not parts:
+        return None
+    handle = _winapi.CreateFile(above, READ_ATTRIBUTES, 7, 0, _winapi.OPEN_EXISTING, 0x02000000, 0)
+    try:
+        own = ""
+        for number, name in enumerate(names + parts):
+            inside = open_part(handle, name, number == len(names) + len(parts) - 1)
+            _winapi.CloseHandle(handle)
+            handle = inside
+            if is_link(handle):
+                return None
+            if number == len(names) - 1:
+                own = final_name(handle)
+        # A folder on the way may have been moved away since it was opened. Folders of one name in other case are two.
+        if not final_name(handle).startswith(own + "\\"):
+            return None
+        file = open(msvcrt.open_osfhandle(handle, os.O_RDONLY), "rb")
+        handle = None
         return file
-    file.close()
-    return None
+    finally:
+        if handle:
+            _winapi.CloseHandle(handle)
 
 
-def copy_texture(path, to, own, most):
+def copy_texture(path, to, work, most):
     """Copies a texture that lies in the work folder, `most` bytes at most. Gives how many it read, and whether `to`
     holds all of it."""
     read = 0
     try:
-        file = open_within(path, own)
+        file = open_within(path, work)
         if not file:
             return read, False
         with file, open(to, "wb") as copy:
@@ -176,7 +261,7 @@ def copy_texture(path, to, own, most):
 def bring(images, beside, work, room):
     """Copies the textures that lie in the work folder and points their images at the copies. Every other image loses its
     path, so that neither Blender nor the exporter opens a file for it. Gives the images of reference pictures."""
-    own, left = own_name(work), TOGETHER
+    inside, left = of_work(work), TOGETHER
     refs = os.path.normcase(os.path.join(work, "refs", ""))
     references = set()
     for number, image in enumerate(images):
@@ -191,11 +276,8 @@ def bring(images, beside, work, room):
             continue
         if image.source == "TILED":
             path = path.replace("<UDIM>", "1001")
-        # Told by the text alone: a share or a device is not even looked at.
-        if not re.match(r"[a-z]:\\", path, re.I):
-            continue
         copy = os.path.join(room, f"{number}{os.path.splitext(path)[1]}")
-        read, whole = copy_texture(path, copy, own, min(LARGEST, left))
+        read, whole = copy_texture(path, copy, inside, min(LARGEST, left))
         left -= read
         if whole:
             image.filepath_raw = copy
@@ -375,4 +457,5 @@ def main():
     export(parts, glb)
 
 
-main()
+if __name__ == "__main__":
+    main()
