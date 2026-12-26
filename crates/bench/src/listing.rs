@@ -3,6 +3,7 @@
 
 use std::ffi::{OsString, c_void};
 use std::fs::File;
+use std::io;
 use std::os::windows::ffi::OsStringExt as _;
 use std::os::windows::io::AsRawHandle as _;
 use std::process;
@@ -10,6 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const FILE_DIRECTORY_INFORMATION: i32 = 1;
 const STATUS_PENDING: i32 = 0x103;
+/// What Windows says at the end of a folder; the second of an empty root of a drive.
+const NO_MORE_FILES: i32 = 0x8000_0006_u32 as i32;
+const NO_SUCH_FILE: i32 = 0xC000_000F_u32 as i32;
 const INFINITE: u32 = u32::MAX;
 const DIRECTORY: u32 = 0x10;
 const REPARSE_POINT: u32 = 0x400;
@@ -63,12 +67,13 @@ pub fn buffer() -> Vec<u64> {
     vec![0; 8 << 10]
 }
 
-/// The next batch of the folder that `file` has open, none at its end. `event` is one for this request alone.
+/// The next batch of the folder that `file` has open, none at its end, an error when it could not be listed. `event` is
+/// one for this request alone.
 pub fn next<'a>(
     file: &File,
     event: *mut c_void,
     buffer: &'a mut [u64],
-) -> Option<impl Iterator<Item = Entry> + 'a> {
+) -> io::Result<Option<impl Iterator<Item = Entry> + 'a>> {
     let mut status = [0usize; 2];
     let size = size_of_val(buffer) as u32;
     // SAFETY: an open handle and event, and room of the size that is said, which stays until the request is over: that
@@ -97,13 +102,16 @@ pub fn next<'a>(
         // SAFETY: the request is over. Windows wrote its result there.
         result = unsafe { status.as_ptr().read_volatile() } as i32;
     }
+    if result == NO_MORE_FILES || result == NO_SUCH_FILE {
+        return Ok(None);
+    }
     let length = status[1].min(size as usize);
     if result < 0 || length == 0 {
-        return None;
+        return Err(io::Error::other("the folder could not be listed"));
     }
     // SAFETY: the bytes of the buffer, which hold `length` of them at least.
     let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), length) };
-    Some(entries(bytes))
+    Ok(Some(entries(bytes)))
 }
 
 /// The entries of one batch, without `.` and `..`.

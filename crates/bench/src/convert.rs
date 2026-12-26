@@ -345,8 +345,10 @@ fn convert_in(
         .stderr(Stdio::null());
     let mut answered = false;
     let ended = Tree::spawn_idle(&mut command, MEMORY).and_then(|tree| {
-        tree.watch(limit, cancel, || {
-            answered = answered || textures::answer(&want.folder, room, cancel, &mut |_, _| {});
+        tree.watch(limit, cancel, |at_work| {
+            // Nothing is copied for a Blender that is over.
+            answered =
+                answered || at_work && textures::answer(&want.folder, room, cancel, &mut |_, _| {});
         })
     });
     match ended {

@@ -176,11 +176,22 @@ component Leaving inherits Button {
     callback leaving();
 
     // A key of the screen may take it away too: Backspace, or one that leads to another result. Once it is gone it
-    // cannot give the focus up, so it does before the key, and takes it back after one that is not the screen's, as Tab.
+    // cannot give the focus up, so it does before the key, and takes it back after one that is not the screen's, as Tab,
+    // or that leaves the button where it is: one of the camera (`viewport::key`), or the letter of a large result.
     key(event) => {
         if (event.modifiers.alt || event.modifiers.meta) { return reject; }
         root.leaving();
-        if (Rank.key(event.text, event.modifiers.shift, event.modifiers.control)) { return accept; }
+        if (Rank.key(event.text, event.modifiers.shift, event.modifiers.control)) {
+            if (event.text == "+" || event.text == "=" || event.text == "-" || event.text == Key.Home
+                || ((event.modifiers.shift || event.modifiers.control)
+                    && (event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow
+                        || event.text == Key.DownArrow))
+                || event.text.to-uppercase() == Rank.large[0].letter
+                || event.text.to-uppercase() == Rank.large[1].letter) {
+                self.focus();
+            }
+            return accept;
+        }
         self.focus();
         return reject;
     }

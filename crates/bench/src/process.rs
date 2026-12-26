@@ -74,19 +74,21 @@ impl Tree {
     /// Waits for the process. Whatever way it ends, nothing of its tree runs after the call. Also gives how long it
     /// ran; that and `limit` do not count the time the PC slept.
     pub fn wait(self, limit: Duration, stop: &AtomicBool) -> io::Result<(Ended, Duration)> {
-        self.watch(limit, stop, || {})
+        self.watch(limit, stop, |_| {})
     }
 
-    /// `wait`, with a `look` many times a second while it runs, and once more when it has ended by itself.
+    /// `wait`, with a `look` many times a second while it runs, and once more when it has ended by itself. `look` is
+    /// told whether the process is still at work: not ended, not stopped and within its limit.
     pub fn watch(
         mut self,
         limit: Duration,
         stop: &AtomicBool,
-        mut look: impl FnMut(),
+        mut look: impl FnMut(bool),
     ) -> io::Result<(Ended, Duration)> {
         let (ended, ran) = loop {
             let status = self.child.try_wait()?;
-            look();
+            let is_in_time = awake().saturating_sub(self.started) < limit;
+            look(status.is_none() && !stop.load(Ordering::SeqCst) && is_in_time);
             let ran = awake().saturating_sub(self.started);
             if let Some(status) = status {
                 break (Ended::Exit(status), ran);
@@ -332,10 +334,32 @@ mod tests {
             .stderr(Stdio::null());
         let mut tree = Tree::spawn(&mut command).unwrap();
         let mut pipe = tree.child.stdout.take().unwrap();
-        tree.wait(Duration::from_secs(30), &AtomicBool::new(false))
-            .unwrap();
+        let mut looks = Vec::new();
+        let stop = AtomicBool::new(false);
+        tree.watch(Duration::from_secs(30), &stop, |at_work| {
+            looks.push(at_work)
+        })
+        .unwrap();
+        // One more look once it has ended, which is told that it has.
+        assert_eq!(looks.last(), Some(&false));
         let (send, closed) = mpsc::channel();
         thread::spawn(move || send.send(io::copy(&mut pipe, &mut io::sink()).is_ok()));
         assert_eq!(closed.recv_timeout(Duration::from_secs(20)), Ok(true));
+    }
+
+    #[test]
+    fn a_look_at_one_that_is_stopped_is_told_so() {
+        let mut command = Command::new("ping");
+        command
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null());
+        let tree = Tree::spawn(&mut command).unwrap();
+        let mut looks = Vec::new();
+        let stop = AtomicBool::new(true);
+        tree.watch(Duration::from_secs(30), &stop, |at_work| {
+            looks.push(at_work)
+        })
+        .unwrap();
+        assert_eq!(looks, [false]);
     }
 }

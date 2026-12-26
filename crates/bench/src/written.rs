@@ -71,7 +71,9 @@ pub fn files(folder: &Path, extension: &str, largest: u64) -> Vec<(PathBuf, Stam
     // The upper folders first, so that a large tree further down does not use up the entries.
     let mut folders = VecDeque::from([(folder.to_path_buf(), 0)]);
     let mut entries = 0;
-    while let Some((listed, depth)) = folders.pop_front() {
+    while entries < ENTRIES
+        && let Some((listed, depth)) = folders.pop_front()
+    {
         let listing: Vec<Entry> = settled(|| {
             // Held only while it is listed, through the handle that was opened.
             let mut held = open_within(folder, &listed)?;

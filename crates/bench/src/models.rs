@@ -184,12 +184,12 @@ fn named(folder: &Path, extension: &str) -> Option<(PathBuf, Stamp)> {
 
 /// Whether the viewer could show the GLB at `path`. None while it cannot be read, as when the build needs it.
 fn shows(folder: &Path, path: &Path) -> Option<bool> {
-    let mut file = open_within(folder, path)?;
+    let file = open_within(folder, path)?;
     let length = file.handle().metadata().ok()?.len();
     if length > LARGEST {
         return Some(false);
     }
-    can_show(&mut file, length).ok()
+    can_show(file, length).ok()
 }
 
 /// The GLB at `path`, open after its head, with that head and the length of all of it, if it is all there: the head says
