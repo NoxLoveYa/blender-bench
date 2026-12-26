@@ -37,6 +37,7 @@ mod result;
 mod reviews;
 mod runner;
 mod store;
+mod textures;
 mod worker;
 mod written;
 
@@ -54,6 +55,9 @@ pub use renders::Renders;
 pub use reviews::{MOST_SESSIONS, PASSES, cached as review_cached, reviewers, spent_reason};
 pub use runner::may_give_up;
 pub use store::EFFORTS;
+/// For the test with the real Blender, which notes what is opened.
+#[doc(hidden)]
+pub use textures::answer as answer_textures;
 
 use runner::Start;
 use std::path::{Path, PathBuf};

@@ -387,12 +387,14 @@ is whose. A command runs Blender if it names the program and gives it an argumen
 script of its own counts as another command.
 
 What it renders and models is read from its work folder, once a file has not changed for 1 s, and nothing there is held
-open longer than it is read (`written.rs`). No link leads out of it: a file or folder is read only if its open handle
-says that it lies in the work folder (`open_within`), as a link may have taken its place since it was found. Sharing
-all is not enough to stay out of the build's way: an open file keeps Blender from saving over it without a backup, and
-the folders above from being renamed. So each is opened with an opportunistic lock (`lent.rs`): when the build needs it,
-Windows holds the build until the app, which looks between two pieces of 1 MB, has closed it, and that read is dropped.
-On a drive that grants none, as a share, it is read without one; what another has locked or mapped to write is not read.
+open longer than it is read (`written.rs`). No link leads out of it: a file or folder is opened only if its path is
+below the work folder by its text, and through no link from the folder above the work root on, also none that has taken
+a place since it was found (`open_within`). Sharing all is not enough to stay out of the build's way: an open file keeps
+Blender from saving over it without a backup, and the folders above from being renamed. So each is opened with an
+opportunistic lock (`lent.rs`): when the build needs it, Windows holds the build until the app, which looks between two
+pieces of 1 MB, has closed it, and that read is dropped. On a drive that grants none, as a share, it is read without
+one; what another has locked or mapped to write is not read. A listing that a change in the folder cuts short is made
+anew at once, a few times, before the longest of them counts.
 `Renders` gives its latest render. `Models` gives its model so far: `out/model.glb`, else the newest other `.glb`,
 256 MB at most, only a whole one, as long as its head says, with something to draw by its JSON (`glb.rs`), or the one
 made of its `.blend` when that is newer (below). A `.glb` that cannot be shown does not count there, nor against a
@@ -419,12 +421,11 @@ The script is part of the program (`include_str!`) and written out for each conv
   threads, no window, no graphics card and at most 4 GB, in a job object. A conversion that fails, gives nothing or
   takes 3 minutes is not tried again until the file changes, and nothing tells of it.
 - **A `.blend` is not trusted**: `--factory-startup --disable-autoexec --offline-mode`, so none of its scripts runs.
-  Textures that lie in the work folder are copied first, 256 MB of one and 512 MB of all at most; the files of the
-  build are only ever read, and shared. Every other texture loses its path before anything is evaluated, so that nothing
-  opens it. A path that is not below the work folder by its text is not opened at all; below it no link is followed, and
-  the open handle tells. What is linked from other `.blend` files is removed. Blender itself reads linked libraries
-  while it opens the file, and this is no sandbox: what else a `.blend` makes Blender read, as a font or a cache, is
-  not looked at.
+  The script opens no file of the build for a texture: it asks the app, which copies those of the work folder, opened as
+  above, 256 MB of one and 512 MB of all at most (`textures.rs`). Every other texture loses its path before anything is
+  evaluated, so that nothing opens it. What is linked from other `.blend` files is removed. Blender itself reads linked
+  libraries while it opens the file, and this is no sandbox: what else a `.blend` makes Blender read, as a font or a
+  cache, is not looked at.
 - **What is in it**: what a render shows, as plain meshes. Left out: cameras, lights, hidden and not rendered objects,
   reference pictures, and a floor or backdrop (a flat or so named part many times wider than the rest). Nothing is
   baked: a material made of nodes shows a texture, its vertex colours or a plain colour of its own. What is linked
